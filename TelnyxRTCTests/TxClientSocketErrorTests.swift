@@ -654,6 +654,70 @@ final class TxClientPerformLoginPushFailureTests: XCTestCase {
         XCTAssertFalse(txClient.hasPendingAnswerActionForTesting(callId: callUUID))
     }
 
+    /// `performLogin` rejecting because no stored config is available must
+    /// fail the pending CallKit answer, drop it, and reset the push state.
+    func testPerformLoginMissingStoredConfigFailsPendingAnswer() throws {
+        let callUUID = UUID()
+        try startPushFlow(callId: callUUID)
+        try markSocketConnected(callId: callUUID)
+        txClient.clearStoredConfigForTesting()
+
+        let answerAction = TrackingAnswerCallAction(call: callUUID)
+        txClient.answerFromCallkit(answerAction: answerAction)
+
+        XCTAssertEqual(answerAction.failCallCount, 1,
+                       "Pending CallKit answer must be failed when no login config is stored")
+        XCTAssertEqual(answerAction.fulfillCallCount, 0)
+        XCTAssertFalse(txClient.hasPendingAnswerActionForTesting(callId: callUUID))
+        XCTAssertTrue(txClient.pushCallStateIsIdleForTesting,
+                      "Rejected login must leave the push state idle for a retry")
+    }
+
+    /// Concurrent CallKit answers must share a single login. The socket blocks
+    /// the first send so a second unsynchronized answer would reach its own
+    /// login attempt before the first one records `.loginSent`.
+    func testConcurrentAnswersSendSingleLogin() throws {
+        let callUUID = UUID()
+        try startPushFlow(callId: callUUID)
+        let socket = BlockingLoginSocket(connected: true)
+        txClient.injectSignalingForTesting(socket: socket, sessionId: "test-session")
+
+        let answers = DispatchGroup()
+        let queue = DispatchQueue(label: "TxClientPerformLoginPushFailureTests.answers",
+                                  attributes: .concurrent)
+        // Hold both workers until they are ready so they enter `answerFromCallkit`
+        // together instead of one finishing before the other starts.
+        let ready = DispatchSemaphore(value: 0)
+        let start = DispatchSemaphore(value: 0)
+        for _ in 0..<2 {
+            answers.enter()
+            queue.async {
+                ready.signal()
+                start.wait()
+                let action = TrackingAnswerCallAction(call: callUUID)
+                self.txClient.answerFromCallkit(answerAction: action)
+                answers.leave()
+            }
+        }
+        _ = ready.wait(timeout: .now() + 1)
+        _ = ready.wait(timeout: .now() + 1)
+        start.signal()
+        start.signal()
+
+        // Give both answers a chance to pass the state check before unblocking.
+        socket.waitForSenders(2, timeout: 0.5)
+        socket.releaseSenders()
+
+        switch answers.wait(timeout: .now() + 2) {
+        case .success:
+            break
+        case .timedOut:
+            XCTFail("Concurrent answers did not complete in time")
+        }
+        XCTAssertEqual(socket.sentLoginCount, 1,
+                       "Concurrent answers must not send duplicate push logins")
+    }
+
     private func markSocketConnected(callId: UUID) throws {
         try XCTUnwrap(txClient.calls[callId]?.socket).isConnected = true
     }
@@ -675,6 +739,51 @@ final class TxClientPerformLoginPushFailureTests: XCTestCase {
 }
 
 // MARK: - Test Helpers
+
+private final class BlockingLoginSocket: Socket {
+    private let stateLock = NSLock()
+    private var loginCount = 0
+    private let senderStarted = DispatchSemaphore(value: 0)
+    private let releaseSend = DispatchSemaphore(value: 0)
+
+    init(connected: Bool) {
+        super.init()
+        isConnected = connected
+    }
+
+    var sentLoginCount: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return loginCount
+    }
+
+    func waitForSenders(_ count: Int, timeout: TimeInterval) {
+        for _ in 0..<count {
+            _ = senderStarted.wait(timeout: .now() + timeout)
+        }
+    }
+
+    func releaseSenders() {
+        for _ in 0..<8 {
+            releaseSend.signal()
+        }
+    }
+
+    override func sendMessage(message: String?) {
+        guard isConnected, let message else { return }
+        guard message.contains(Method.LOGIN.rawValue) else {
+            super.sendMessage(message: message)
+            return
+        }
+
+        stateLock.lock()
+        loginCount += 1
+        stateLock.unlock()
+
+        senderStarted.signal()
+        releaseSend.wait()
+    }
+}
 
 private final class TrackingAnswerCallAction: CXAnswerCallAction {
     private(set) var fulfillCallCount = 0

@@ -1,4 +1,5 @@
 import XCTest
+import Foundation
 import WebRTC
 @testable import TelnyxRTC
 
@@ -343,10 +344,6 @@ private final class NoopCallDelegate: CallProtocol {
 /// WebRTC instead of force unwrapping `Peer.connection`.
 final class PeerCandidateForceUnwrapTests: XCTestCase {
     func testIceCandidateCallbackHandlesClearedConnectionWithoutCrashing() {
-        if let source = peerSourceContents(), source.contains("connection!") {
-            return XCTFail("Peer.peerConnection(_:didGenerate:) must not force unwrap the stored connection")
-        }
-
         let peer = Peer(iceServers: [], useTrickleIce: true)
         guard let connection = peer.connection else {
             return XCTFail("Expected a peer connection")
@@ -387,26 +384,228 @@ final class PeerCandidateForceUnwrapTests: XCTestCase {
             sdpMid: "audio"
         )
     }
+}
 
-    /// Reads the production source when the test runner can see the checkout.
-    /// If the source is unavailable, the runtime assertions below still exercise
-    /// the missing-connection path.
-    private func peerSourceContents() -> String? {
-        let testFileRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        var repositoryRoots = [testFileRoot, URL(fileURLWithPath: FileManager.default.currentDirectoryPath)]
-        if let workspace = ProcessInfo.processInfo.environment["GITHUB_WORKSPACE"] {
-            repositoryRoots.append(URL(fileURLWithPath: workspace))
-        }
+/// Guards the rule that production sources do not use postfix force unwraps.
+/// It scans every Swift file under `TelnyxRTC` so an unwrap reintroduced outside
+/// a hand-picked file cannot pass, and fails when the sources cannot be read.
+final class ProductionSourceForceUnwrapTests: XCTestCase {
+    func testProductionSwiftSourcesContainNoPostfixForceUnwraps() throws {
+        let root = try repositoryRoot()
+        let sourcesRoot = root.appendingPathComponent("TelnyxRTC", isDirectory: true)
+        let files = try swiftFiles(in: sourcesRoot)
+        XCTAssertFalse(files.isEmpty, "No production Swift files found under \(sourcesRoot.path)")
 
-        for root in repositoryRoots {
-            let peerURL = root.appendingPathComponent("TelnyxRTC/Telnyx/WebRTC/Peer.swift")
-            if let contents = try? String(contentsOf: peerURL, encoding: .utf8) {
-                return contents
+        var violations: [String] = []
+        for file in files {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let code = Self.strippingCommentsAndStrings(source)
+            for match in try Self.forceUnwrapMatches(in: code) {
+                guard let range = Range(match.range, in: code) else { continue }
+                if Self.isKeyword("try", before: range.lowerBound, in: code)
+                    || Self.isKeyword("as", before: range.lowerBound, in: code) {
+                    continue
+                }
+                let line = code[..<range.lowerBound].reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+                let relativePath = file.path.replacingOccurrences(of: root.path + "/", with: "")
+                violations.append("\(relativePath):\(line)")
             }
         }
-        return nil
+
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Postfix force unwraps must not be reintroduced in TelnyxRTC sources: \(violations.joined(separator: ", "))"
+        )
+    }
+
+    private func repositoryRoot() throws -> URL {
+        var candidates = [URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()]
+        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+        if let workspace = ProcessInfo.processInfo.environment["GITHUB_WORKSPACE"] {
+            candidates.append(URL(fileURLWithPath: workspace))
+        }
+
+        for candidate in candidates {
+            var isDirectory: ObjCBool = false
+            let sourcesRoot = candidate.appendingPathComponent("TelnyxRTC", isDirectory: true)
+            if FileManager.default.fileExists(atPath: sourcesRoot.path, isDirectory: &isDirectory),
+               isDirectory.boolValue {
+                return candidate
+            }
+        }
+
+        throw NSError(
+            domain: "ProductionSourceForceUnwrapTests",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "Could not locate the repository root containing TelnyxRTC"]
+        )
+    }
+
+    private func swiftFiles(in directory: URL) throws -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            throw NSError(
+                domain: "ProductionSourceForceUnwrapTests",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Could not enumerate \(directory.path)"]
+            )
+        }
+
+        var files: [URL] = []
+        for case let file as URL in enumerator where file.pathExtension == "swift" {
+            files.append(file)
+        }
+        return files
+    }
+
+    private static func forceUnwrapMatches(in code: String) throws -> [NSTextCheckingResult] {
+        let regex = try NSRegularExpression(pattern: #"(?<=[A-Za-z0-9_)\]}>])!(?!=)"#)
+        return regex.matches(in: code, range: NSRange(code.startIndex..<code.endIndex, in: code))
+    }
+
+    private static func isKeyword(_ keyword: String, before index: String.Index, in text: String) -> Bool {
+        guard text[..<index].hasSuffix(keyword) else { return false }
+        let start = text.index(index, offsetBy: -keyword.count)
+        guard start > text.startIndex else { return true }
+        let previous = text[text.index(before: start)]
+        return !(previous.isLetter || previous.isNumber || previous == "_")
+    }
+
+    private static func strippingCommentsAndStrings(_ source: String) -> String {
+        var characters = Array(source)
+        var index = 0
+        while index < characters.count {
+            let start = index
+            if matches("//", at: index, in: characters) {
+                index = lineCommentEnd(in: characters, from: index)
+            } else if matches("/*", at: index, in: characters) {
+                index = blockCommentEnd(in: characters, from: index)
+            } else if characters[index] == "#" {
+                guard let end = rawStringEnd(in: characters, from: index) else {
+                    index += 1
+                    continue
+                }
+                index = end
+            } else if characters[index] == "\"" {
+                index = stringEnd(in: characters, from: index)
+            } else {
+                index += 1
+                continue
+            }
+            blank(&characters, from: start, to: index)
+        }
+        return String(characters)
+    }
+
+    private static func matches(_ prefix: String, at index: Int, in characters: [Character]) -> Bool {
+        let prefixCharacters = Array(prefix)
+        guard index + prefixCharacters.count <= characters.count else { return false }
+        return Array(characters[index..<(index + prefixCharacters.count)]) == prefixCharacters
+    }
+
+    private static func lineCommentEnd(in characters: [Character], from start: Int) -> Int {
+        var index = start
+        while index < characters.count, characters[index] != "\n" {
+            index += 1
+        }
+        return index
+    }
+
+    private static func blockCommentEnd(in characters: [Character], from start: Int) -> Int {
+        var index = start + 2
+        var depth = 1
+        while index < characters.count, depth > 0 {
+            if index + 1 < characters.count,
+               characters[index] == "/", characters[index + 1] == "*" {
+                depth += 1
+                index += 2
+            } else if index + 1 < characters.count,
+                      characters[index] == "*", characters[index + 1] == "/" {
+                depth -= 1
+                index += 2
+            } else {
+                index += 1
+            }
+        }
+        return index
+    }
+
+    private static func rawStringEnd(in characters: [Character], from start: Int) -> Int? {
+        var hashes = 0
+        while start + hashes < characters.count, characters[start + hashes] == "#" {
+            hashes += 1
+        }
+        let quote = start + hashes
+        guard quote < characters.count, characters[quote] == "\"" else { return nil }
+
+        let isMultiline = quote + 2 < characters.count
+            && characters[quote + 1] == "\""
+            && characters[quote + 2] == "\""
+        var index = quote + (isMultiline ? 3 : 1)
+        while index < characters.count {
+            if isMultiline,
+               characters[index] == "\"",
+               index + 2 < characters.count,
+               characters[index + 1] == "\"",
+               characters[index + 2] == "\"",
+               hasClosingHashes(after: index + 3, count: hashes, in: characters) {
+                return index + 3 + hashes
+            }
+            if !isMultiline,
+               characters[index] == "\"",
+               hasClosingHashes(after: index + 1, count: hashes, in: characters) {
+                return index + 1 + hashes
+            }
+            index += 1
+        }
+        return characters.count
+    }
+
+    private static func stringEnd(in characters: [Character], from start: Int) -> Int {
+        let isMultiline = start + 2 < characters.count
+            && characters[start + 1] == "\""
+            && characters[start + 2] == "\""
+        var index = start + (isMultiline ? 3 : 1)
+        while index < characters.count {
+            if characters[index] == "\\" {
+                index = min(index + 2, characters.count)
+            } else if isMultiline,
+                      characters[index] == "\"",
+                      index + 2 < characters.count,
+                      characters[index + 1] == "\"",
+                      characters[index + 2] == "\"" {
+                return index + 3
+            } else if !isMultiline, characters[index] == "\"" {
+                return index + 1
+            } else {
+                index += 1
+            }
+        }
+        return characters.count
+    }
+
+    private static func blank(_ characters: inout [Character], from start: Int, to end: Int) {
+        var index = start
+        while index < end {
+            if characters[index] != "\n" {
+                characters[index] = " "
+            }
+            index += 1
+        }
+    }
+
+    private static func hasClosingHashes(after index: Int, count: Int, in characters: [Character]) -> Bool {
+        guard count > 0 else { return true }
+        guard index + count <= characters.count else { return false }
+        for offset in 0..<count where characters[index + offset] != "#" {
+            return false
+        }
+        return true
     }
 }
