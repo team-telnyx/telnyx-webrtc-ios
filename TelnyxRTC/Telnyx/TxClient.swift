@@ -167,6 +167,7 @@ public class TxClient {
 
     private var pendingCallKitAnswers: [UUID: PendingCallKitAnswer] = [:]
     private let pendingCallKitAnswersLock = NSLock()
+    private let pushCallStateLock = NSLock()
     private var endCallAction: CXEndCallAction? = nil
     private var sessionId : String?
     internal var txConfig: TxConfig?
@@ -185,6 +186,10 @@ public class TxClient {
     internal func injectSignalingForTesting(socket: Socket?, sessionId: String?) {
         self.socket = socket
         self.sessionId = sessionId
+    }
+
+    internal func clearStoredTxConfigForTesting() {
+        storedTxConfig = nil
     }
     #endif
     private var pushMetaData: [String:Any]?
@@ -267,7 +272,20 @@ public class TxClient {
     // Timeout mechanism for VoIP push calls
     private var inviteTimeoutTimer: Timer?
     private var isWaitingForInviteAfterPush: Bool = false
-    private var pushCallState: PushCallState = .idle
+    private var pushCallStateStorage: PushCallState = .idle
+    private var pushLoginAttemptGeneration: UInt64 = 0
+    private var pushCallState: PushCallState {
+        get {
+            pushCallStateLock.lock()
+            defer { pushCallStateLock.unlock() }
+            return pushCallStateStorage
+        }
+        set {
+            pushCallStateLock.lock()
+            pushCallStateStorage = newValue
+            pushCallStateLock.unlock()
+        }
+    }
     /// Maps socket callID -> app-facing callID for push-originated calls
     /// where the two UUIDs differ.
     private var socketToAppCallId: [UUID: UUID] = [:]
@@ -637,6 +655,9 @@ public class TxClient {
         self.txConfig = txConfig
 
         self.serverConfiguration = serverConfigurationForConnection(serverConfiguration)
+        // Login state belongs to a single socket, so a replacement socket must
+        // start idle and log in on its own connection.
+        pushCallState = .idle
         self.socket = Socket()
         self.socket?.delegate = self
         self.aiAssistantManager.setSocket(self.socket)
@@ -701,19 +722,53 @@ public class TxClient {
 
         Logger.log.i(message: "TxClient:: serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
         cleansUpStalePushToken = false
+        // This may replace a dead push socket, so the new connection must not
+        // inherit the previous socket's login state.
+        pushCallState = .idle
         self.socket = Socket()
         self.socket?.delegate = self
         self.socket?.connect(signalingServer: self.serverConfiguration.signalingServer)
     }
-    
+
+    private enum PushLoginAttempt {
+        case alreadyHandled
+        case sent
+        case failed
+    }
+
+    /// Atomically claims the push login so callbacks on different queues cannot
+    /// send duplicate login messages for the same connection.
+    private func performPushLoginIfNeeded() -> PushLoginAttempt {
+        pushCallStateLock.lock()
+        guard pushCallStateStorage == .idle else {
+            pushCallStateLock.unlock()
+            return .alreadyHandled
+        }
+        pushCallStateStorage = .loginSent
+        pushLoginAttemptGeneration &+= 1
+        let attemptGeneration = pushLoginAttemptGeneration
+        pushCallStateLock.unlock()
+
+        guard performLogin(declinePush: false) else {
+            pushCallStateLock.lock()
+            if pushCallStateStorage == .loginSent,
+               pushLoginAttemptGeneration == attemptGeneration {
+                pushCallStateStorage = .idle
+            }
+            pushCallStateLock.unlock()
+            return .failed
+        }
+        return .sent
+    }
+
     /// Performs login with stored configuration and optional decline_push parameter.
     ///
     /// Returns `true` when a login message was actually sent on the wire, and `false`
     /// when the call was rejected before any message left the SDK (missing stored
     /// config, missing SIP credentials, or no session id). On the early-return path
-    /// for a non-decline login we also fail any pending CallKit answer for the
-    /// current push and reset `pushCallState` so a later answer attempt can retry
-    /// login instead of waiting forever for an INVITE that will never arrive.
+    /// for a non-decline login any pending CallKit answer for the current push is
+    /// failed so a later answer attempt can retry login instead of waiting forever
+    /// for an INVITE that will never arrive.
     @discardableResult
     private func performLogin(declinePush: Bool = false) -> Bool {
         guard let storedConfig = storedTxConfig else {
@@ -722,7 +777,6 @@ public class TxClient {
                 cleanupPendingCallKitDecline(reason: "missing stored config during decline_push login")
             } else {
                 failPendingCallKitAnswer(for: currentCallId)
-                pushCallState = .idle
             }
             return false
         }
@@ -736,14 +790,13 @@ public class TxClient {
 
         // The session id is established on login; until it arrives it is intentionally
         // nil. Sending a login message without it would crash callers, so reject the
-        // attempt and reset any push state instead of force-unwrapping.
+        // attempt and fail the pending answer instead of force-unwrapping.
         guard let sessionId = self.sessionId else {
             Logger.log.e(message: "TxClient:: performLogin - missing session id")
             if declinePush {
                 cleanupPendingCallKitDecline(reason: "missing session id during decline_push login")
             } else {
                 failPendingCallKitAnswer(for: currentCallId)
-                pushCallState = .idle
             }
             return false
         }
@@ -768,7 +821,6 @@ public class TxClient {
                     cleanupPendingCallKitDecline(reason: "missing SIP user during decline_push login")
                 } else {
                     failPendingCallKitAnswer(for: currentCallId)
-                    pushCallState = .idle
                 }
                 return false
             }
@@ -777,7 +829,6 @@ public class TxClient {
                     cleanupPendingCallKitDecline(reason: "missing SIP password during decline_push login")
                 } else {
                     failPendingCallKitAnswer(for: currentCallId)
-                    pushCallState = .idle
                 }
                 return false
             }
@@ -920,18 +971,13 @@ public class TxClient {
             self.enableQualityMetrics = debug
 
             if isConnected() {
-                if pushCallState == .loginSent {
+                switch performPushLoginIfNeeded() {
+                case .alreadyHandled:
                     Logger.log.i(message: "TxClient:: answerFromCallkit - Push login already sent, waiting for INVITE")
-                } else {
-                    Logger.log.i(message: "TxClient:: answerFromCallkit - Socket connected, performing login with decline_push: false")
-                    // Only mark the push state as awaiting INVITE if the login
-                    // actually went out. A rejected performLogin (missing config,
-                    // missing credentials, etc.) will already have failed the
-                    // pending CallKit answer and reset pushCallState to .idle,
-                    // so do not overwrite that here.
-                    if performLogin(declinePush: false) {
-                        pushCallState = .loginSent
-                    }
+                case .sent:
+                    Logger.log.i(message: "TxClient:: answerFromCallkit - Socket connected, sent push login")
+                case .failed:
+                    Logger.log.e(message: "TxClient:: answerFromCallkit - Push login rejected before it was sent")
                 }
             } else {
                 Logger.log.i(message: "TxClient:: answerFromCallkit - Socket not connected, connecting first")
@@ -1052,6 +1098,10 @@ public class TxClient {
 #if DEBUG
     internal var currentCallIdForTesting: UUID {
         currentCallId
+    }
+
+    internal var isPushCallStateIdleForTesting: Bool {
+        return pushCallState == .idle
     }
 
     internal var hasPendingAnswerActionForTesting: Bool {
@@ -2227,25 +2277,19 @@ extension TxClient : SocketDelegate {
                 Logger.log.i(message: "TxClient:: Socket connected for decline_push flow")
                 performLogin(declinePush: true)
                 return
-            } else if pendingCallKitAnswer(for: currentCallId) != nil {
-                if pushCallState == .loginSent {
-                    Logger.log.i(message: "TxClient:: Socket connected for answer flow - push login already sent")
-                } else {
-                    Logger.log.i(message: "TxClient:: Socket connected for answer flow")
-                    // Only mark the push state as awaiting INVITE if the login
-                    // actually went out. A rejected performLogin (missing config,
-                    // missing credentials, etc.) will already have failed the
-                    // pending CallKit answer and reset pushCallState to .idle,
-                    // so do not overwrite that here.
-                    if performLogin(declinePush: false) {
-                        pushCallState = .loginSent
-                    }
-                }
-                return
             } else {
-                Logger.log.i(message: "TxClient:: Socket connected from push - logging in immediately")
-                if performLogin(declinePush: false) {
-                    pushCallState = .loginSent
+                if pendingCallKitAnswer(for: currentCallId) != nil {
+                    Logger.log.i(message: "TxClient:: Socket connected for answer flow")
+                } else {
+                    Logger.log.i(message: "TxClient:: Socket connected from push - logging in immediately")
+                }
+                switch performPushLoginIfNeeded() {
+                case .alreadyHandled:
+                    Logger.log.i(message: "TxClient:: Socket connected - push login already sent")
+                case .sent:
+                    Logger.log.i(message: "TxClient:: Socket connected - push login sent")
+                case .failed:
+                    Logger.log.e(message: "TxClient:: Socket connected - push login rejected before it was sent")
                 }
                 return
             }
@@ -2323,6 +2367,8 @@ extension TxClient : SocketDelegate {
     }
     
     func onSocketDisconnected(reconnect: Bool, region: Region?) {
+        // The push login is scoped to the socket that carried it.
+        pushCallState = .idle
         if reconnect {
             Logger.log.i(message: "TxClient:: SocketDelegate  Reconnecting")
             if pendingCallDecline {
@@ -2368,6 +2414,8 @@ extension TxClient : SocketDelegate {
 
     func onSocketError(error: Error) {
         Logger.log.i(message: "TxClient:: SocketDelegate onSocketError()")
+        // An errored socket cannot deliver the INVITE this login is waiting for.
+        pushCallState = .idle
         if pendingCallDecline && !isReconnectPendingForCallKitDecline {
             cleanupPendingCallKitDecline(reason: "socket error before decline_push login completed")
         }

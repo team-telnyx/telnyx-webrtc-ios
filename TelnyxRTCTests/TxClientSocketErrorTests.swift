@@ -626,6 +626,82 @@ final class TxClientPerformLoginPushFailureTests: XCTestCase {
         XCTAssertFalse(txClient.hasPendingAnswerActionForTesting(callId: callUUID))
     }
 
+    /// `performLogin` rejecting because no stored config is available must
+    /// fail the pending CallKit answer and reset the push state.
+    func testPerformLoginMissingStoredConfigFailsPendingAnswer() throws {
+        let callUUID = UUID()
+        try startPushFlow(callId: callUUID, txConfig: TxConfig(token: "test-token"))
+        try markSocketConnected(callId: callUUID)
+        txClient.clearStoredTxConfigForTesting()
+
+        let answerAction = TrackingAnswerCallAction(call: callUUID)
+        txClient.answerFromCallkit(answerAction: answerAction)
+
+        XCTAssertEqual(answerAction.failCallCount, 1)
+        XCTAssertEqual(answerAction.fulfillCallCount, 0)
+        XCTAssertFalse(txClient.hasPendingAnswerActionForTesting(callId: callUUID))
+        XCTAssertTrue(txClient.isPushCallStateIdleForTesting)
+    }
+
+    /// A login belongs to the socket that carried it. After that socket is
+    /// lost, the next connection must log in again instead of waiting for an
+    /// INVITE on a socket that never authenticated.
+    func testSocketDisconnectAllowsPushLoginOnNextConnection() throws {
+        let callUUID = UUID()
+        try startPushFlow(callId: callUUID, txConfig: TxConfig(token: "test-token"))
+        let firstSocket = PushLoginCapturingSocket(connected: true)
+        txClient.injectSignalingForTesting(socket: firstSocket, sessionId: "test-session")
+
+        let firstAction = TrackingAnswerCallAction(call: callUUID)
+        txClient.answerFromCallkit(answerAction: firstAction)
+        XCTAssertEqual(firstSocket.loginMessageCount, 1)
+
+        txClient.onSocketDisconnected(reconnect: false, region: nil)
+        XCTAssertTrue(txClient.isPushCallStateIdleForTesting)
+
+        let secondSocket = PushLoginCapturingSocket(connected: true)
+        txClient.injectSignalingForTesting(socket: secondSocket, sessionId: "test-session")
+        txClient.onSocketConnected()
+
+        XCTAssertEqual(secondSocket.loginMessageCount, 1)
+    }
+
+    /// Concurrent CallKit answers and socket callbacks must not both send a
+    /// login for the same push connection.
+    func testConcurrentAnswersSendSinglePushLogin() throws {
+        let callUUID = UUID()
+        try startPushFlow(callId: callUUID, txConfig: TxConfig(token: "test-token"))
+        let loginSocket = PushLoginCapturingSocket(connected: true)
+        txClient.injectSignalingForTesting(socket: loginSocket, sessionId: "test-session")
+
+        let client = try XCTUnwrap(txClient)
+        let answerCount = 24
+        let actions = (0..<answerCount).map { _ in
+            TrackingAnswerCallAction(call: callUUID)
+        }
+        let start = DispatchSemaphore(value: 0)
+        let done = DispatchGroup()
+        let queue = DispatchQueue(
+            label: "TxClientPerformLoginPushFailureTests.concurrent",
+            attributes: .concurrent
+        )
+
+        for action in actions {
+            done.enter()
+            queue.async {
+                _ = start.wait(timeout: .now() + 2)
+                client.answerFromCallkit(answerAction: action)
+                done.leave()
+            }
+        }
+        for _ in 0..<answerCount {
+            start.signal()
+        }
+
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(loginSocket.loginMessageCount, 1)
+    }
+
     /// `performLogin` rejecting because no session id is available yet must
     /// fail the pending CallKit answer and leave the SDK in `.idle`.
     ///
@@ -690,6 +766,35 @@ private final class TrackingAnswerCallAction: CXAnswerCallAction {
     override func fail() {
         failCallCount += 1
         super.fail()
+    }
+}
+
+private final class PushLoginCapturingSocket: Socket {
+    private let lock = NSLock()
+    private var loginMessageTotal = 0
+
+    init(connected: Bool) {
+        super.init()
+        isConnected = connected
+    }
+
+    var loginMessageCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return loginMessageTotal
+    }
+
+    override func sendMessage(message: String?) {
+        guard isConnected,
+              let message,
+              let data = message.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["method"] as? String == Method.LOGIN.rawValue else {
+            return
+        }
+        lock.lock()
+        loginMessageTotal += 1
+        lock.unlock()
     }
 }
 
