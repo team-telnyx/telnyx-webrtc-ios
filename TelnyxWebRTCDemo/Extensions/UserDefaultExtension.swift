@@ -24,6 +24,7 @@ enum UserDefaultsKey: String {
     case customServerPort = "CUSTOM_SERVER_PORT"
     case enableMissedCallNotifications = "ENABLE_MISSED_CALL_NOTIFICATIONS"
     case aiAssistantTargetId = "AI_ASSISTANT_TARGET_ID"
+    case appManagedAudioSession = "APP_MANAGED_AUDIO_SESSION"
 }
 
 extension UserDefaults {
@@ -113,6 +114,27 @@ extension UserDefaults {
 
         let value = bool(forKey: UserDefaultsKey.useTrickleIce.rawValue)
         print("[TRICKLE-ICE] UserDefaults:: getUseTrickleIce() - Stored value: \(value)")
+        return value
+    }
+
+    // MARK: - App-managed Audio Session
+    func saveAppManagedAudioSession(_ enabled: Bool) {
+        print("[AUDIO-SESSION] UserDefaults:: saveAppManagedAudioSession(\(enabled))")
+        set(enabled, forKey: UserDefaultsKey.appManagedAudioSession.rawValue)
+        synchronize()
+    }
+
+    func getAppManagedAudioSession() -> Bool {
+        let storedObject = object(forKey: UserDefaultsKey.appManagedAudioSession.rawValue)
+
+        // Default to false so the SDK keeps managing the audio session, as in previous releases.
+        if storedObject == nil {
+            print("[AUDIO-SESSION] UserDefaults:: getAppManagedAudioSession() - No stored value, returning default: false")
+            return false
+        }
+
+        let value = bool(forKey: UserDefaultsKey.appManagedAudioSession.rawValue)
+        print("[AUDIO-SESSION] UserDefaults:: getAppManagedAudioSession() - Stored value: \(value)")
         return value
     }
 

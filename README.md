@@ -206,6 +206,73 @@ and inspect the selected ICE candidate pair. Its local candidate type must be
 `relay`; `host` or `srflx` indicates that relay-only policy was not
 applied.
 
+### App-managed audio session
+
+By default the SDK manages the shared `AVAudioSession`: it applies its call
+configuration at call setup (manual audio, category, mode, category options and
+preferred I/O buffer) and runs audio recovery activation cycles when media
+degrades. Apps that own the audio session themselves — for example apps driving
+their own `CXProvider` — can opt out with `audioSessionManagement` on `TxConfig`:
+
+```swift
+let txConfig = TxConfig(
+    token: "MY_JWT_TELNYX_TOKEN",
+    pushDeviceToken: "DEVICE_APNS_TOKEN",
+    logLevel: .all,
+    audioSessionManagement: .appManaged
+)
+
+try telnyxClient.connect(txConfig: txConfig)
+```
+
+`TxConfig.audioSessionManagement` accepts `AudioSessionManagement`:
+
+- `.sdkManaged` (default) keeps the SDK-managed behaviour of previous releases.
+- `.appManaged` makes the app own the audio session. The SDK performs no
+  automatic session category, mode, options, buffer or activation writes at call
+  setup or during audio recovery, and does not force WebRTC manual-audio mode.
+
+Choose the value when creating `TxConfig`, before `connect()`. Calls created
+while it is `.appManaged` leave the audio session untouched; calls created
+before, and their peers, keep the policy they were created with. Each client
+carries its own policy, and `RTCAudioSession` is a process-wide shared object:
+apps that mix SDK-managed and app-managed clients in the same process should
+configure the shared session for whichever client currently owns it, rather
+than relying on the SDK to reconcile the two.
+
+In `.appManaged` mode you remain responsible for:
+
+- Configuring and activating the `AVAudioSession` (category, mode, options,
+  activation and deactivation) — typically from your `CXProvider`
+  `provider(_:didActivate:)` / `provider(_:didDeactivate:)` callbacks.
+- Selecting the audio route (earpiece, speaker, Bluetooth) — with
+  `TxClient.setSpeaker()` and `TxClient.setEarpiece()`, which remain app-invoked
+  overrides on the active session.
+- Keeping the session active while a call is ringing if you rely on
+  SDK-provided ringtones: SDK ringtones still play, but the SDK does not
+  configure or activate the session for them.
+- Managing WebRTC's audio start/stop: forward CallKit activation through
+  `TxClient.enableAudioSession(audioSession:)` and deactivation through
+  `TxClient.disableAudioSession(audioSession:)` (or set
+  `TxClient.isAudioDeviceEnabled`). These helpers are app-invoked in both
+  modes and behave identically: they forward the CallKit activation state to
+  the WebRTC audio session, set the WebRTC audio-enabled flag, apply the
+  WebRTC call audio-session configuration (category, mode and category options)
+  on activation, and reset the SDK call category on deactivation. Call them only
+  from your CallKit provider callbacks, exactly as before.
+
+Signaling and ICE recovery are unchanged in `.appManaged` mode: only the
+automatic audio-session configuration and activation cycles are skipped. The
+WebRTC track-level audio-device reset (the mute/unmute sequence that clears
+accumulated audio buffers) still runs, so media recovery keeps working, and
+`call.resetAudioDevice()` remains available if you want to run it explicitly.
+
+The global WebRTC audio-session default that `TxClient` applies at
+initialization (`RTCAudioSessionConfiguration.setWebRTC`) is unchanged: it only
+carries the SDK's call category options, which WebRTC may reapply when it
+configures the session itself. If your app fully owns the session, replace that
+global configuration with your own after creating the client.
+
 ### Telnyx client delegate
 
 You will need to instantiate the client and set the delegate. 

@@ -330,6 +330,12 @@ public class TxClient {
     ///     self.telnyxClient.enableAudioSession(audioSession: audioSession)
     /// }
     /// ```
+    ///
+    /// - Note: These helpers are app-invoked CallKit forwarders and behave identically
+    ///   for both audio-session management modes (see `TxConfig.audioSessionManagement`):
+    ///   they forward the CallKit activation state to the WebRTC audio session, set the
+    ///   WebRTC audio-enabled flag, apply the WebRTC call audio-session configuration on
+    ///   activation, and reset the SDK call category on deactivation.
     public func enableAudioSession(audioSession: AVAudioSession) {
         let rtcAudioSession = RTCAudioSession.sharedInstance()
         let wasAudioEnabled = rtcAudioSession.isAudioEnabled
@@ -356,6 +362,9 @@ public class TxClient {
     ///     self.telnyxClient.disableAudioSession(audioSession: audioSession)
     /// }
     /// ```
+    ///
+    /// - Note: These helpers are app-invoked CallKit forwarders and behave identically
+    ///   for both audio-session management modes (see `TxConfig.audioSessionManagement`).
     public func disableAudioSession(audioSession: AVAudioSession) {
         let rtcAudioSession = RTCAudioSession.sharedInstance()
         let wasAudioEnabled = rtcAudioSession.isAudioEnabled
@@ -1640,7 +1649,8 @@ extension TxClient {
                         callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                         callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                         pushWhenActive: self.txConfig?.pushWhenActive ?? false,
-                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken)
+                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken,
+                        audioSessionManagement: self.txConfig?.audioSessionManagement ?? .sdkManaged)
         call.newCall(callerName: callerName,
                      callerNumber: callerNumber,
                      destinationNumber: destinationNumber,
@@ -1755,7 +1765,8 @@ extension TxClient {
                         callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                         callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                         pushWhenActive: self.txConfig?.pushWhenActive ?? false,
-                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken)
+                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken,
+                        audioSessionManagement: self.txConfig?.audioSessionManagement ?? .sdkManaged)
         call.callInfo?.callerName = callerName
         call.callInfo?.callerNumber = callerNumber
         call.callOptions = TxCallOptions(audio: true)
@@ -1905,7 +1916,8 @@ extension TxClient {
                                                callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                                                callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                                                pushWhenActive: self.storedTxConfig?.pushWhenActive ?? false,
-                                               pushDeviceToken: self.storedTxConfig?.pushNotificationConfig?.pushDeviceToken)
+                                               pushDeviceToken: self.storedTxConfig?.pushNotificationConfig?.pushDeviceToken,
+                                               audioSessionManagement: self.storedTxConfig?.audioSessionManagement ?? .sdkManaged)
                     self.currentCallId = callUUID
                 } else {
                     Logger.log.e(message: "TxClient:: processVoIPNotification - Invalid call_id or socket. Cannot create call object.")
