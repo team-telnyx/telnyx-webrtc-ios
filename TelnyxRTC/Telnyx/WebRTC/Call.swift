@@ -338,6 +338,11 @@ public class Call {
     /// `call.answer()` API stays unchanged.
     public internal(set) var pushWhenActive: Bool = false
 
+    /// Audio-session ownership policy for this call, propagated from `TxConfig`.
+    /// `.sdkManaged` (default) keeps the SDK-driven audio-session setup and recovery;
+    /// `.appManaged` leaves the shared audio session entirely to the host application.
+    public internal(set) var audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged
+
     /// The PushKit VoIP token captured from `TxConfig(pushDeviceToken:)`. Used
     /// internally to populate `answered_device_token` on `telnyx_rtc.answer`
     /// when `pushWhenActive` is enabled. Never sent when nil or empty.
@@ -453,7 +458,8 @@ public class Call {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil
+         pushDeviceToken: String? = nil,
+         audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged
     ) {
         if isAttach {
             self.direction = CallDirection.ATTACH
@@ -500,6 +506,7 @@ public class Call {
         self.callReportMaxLogEntries = callReportMaxLogEntries
         self.pushWhenActive = pushWhenActive
         self.pushDeviceToken = pushDeviceToken
+        self.audioSessionManagement = audioSessionManagement
 
         // Initialize call report collector
         self.configureCallReportCollector()
@@ -532,7 +539,8 @@ public class Call {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil) {
+         pushDeviceToken: String? = nil,
+         audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged) {
         self.direction = CallDirection.ATTACH
         //Session obtained after login with the signaling socket
         self.sessionId = sessionId
@@ -561,6 +569,7 @@ public class Call {
         self.callReportMaxLogEntries = callReportMaxLogEntries
         self.pushWhenActive = pushWhenActive
         self.pushDeviceToken = pushDeviceToken
+        self.audioSessionManagement = audioSessionManagement
 
         // Initialize call report collector
         self.configureCallReportCollector()
@@ -583,7 +592,8 @@ public class Call {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil) {
+         pushDeviceToken: String? = nil,
+         audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged) {
         //Session obtained after login with the signaling socket
         self.sessionId = sessionId
         //this is the signaling server socket
@@ -610,6 +620,7 @@ public class Call {
         self.callReportMaxLogEntries = callReportMaxLogEntries
         self.pushWhenActive = pushWhenActive
         self.pushDeviceToken = pushDeviceToken
+        self.audioSessionManagement = audioSessionManagement
 
         // Initialize call report collector
         self.configureCallReportCollector()
@@ -641,7 +652,12 @@ public class Call {
         // - Start the reporter once the peer connection is created
         self.configureStatsReporter()
         Logger.log.i(message: "[TRICKLE-ICE] Call:: Creating Peer for outbound call with useTrickleIce = \(self.useTrickleIce)")
-        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: false, timingRecorder: self.timingRecorder)
+        self.peer = Peer(iceServers: self.iceServers,
+                         forceRelayCandidate: self.forceRelayCandidate,
+                         useTrickleIce: self.useTrickleIce,
+                         isAnswering: false,
+                         audioSessionManagement: self.audioSessionManagement,
+                         timingRecorder: self.timingRecorder)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
@@ -949,7 +965,12 @@ extension Call {
         self.enableQualityMetrics = debug
         self.configureStatsReporter()
         Logger.log.i(message: "[TRICKLE-ICE] Call:: Creating Peer for inbound call answer with useTrickleIce = \(self.useTrickleIce)")
-        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: true, timingRecorder: self.timingRecorder)
+        self.peer = Peer(iceServers: self.iceServers,
+                         forceRelayCandidate: self.forceRelayCandidate,
+                         useTrickleIce: self.useTrickleIce,
+                         isAnswering: true,
+                         audioSessionManagement: self.audioSessionManagement,
+                         timingRecorder: self.timingRecorder)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
@@ -1034,7 +1055,8 @@ extension Call {
                          isAttach: true,
                          forceRelayCandidate: self.forceRelayCandidate,
                          useTrickleIce: self.useTrickleIce,
-                         isAnswering: false)
+                         isAnswering: false,
+                         audioSessionManagement: self.audioSessionManagement)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
@@ -1462,6 +1484,9 @@ extension Call {
     /// - WebRTC audio pacing causes frame accumulation
     /// - iOS AudioUnit/AVAudioSession remains in large buffer state
     ///
+    /// - Important: When the client is configured with `TxConfig.AudioSessionManagement.appManaged`,
+    ///   this is a no-op: the SDK leaves the audio session (and its recovery) to the host application.
+    ///
     /// ### Example:
     ///     call.resetAudioDevice()
     public func resetAudioDevice() {
@@ -1846,11 +1871,15 @@ extension Call {
         let url = URL(fileURLWithPath: path)
         do {
             let audioPlayer = try AVAudioPlayer(contentsOf: url)
-            try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.ambient)
-            try AVAudioSession.sharedInstance().setActive(true)
+            if audioSessionManagement == .sdkManaged {
+                try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.ambient)
+                try AVAudioSession.sharedInstance().setActive(true)
+            } else {
+                Logger.log.i(message: "Call:: app-managed audio session: skipping ringtone AVAudioSession configuration, playback relies on the app-owned session")
+            }
             return audioPlayer
         } catch{
-            
+
             Logger.log.e(message: "Call:: buildAudioPlayer() \(fileType.rawValue) error: \(error)")
         }
         return nil

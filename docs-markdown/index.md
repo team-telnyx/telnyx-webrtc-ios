@@ -209,6 +209,7 @@ Through the TxConfig structure, you can configure the following optional paramet
 <li>The Ringtone audio file.</li>
 <li>The Ringback tone audio file.</li>
 <li>The logging level. </li>
+<li>The audio session ownership: <code>sdkManaged</code> (default) keeps the SDK-driven audio-session behavior, while <code>appManaged</code> makes the host application own the audio session so the SDK performs no automatic audio-session writes (see the "Audio Session Ownership" section in the SDK README for the host responsibilities).</li>
 </ul>
 
 

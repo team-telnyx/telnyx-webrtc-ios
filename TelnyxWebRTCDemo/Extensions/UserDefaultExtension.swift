@@ -19,6 +19,7 @@ enum UserDefaultsKey: String {
     case sendWebRTCStatsViaSocket = "SEND_WEBRTC_STATS_VIA_SOCKET"
     case useTrickleIce = "USE_TRICKLE_ICE"
     case preferredAudioCodecs = "PREFERRED_AUDIO_CODECS"
+    case appManagedAudioSession = "APP_MANAGED_AUDIO_SESSION"
     case customServerEnabled = "CUSTOM_SERVER_ENABLED"
     case customServerHost = "CUSTOM_SERVER_HOST"
     case customServerPort = "CUSTOM_SERVER_PORT"
@@ -114,6 +115,19 @@ extension UserDefaults {
         let value = bool(forKey: UserDefaultsKey.useTrickleIce.rawValue)
         print("[TRICKLE-ICE] UserDefaults:: getUseTrickleIce() - Stored value: \(value)")
         return value
+    }
+
+    // MARK: - App-Managed Audio Session
+    func saveAppManagedAudioSession(_ enabled: Bool) {
+        set(enabled, forKey: UserDefaultsKey.appManagedAudioSession.rawValue)
+    }
+
+    func getAppManagedAudioSession() -> Bool {
+        // Default to false so the demo keeps the SDK-managed audio session.
+        if object(forKey: UserDefaultsKey.appManagedAudioSession.rawValue) == nil {
+            return false
+        }
+        return bool(forKey: UserDefaultsKey.appManagedAudioSession.rawValue)
     }
 
     // MARK: - Preferred Audio Codecs

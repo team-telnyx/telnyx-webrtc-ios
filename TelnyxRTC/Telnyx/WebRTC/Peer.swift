@@ -87,6 +87,14 @@ class Peer : NSObject, WebRTCEventHandler {
     /// Used to validate gathered ICE candidates against configured servers
     private var configuredIceServers: [RTCIceServer]
 
+    /// Audio session ownership policy for this peer.
+    ///
+    /// `.sdkManaged` keeps the SDK-driven configuration and recovery behavior.
+    /// `.appManaged` leaves the shared audio session to the host application:
+    /// the peer neither configures the session at setup nor touches it during
+    /// audio/ICE recovery.
+    internal let audioSessionManagement: TxConfig.AudioSessionManagement
+
     //Audio
     private var localAudioTrack: RTCAudioTrack?
     private let rtcAudioSession =  RTCAudioSession.sharedInstance()
@@ -126,6 +134,15 @@ class Peer : NSObject, WebRTCEventHandler {
     /// is scheduled on the main run loop. Keep an explicit lifecycle guard so it
     /// cannot signal an already-ended server session.
     private var isDisposed: Bool = false
+
+    /// Guards `pendingAudioResetSpeakerState` between the audio queue and the
+    /// queues that schedule the reset steps.
+    private let audioResetStateLock = NSLock()
+
+    /// Speaker state captured when the running audio-reset sequence started.
+    /// `nil` while no sequence is in flight. The value is forwarded to `TxClient`
+    /// when the sequence completes or is aborted by call teardown.
+    private var pendingAudioResetSpeakerState: Bool?
 
     /// Queued candidates for answering side (until ANSWER is sent)
     /// When answering a call, we queue local ICE candidates until the ANSWER is sent
@@ -210,9 +227,11 @@ class Peer : NSObject, WebRTCEventHandler {
                   forceRelayCandidate: Bool = false,
                   useTrickleIce: Bool = false,
                   isAnswering: Bool = false,
+                  audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged,
                   timingRecorder: TelnyxCallTimingRecorder? = nil) {
         self.configuredIceServers = iceServers
         self.isAnswering = isAnswering
+        self.audioSessionManagement = audioSessionManagement
 
         let config = RTCConfiguration()
         config.iceServers = iceServers
@@ -291,6 +310,10 @@ class Peer : NSObject, WebRTCEventHandler {
     ///
     /// This method runs asynchronously on a dedicated audio queue to prevent blocking.
     internal func configureAudioSession() {
+        guard audioSessionManagement == .sdkManaged else {
+            Logger.log.i(message: "Peer:: App-managed audio session: leaving AVAudioSession configuration to the host app")
+            return
+        }
         self.audioQueue.async { [weak self] in
             guard let self = self else {
                 return
@@ -634,6 +657,15 @@ class Peer : NSObject, WebRTCEventHandler {
         self.negotiationTimer?.invalidate()
         self.negotiationTimer = nil
 
+        // If an audio-reset sequence is still queued, settle it now: pending steps are
+        // skipped (see the sequence guards) and TxClient is notified that the reset
+        // ended, with the speaker state captured when the sequence began, so audio
+        // route monitoring is not left disabled forever by an aborted sequence.
+        if let capturedSpeakerState = self.takePendingAudioResetSpeakerState() {
+            Logger.log.i(message: "[ACM_RESET] Peer:: Audio reset sequence aborted by dispose - notifying TxClient (wasSpeakerActive: \(capturedSpeakerState))")
+            self.notifyAudioSessionResetCompleted(wasSpeakerActive: capturedSpeakerState)
+        }
+
         self.connection?.close()
         self.delegate = nil
 
@@ -737,7 +769,11 @@ extension Peer {
     /// - WebRTC applies audio pacing to prevent overloading the send queue
     /// - Captured frames accumulate before being processed, causing persistent uplink delay
     /// - iOS AudioUnit/AVAudioSession buffering can remain in a state with large buffers
-    /// 
+    ///
+    /// - Important: When the client is configured with `TxConfig.AudioSessionManagement.appManaged`,
+    ///   this recovery is a no-op: the SDK performs no mute cycles and no audio-session
+    ///   reconfiguration or activation, because the host application owns the audio session.
+    ///
     /// - Parameter preserveSpeakerState: Whether to preserve the current speakerphone state during reset
     /// - Parameter forceSpeakerState: Optional forced speaker state to use instead of detecting current state
     func resetAudioDeviceModule(preserveSpeakerState: Bool = true, forceSpeakerState: Bool? = nil) {
@@ -746,16 +782,21 @@ extension Peer {
             return
         }
 
+        guard audioSessionManagement == .sdkManaged else {
+            Logger.log.i(message: "[ACM_RESET] Peer:: App-managed audio session: skipping SDK-driven audio reset")
+            return
+        }
+
+        guard !isDisposed else {
+            Logger.log.i(message: "[ACM_RESET] Peer:: resetAudioDeviceModule() - Peer is disposed")
+            return
+        }
+
         Logger.log.i(message: "[ACM_RESET] Peer:: Starting AudioDeviceModule reset via mute/unmute sequence (Unified Plan)")
 
-        // Notify TxClient that ACM reset is starting (to ignore audio route changes)
-        NotificationCenter.default.post(
-            name: NSNotification.Name(InternalConfig.NotificationNames.acmResetStarted),
-            object: nil,
-            userInfo: nil
-        )
-
-        // Save current audio route state before reset if preservation is enabled
+        // Save current audio route state before reset if preservation is enabled.
+        // The captured state is stored on the peer so the completion notification can
+        // report it even when call teardown aborts the sequence midway.
         var wasSpeakerActive = false
         if preserveSpeakerState {
             if let forcedState = forceSpeakerState {
@@ -769,6 +810,14 @@ extension Peer {
                 Logger.log.i(message: "[ACM_RESET] Peer:: Detected current speaker state: \(wasSpeakerActive)")
             }
         }
+        self.setPendingAudioResetSpeakerState(wasSpeakerActive)
+
+        // Notify TxClient that ACM reset is starting (to ignore audio route changes)
+        NotificationCenter.default.post(
+            name: NSNotification.Name(InternalConfig.NotificationNames.acmResetStarted),
+            object: nil,
+            userInfo: nil
+        )
         
         // For Unified Plan, get audio tracks from transceivers
         let audioTracks = connection.transceivers.compactMap { $0.sender.track as? RTCAudioTrack }
@@ -808,9 +857,11 @@ extension Peer {
         // Apply mute/unmute to all audio tracks
         audioTracks.forEach { $0.isEnabled = !isMute }
         
-        // Schedule next step after 200ms
+        // Schedule next step after 200ms. Steps are skipped when the peer has been
+        // disposed in the meantime so the sequence cannot outlive the call.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            self?.performMuteUnmuteSequence(audioTracks: audioTracks, originalStates: originalStates, step: step + 1, preserveSpeakerState: preserveSpeakerState, wasSpeakerActive: wasSpeakerActive)
+            guard let self = self, !self.isDisposed else { return }
+            self.performMuteUnmuteSequence(audioTracks: audioTracks, originalStates: originalStates, step: step + 1, preserveSpeakerState: preserveSpeakerState, wasSpeakerActive: wasSpeakerActive)
         }
     }
     
@@ -827,7 +878,8 @@ extension Peer {
             let delay = TimeInterval(attempt - 1) * 0.3 // 0ms, 300ms, 600ms
             
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                self?.performSingleAudioSessionReset(attempt: attempt, preserveSpeakerState: preserveSpeakerState, wasSpeakerActive: wasSpeakerActive, isLastAttempt: attempt == 3)
+                guard let self = self, !self.isDisposed else { return }
+                self.performSingleAudioSessionReset(attempt: attempt, preserveSpeakerState: preserveSpeakerState, wasSpeakerActive: wasSpeakerActive, isLastAttempt: attempt == 3)
             }
         }
     }
@@ -841,6 +893,12 @@ extension Peer {
     private func performSingleAudioSessionReset(attempt: Int, preserveSpeakerState: Bool = true, wasSpeakerActive: Bool = false, isLastAttempt: Bool = false) {
         self.audioQueue.async { [weak self] in
             guard let self = self else {
+                return
+            }
+
+            guard self.peekPendingAudioResetSpeakerState() != nil else {
+                // The sequence was aborted (peer disposed); leave the audio session alone.
+                Logger.log.i(message: "[ACM_RESET] Peer:: RTCAudioSession reset attempt \(attempt)/3 skipped - sequence was aborted")
                 return
             }
 
@@ -902,21 +960,65 @@ extension Peer {
                 Logger.log.i(message: "[ACM_RESET] Peer:: RTCAudioSession reset attempt \(attempt)/3 completed - IOBufferDuration: 20ms, SampleRate: 16kHz, Channels: 1")
 
                 // Notify TxClient when the last reset completes
-                if isLastAttempt && preserveSpeakerState {
-                    // Notify TxClient to restore speaker if needed (on main thread)
-                    DispatchQueue.main.async {
-                        Logger.log.i(message: "[ACM_RESET] Peer:: ACM reset completed - notifying TxClient (wasSpeakerActive: \(wasSpeakerActive))")
-                        NotificationCenter.default.post(
-                            name: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
-                            object: nil,
-                            userInfo: ["restoreSpeakerphone": wasSpeakerActive, "wasSpeakerActive": wasSpeakerActive]
-                        )
+                if isLastAttempt {
+                    // Forward the speaker state captured when the sequence started so
+                    // TxClient can restore the speaker even after the sequence ends.
+                    if let capturedSpeakerState = self.takePendingAudioResetSpeakerState() {
+                        // Notify TxClient to restore speaker if needed (on main thread)
+                        self.notifyAudioSessionResetCompleted(wasSpeakerActive: capturedSpeakerState)
                     }
                 }
 
             } catch {
                 Logger.log.e(message: "[ACM_RESET] Peer:: Failed to reset RTCAudioSession buffers on attempt \(attempt): \(error.localizedDescription)")
+
+                // Release TxClient even when the final attempt fails, otherwise audio
+                // route monitoring would stay disabled until the next reset.
+                if isLastAttempt, let capturedSpeakerState = self.takePendingAudioResetSpeakerState() {
+                    self.notifyAudioSessionResetCompleted(wasSpeakerActive: capturedSpeakerState)
+                }
             }
+        }
+    }
+
+    // MARK: - Audio reset sequence bookkeeping
+
+    /// Stores the speaker state captured when the reset sequence began so the
+    /// completion notification can forward it to `TxClient`.
+    private func setPendingAudioResetSpeakerState(_ wasSpeakerActive: Bool) {
+        audioResetStateLock.lock()
+        pendingAudioResetSpeakerState = wasSpeakerActive
+        audioResetStateLock.unlock()
+    }
+
+    /// Returns the captured speaker state of the in-flight reset sequence without
+    /// consuming it, or `nil` when the sequence already completed or was aborted.
+    private func peekPendingAudioResetSpeakerState() -> Bool? {
+        audioResetStateLock.lock()
+        defer { audioResetStateLock.unlock() }
+        return pendingAudioResetSpeakerState
+    }
+
+    /// Consumes the captured speaker state so exactly one completion notification
+    /// is posted per started reset sequence.
+    private func takePendingAudioResetSpeakerState() -> Bool? {
+        audioResetStateLock.lock()
+        defer { audioResetStateLock.unlock() }
+        let capturedSpeakerState = pendingAudioResetSpeakerState
+        pendingAudioResetSpeakerState = nil
+        return capturedSpeakerState
+    }
+
+    /// Posts the reset-completed notification so `TxClient` resumes audio-route
+    /// monitoring and restores the speakerphone when it was active before the reset.
+    private func notifyAudioSessionResetCompleted(wasSpeakerActive: Bool) {
+        DispatchQueue.main.async {
+            Logger.log.i(message: "[ACM_RESET] Peer:: ACM reset completed - notifying TxClient (wasSpeakerActive: \(wasSpeakerActive))")
+            NotificationCenter.default.post(
+                name: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
+                object: nil,
+                userInfo: ["restoreSpeakerphone": wasSpeakerActive, "wasSpeakerActive": wasSpeakerActive]
+            )
         }
     }
     

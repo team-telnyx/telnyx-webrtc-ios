@@ -283,6 +283,16 @@ public class TxClient {
         }
     }
 
+    /// The audio-session ownership policy resolved from the connected `TxConfig`.
+    ///
+    /// Defaults to `.sdkManaged`, so a client that has not connected yet (or a push flow
+    /// before the configuration is stored) keeps the historical SDK-driven behavior.
+    /// When the app connects with `TxConfig.audioSessionManagement == .appManaged`, the
+    /// SDK performs no automatic audio-session writes.
+    internal var audioSessionManagement: TxConfig.AudioSessionManagement {
+        (self.txConfig ?? self.storedTxConfig)?.audioSessionManagement ?? .sdkManaged
+    }
+
     /// Controls the audio device state when using CallKit integration.
     /// This property manages the WebRTC audio session activation and deactivation.
     ///
@@ -322,6 +332,9 @@ public class TxClient {
     /// - Parameter audioSession: The AVAudioSession instance to configure
     /// - Important: This method MUST be called from the CXProviderDelegate's `provider(_:didActivate:)` callback
     ///             to properly handle audio routing when using CallKit integration.
+    /// - Note: This helper is always app-invoked. When the client is configured with
+    ///   `TxConfig.AudioSessionManagement.appManaged`, it activates the session and bridges
+    ///   the activation to WebRTC, but it does not modify the app-owned category, mode or options.
     ///
     /// Example usage:
     /// ```swift
@@ -334,7 +347,11 @@ public class TxClient {
         let rtcAudioSession = RTCAudioSession.sharedInstance()
         let wasAudioEnabled = rtcAudioSession.isAudioEnabled
         Logger.log.i(message: "TxClient:: enabling CallKit audio session; currentlyEnabled=\(rtcAudioSession.isAudioEnabled)")
-        setupCorrectAudioConfiguration()
+        if audioSessionManagement == .sdkManaged {
+            setupCorrectAudioConfiguration()
+        } else {
+            Logger.log.i(message: "TxClient:: app-managed audio session: keeping the app-owned AVAudioSession configuration")
+        }
         let activationSucceeded = setAudioSessionActive(true)
         if activationSucceeded && !wasAudioEnabled {
             rtcAudioSession.audioSessionDidActivate(audioSession)
@@ -348,6 +365,9 @@ public class TxClient {
     /// - Parameter audioSession: The AVAudioSession instance to reset
     /// - Important: This method MUST be called from the CXProviderDelegate's `provider(_:didDeactivate:)` callback
     ///             to properly clean up audio resources when using CallKit integration.
+    /// - Note: This helper is always app-invoked. When the client is configured with
+    ///   `TxConfig.AudioSessionManagement.appManaged`, it deactivates the session and bridges
+    ///   the deactivation to WebRTC, but it does not modify the app-owned category, mode or options.
     ///
     /// Example usage:
     /// ```swift
@@ -363,7 +383,11 @@ public class TxClient {
         if wasAudioEnabled {
             rtcAudioSession.audioSessionDidDeactivate(audioSession)
         }
-        resetAudioConfiguration()
+        if audioSessionManagement == .sdkManaged {
+            resetAudioConfiguration()
+        } else {
+            Logger.log.i(message: "TxClient:: app-managed audio session: keeping the app-owned AVAudioSession configuration")
+        }
         _ = setAudioSessionActive(false)
         Logger.log.i(message: "TxClient:: CallKit audio session disable completed; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
     }
@@ -611,6 +635,10 @@ public class TxClient {
     /// Public method to restore speaker after reconnection with verification and retry
     /// This is called from Call.swift after attach/reconnect to ensure speaker state is preserved
     internal func restoreSpeakerAfterReconnect() {
+        guard audioSessionManagement == .sdkManaged else {
+            Logger.log.i(message: "[ACM_RESET] TxClient:: app-managed audio session: leaving audio routing to the host app after reconnect")
+            return
+        }
         Logger.log.i(message: "[ACM_RESET] TxClient:: restoreSpeakerAfterReconnect() - Starting speaker restoration")
         restoreSpeakerWithVerification(maxAttempts: 5)
     }
@@ -1640,7 +1668,8 @@ extension TxClient {
                         callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                         callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                         pushWhenActive: self.txConfig?.pushWhenActive ?? false,
-                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken)
+                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken,
+                        audioSessionManagement: audioSessionManagement)
         call.newCall(callerName: callerName,
                      callerNumber: callerNumber,
                      destinationNumber: destinationNumber,
@@ -1755,7 +1784,8 @@ extension TxClient {
                         callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                         callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                         pushWhenActive: self.txConfig?.pushWhenActive ?? false,
-                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken)
+                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken,
+                        audioSessionManagement: audioSessionManagement)
         call.callInfo?.callerName = callerName
         call.callInfo?.callerNumber = callerNumber
         call.callOptions = TxCallOptions(audio: true)
@@ -1905,7 +1935,8 @@ extension TxClient {
                                                callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                                                callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                                                pushWhenActive: self.storedTxConfig?.pushWhenActive ?? false,
-                                               pushDeviceToken: self.storedTxConfig?.pushNotificationConfig?.pushDeviceToken)
+                                               pushDeviceToken: self.storedTxConfig?.pushNotificationConfig?.pushDeviceToken,
+                                               audioSessionManagement: audioSessionManagement)
                     self.currentCallId = callUUID
                 } else {
                     Logger.log.e(message: "TxClient:: processVoIPNotification - Invalid call_id or socket. Cannot create call object.")

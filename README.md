@@ -1029,6 +1029,38 @@ extension AppDelegate : CXProviderDelegate {
 }
 ```
 
+__*Audio Session Ownership*__
+
+By default (`sdkManaged`) the SDK configures and drives the shared audio session for every call: the peer connection applies its WebRTC audio configuration (`playAndRecord`, `voiceChat`, call category options and the preferred I/O buffer) when a call is created, and the audio/ICE recovery paths reconfigure buffers and run `setActive(false)`/`setActive(true)` cycles when a call reconnects or degrades.
+
+Applications that own their audio session (for example, apps that configure `AVAudioSession` themselves around CallKit) can opt out with `audioSessionManagement` on `TxConfig`:
+
+```Swift
+let txConfig = TxConfig(token: "MY_JWT_TELNYX_TOKEN",
+                        ringtone: "incoming_call.mp3",
+                        ringBackTone: "ringback_tone.mp3",
+                        // App-managed audio session: the SDK performs no
+                        // automatic audio-session writes for this client.
+                        audioSessionManagement: .appManaged)
+```
+
+| | `sdkManaged` (default) | `appManaged` |
+|---|---|---|
+| Call setup | Peer applies the WebRTC audio configuration | No session writes at peer setup |
+| Audio/ICE recovery | Reconfigures buffers and runs activation cycles | Recovery is a no-op: no mute cycles, no session reconfiguration, no activation cycles |
+| Ringtones | Ringtone/ringback playback sets the `ambient` category and activates the session | Playback keeps the app-owned category; make sure the session is active when tones should be audible |
+| Speaker/earpiece helpers | App-invoked, as today | App-invoked, as today; automatic speaker restoration after reconnects is skipped (reapply routing in `provider(_:didActivate:)` if needed) |
+| CallKit bridge | `enableAudioSession`/`disableAudioSession` configure and activate/deactivate the session | Same helpers stay app-invoked and bridge activation to WebRTC, but they no longer change the app-owned category, mode or options |
+
+Host responsibilities in `appManaged` mode:
+
+- Configure `AVAudioSession` (category, mode, options, buffer, sample rate) before your first call, and activate it when CallKit activates your session (`provider(_:didActivate:)`).
+- Manage `RTCAudioSession.useManualAudio` / the audio device state (`TxClient.isAudioDeviceEnabled`) so WebRTC's audio unit runs when you expect it to.
+- Reapply your routing after network handoffs and reconnects: the SDK will not restore the speaker or override output ports by itself.
+
+The choice is read when `connect(txConfig:)` (or `processVoIPNotification(txConfig:...)`) runs, so set it before connecting; changing it requires reconnecting with a new `TxConfig`. The default is `.sdkManaged`, which preserves the behavior of earlier releases. The policy applies to the calls created by that client. Because the audio session (and WebRTC's global audio configuration) is process-wide, keep the policy consistent across all `TxClient` instances in your app.
+
+Initialization timing: `TxClient()` initialization installs the SDK's default WebRTC audio-session options globally (`RTCAudioSessionConfiguration.setWebRTC`). This is a process-wide WebRTC setting, not a write to your live session. In `appManaged` mode the SDK makes no further global or live-session audio writes, so if you need different global WebRTC options, set them with `RTCAudioSessionConfiguration.setWebRTC(...)` after creating the client and before your first call.
 
 __*Reporting calls with CallKit*__
 
