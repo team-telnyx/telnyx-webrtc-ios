@@ -7,6 +7,7 @@
 //
 
 import XCTest
+import AVFoundation
 import WebRTC
 @testable import TelnyxRTC
 
@@ -129,5 +130,113 @@ class PeerConnectionTests: XCTestCase {
         let sdpAfterNegotiation = self.peerConnection?.connection?.localDescription
         XCTAssertNotNil(sdpAfterNegotiation)
         XCTAssertTrue(sdpAfterNegotiation?.sdp.contains("ice-") ?? false)
+    }
+}
+
+/// VSDK-1262: the SDK automatically configures the shared audio session when each
+/// non-attach peer connection is created and reconfigures/reactivates it during
+/// audio recovery. The SDK-managed behavior must keep working by default, attach
+/// peer setup must keep leaving the session to the app, and queued recovery work
+/// must stop once the call is torn down.
+final class AudioSessionManagementPeerTests: XCTestCase {
+
+    private var initialManualAudio: Bool = false
+    private var initialAudioEnabled: Bool = false
+
+    override func setUp() {
+        super.setUp()
+        let session = RTCAudioSession.sharedInstance()
+        initialManualAudio = session.useManualAudio
+        initialAudioEnabled = session.isAudioEnabled
+    }
+
+    override func tearDown() {
+        let session = RTCAudioSession.sharedInstance()
+        session.lockForConfiguration()
+        session.useManualAudio = initialManualAudio
+        session.isAudioEnabled = initialAudioEnabled
+        session.unlockForConfiguration()
+        super.tearDown()
+    }
+
+    /// Runs the main run loop while waiting for the asynchronous peer audio setup.
+    private func waitUntilAudioSetupSettled(_ condition: () -> Bool, timeout: TimeInterval = 5.0) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+    }
+
+    /// Non-attach peers gate WebRTC audio behind manual-audio control so CallKit
+    /// activation (the app calling `enableAudioSession`) is what starts it.
+    func testSdkManagedPeerSetupConfiguresSharedAudioSession() {
+        let session = RTCAudioSession.sharedInstance()
+        session.lockForConfiguration()
+        session.useManualAudio = false
+        session.isAudioEnabled = false
+        session.unlockForConfiguration()
+
+        let peer = Peer(iceServers: InternalConfig.default.prodWebRTCIceServers)
+        defer { peer.dispose() }
+
+        waitUntilAudioSetupSettled { session.useManualAudio && !session.isAudioEnabled }
+
+        XCTAssertTrue(session.useManualAudio, "SDK-managed peer setup must defer audio activation to CallKit")
+        XCTAssertFalse(session.isAudioEnabled, "SDK-managed peer setup must start with audio disabled")
+        XCTAssertEqual(AVAudioSession.sharedInstance().category, .playAndRecord)
+    }
+
+    /// Attach/reconnect peers are not configured by the SDK at all: the session the
+    /// app configured before the reattach must survive.
+    func testAttachPeerSetupDoesNotConfigureSharedAudioSession() {
+        let session = RTCAudioSession.sharedInstance()
+        session.lockForConfiguration()
+        session.useManualAudio = false
+        session.unlockForConfiguration()
+
+        let peer = Peer(iceServers: InternalConfig.default.prodWebRTCIceServers, isAttach: true)
+        defer { peer.dispose() }
+
+        // Give the audio queue ample time to run any (unexpected) configuration.
+        waitUntilAudioSetupSettled({ session.useManualAudio }, timeout: 1.0)
+
+        XCTAssertFalse(session.useManualAudio, "Attach peer setup must leave the shared audio session to the app")
+    }
+
+    /// Reproduction for VSDK-1262: audio recovery schedules its mute/unmute steps and
+    /// session resets on the run loop, so a reset queued right before a teardown used
+    /// to keep running and reactivate the shared audio session after the call ended.
+    func testQueuedAudioRecoveryStopsAfterCallTeardown() {
+        let session = RTCAudioSession.sharedInstance()
+        session.lockForConfiguration()
+        session.useManualAudio = false
+        session.isAudioEnabled = false
+        session.unlockForConfiguration()
+
+        let peer = Peer(iceServers: InternalConfig.default.prodWebRTCIceServers)
+        waitUntilAudioSetupSettled { session.useManualAudio && !session.isAudioEnabled }
+        XCTAssertTrue(session.useManualAudio)
+        XCTAssertFalse(session.isAudioEnabled)
+
+        guard let track = peer.localStream?.audioTracks.first else {
+            return XCTFail("Expected a local audio track")
+        }
+        XCTAssertTrue(track.isEnabled)
+
+        // Start an audio recovery reset and tear the call down right away: the queued
+        // steps must stop instead of re-enabling audio behind the app's back.
+        peer.resetAudioDeviceModule()
+        peer.dispose()
+
+        let recoveryWindow = expectation(description: "recovery window elapsed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            recoveryWindow.fulfill()
+        }
+        wait(for: [recoveryWindow], timeout: 4.0)
+
+        XCTAssertFalse(track.isEnabled,
+                       "Queued recovery steps must not re-enable the audio track after disposal")
+        XCTAssertFalse(session.isAudioEnabled,
+                       "Queued recovery must not re-enable the shared audio session after disposal")
     }
 }

@@ -501,7 +501,10 @@ extension AppDelegate : CXProviderDelegate {
                                     // Send WebRTC Stats Via Socket
                                     sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                     // Use Trickle ICE
-                                    useTrickleIce: useTrickleIce)
+                                    useTrickleIce: useTrickleIce,
+                                    // Audio session ownership
+                                    audioSessionManagement: userDefaults.getAppManagedAudioSession()
+                                        ? .appManaged : .sdkManaged)
 
             do {
                 try telnyxClient?.processVoIPNotification(txConfig: txConfig, serverConfiguration: serverConfig,pushMetaData: pushMetaData)
@@ -539,7 +542,10 @@ extension AppDelegate : CXProviderDelegate {
                                     // Send WebRTC Stats Via Socket
                                     sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                     // Use Trickle ICE
-                                    useTrickleIce: useTrickleIce)
+                                    useTrickleIce: useTrickleIce,
+                                    // Audio session ownership
+                                    audioSessionManagement: userDefaults.getAppManagedAudioSession()
+                                        ? .appManaged : .sdkManaged)
 
             do {
                 try telnyxClient?.processVoIPNotification(txConfig: txConfig, serverConfiguration: serverConfig,pushMetaData: pushMetaData)

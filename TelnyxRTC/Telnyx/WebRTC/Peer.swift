@@ -57,6 +57,12 @@ class Peer : NSObject, WebRTCEventHandler {
     /// Controls whether trickle ICE is enabled for this peer connection
     var useTrickleIce: Bool = false
 
+    /// Audio session ownership for this peer connection, taken from `TxConfig` when the
+    /// call is created. `.sdkManaged` (default) keeps the SDK configuring the shared
+    /// audio session and running its recovery activation cycles; `.appManaged` leaves
+    /// the session entirely to the app.
+    internal let audioSessionManagement: TxConfig.AudioSessionManagement
+
     private let mediaConstrains = [kRTCMediaConstraintsOfferToReceiveAudio: kRTCMediaConstraintsValueTrue,
                                    kRTCMediaConstraintsOfferToReceiveVideo: kRTCMediaConstraintsValueFalse]
 
@@ -210,9 +216,11 @@ class Peer : NSObject, WebRTCEventHandler {
                   forceRelayCandidate: Bool = false,
                   useTrickleIce: Bool = false,
                   isAnswering: Bool = false,
-                  timingRecorder: TelnyxCallTimingRecorder? = nil) {
+                  timingRecorder: TelnyxCallTimingRecorder? = nil,
+                  audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged) {
         self.configuredIceServers = iceServers
         self.isAnswering = isAnswering
+        self.audioSessionManagement = audioSessionManagement
 
         let config = RTCConfiguration()
         config.iceServers = iceServers
@@ -290,7 +298,16 @@ class Peer : NSObject, WebRTCEventHandler {
     /// - `.mixWithOthers`: Allows mixing with audio from other apps
     ///
     /// This method runs asynchronously on a dedicated audio queue to prevent blocking.
+    ///
+    /// - Note: When the peer is configured with `TxConfig.AudioSessionManagement.appManaged`,
+    ///   this method does nothing: the app owns the shared audio session and the SDK
+    ///   must not overwrite its category, mode, options, manual-audio state or preferred
+    ///   I/O buffer.
     internal func configureAudioSession() {
+        guard audioSessionManagement == .sdkManaged else {
+            Logger.log.i(message: "Peer:: Skipping AVAudioSession configuration: the app manages the audio session")
+            return
+        }
         self.audioQueue.async { [weak self] in
             guard let self = self else {
                 return
@@ -810,16 +827,35 @@ extension Peer {
         
         // Schedule next step after 200ms
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            self?.performMuteUnmuteSequence(audioTracks: audioTracks, originalStates: originalStates, step: step + 1, preserveSpeakerState: preserveSpeakerState, wasSpeakerActive: wasSpeakerActive)
+            // A queued step must not outlive the call: once the peer is disposed the
+            // sequence must stop instead of reconfiguring the shared audio session.
+            guard let self = self, !self.isDisposed else {
+                // Close out the reset started by resetAudioDeviceModule() so TxClient
+                // resumes audio-route monitoring.
+                self?.notifyAudioSessionResetCompleted(preserveSpeakerState: preserveSpeakerState,
+                                                       restoreSpeakerphone: false,
+                                                       wasSpeakerActive: wasSpeakerActive)
+                return
+            }
+            self.performMuteUnmuteSequence(audioTracks: audioTracks, originalStates: originalStates, step: step + 1, preserveSpeakerState: preserveSpeakerState, wasSpeakerActive: wasSpeakerActive)
         }
     }
     
     /// Resets RTCAudioSession buffer duration to optimal values to prevent audio delay accumulation
     /// Executes 3 times consecutively with 300ms intervals to ensure complete buffer reset
-    /// 
+    ///
     /// - Parameter preserveSpeakerState: Whether to preserve the current speakerphone state during reset
     /// - Parameter wasSpeakerActive: Whether the speaker was active before the reset
     private func resetAVAudioSessionBuffers(preserveSpeakerState: Bool = true, wasSpeakerActive: Bool = false) {
+        guard audioSessionManagement == .sdkManaged else {
+            Logger.log.i(message: "[ACM_RESET] Peer:: Skipping RTCAudioSession reset: the app owns the audio session")
+            // Re-enable audio-route monitoring in TxClient without restoring the
+            // speaker: the app owns the route in this mode.
+            notifyAudioSessionResetCompleted(preserveSpeakerState: preserveSpeakerState,
+                                             restoreSpeakerphone: false,
+                                             wasSpeakerActive: wasSpeakerActive)
+            return
+        }
         Logger.log.i(message: "[ACM_RESET] Peer:: Starting 3-phase RTCAudioSession reset to clear accumulated buffers (preserveSpeaker: \(preserveSpeakerState), wasSpeakerActive: \(wasSpeakerActive))")
         
         // Execute reset 3 times with 300ms intervals
@@ -840,7 +876,15 @@ extension Peer {
     /// - Parameter isLastAttempt: Whether this is the final attempt (used for speaker restoration)
     private func performSingleAudioSessionReset(attempt: Int, preserveSpeakerState: Bool = true, wasSpeakerActive: Bool = false, isLastAttempt: Bool = false) {
         self.audioQueue.async { [weak self] in
-            guard let self = self else {
+            guard let self = self, !self.isDisposed else {
+                // A reset attempt queued before the teardown must not touch the shared
+                // audio session; close out the reset instead so TxClient resumes
+                // audio-route monitoring.
+                if isLastAttempt {
+                    self?.notifyAudioSessionResetCompleted(preserveSpeakerState: preserveSpeakerState,
+                                                           restoreSpeakerphone: false,
+                                                           wasSpeakerActive: wasSpeakerActive)
+                }
                 return
             }
 
@@ -902,16 +946,10 @@ extension Peer {
                 Logger.log.i(message: "[ACM_RESET] Peer:: RTCAudioSession reset attempt \(attempt)/3 completed - IOBufferDuration: 20ms, SampleRate: 16kHz, Channels: 1")
 
                 // Notify TxClient when the last reset completes
-                if isLastAttempt && preserveSpeakerState {
-                    // Notify TxClient to restore speaker if needed (on main thread)
-                    DispatchQueue.main.async {
-                        Logger.log.i(message: "[ACM_RESET] Peer:: ACM reset completed - notifying TxClient (wasSpeakerActive: \(wasSpeakerActive))")
-                        NotificationCenter.default.post(
-                            name: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
-                            object: nil,
-                            userInfo: ["restoreSpeakerphone": wasSpeakerActive, "wasSpeakerActive": wasSpeakerActive]
-                        )
-                    }
+                if isLastAttempt {
+                    self.notifyAudioSessionResetCompleted(preserveSpeakerState: preserveSpeakerState,
+                                                          restoreSpeakerphone: wasSpeakerActive,
+                                                          wasSpeakerActive: wasSpeakerActive)
                 }
 
             } catch {
@@ -919,7 +957,23 @@ extension Peer {
             }
         }
     }
-    
+
+    /// Notifies `TxClient` that an audio-device reset cycle is over so audio-route
+    /// monitoring resumes. `restoreSpeakerphone` is only `true` when the SDK manages
+    /// the audio session and the speaker was active before the reset; in app-managed
+    /// mode (or after a teardown) the SDK never changes the route.
+    private func notifyAudioSessionResetCompleted(preserveSpeakerState: Bool, restoreSpeakerphone: Bool, wasSpeakerActive: Bool) {
+        guard preserveSpeakerState else { return }
+        DispatchQueue.main.async {
+            Logger.log.i(message: "[ACM_RESET] Peer:: ACM reset completed - notifying TxClient (restoreSpeakerphone: \(restoreSpeakerphone), wasSpeakerActive: \(wasSpeakerActive))")
+            NotificationCenter.default.post(
+                name: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
+                object: nil,
+                userInfo: ["restoreSpeakerphone": restoreSpeakerphone, "wasSpeakerActive": wasSpeakerActive]
+            )
+        }
+    }
+
 }
 // MARK: -RTCPeerConnectionDelegate
 /**

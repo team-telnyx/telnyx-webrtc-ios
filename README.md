@@ -530,6 +530,64 @@ For detailed documentation on codec selection, configuration options, and best p
 
 ---
 
+## Audio Session Management
+
+The iOS SDK can either configure and activate the shared `AVAudioSession` for you (default), or leave the session entirely to your app. The choice is made on `TxConfig`, before connecting, and is honored by every call created by that client.
+
+### SDK-managed (default)
+
+By default the SDK keeps the behavior of previous releases:
+
+- When each call's peer connection is created, it configures the shared audio session with `playAndRecord`/`voiceChat` and the SDK call options, and defers WebRTC audio activation until CallKit reports activation (see `TxClient.enableAudioSession(audioSession:)`).
+- Audio-device recovery cycles deactivate and reactivate the session, reapply the WebRTC configuration and restore the speaker when needed.
+
+```swift
+let txConfig = TxConfig(sipUser: sipUser,
+                        password: password)
+// audioSessionManagement defaults to .sdkManaged
+```
+
+### App-managed
+
+Apps that own their CallKit provider and audio session (for example when they configure category, mode, options and route themselves) can opt out of all automatic SDK audio-session handling:
+
+```swift
+let txConfig = TxConfig(token: token,
+                        audioSessionManagement: .appManaged)
+// or, for credential login:
+let txConfig = TxConfig(sipUser: sipUser,
+                        password: password,
+                        audioSessionManagement: .appManaged)
+```
+
+With `TxConfig.AudioSessionManagement.appManaged`:
+
+- **Call setup** (`TxClient.newCall`, `call.answer`, attach/reconnect) performs no audio-session writes: no category/mode/options, no manual-audio enable/disable, no preferred I/O buffer, and no `setActive` calls.
+- **ICE/audio recovery** keeps working for signaling (ICE restart/reattach) and still resets the WebRTC audio tracks, but it no longer reconfigures the session or runs `setActive(false)`/`setActive(true)` cycles, and it does not restore the speaker for you.
+- **CallKit forwarding.** `TxClient.enableAudioSession(audioSession:)` and `TxClient.disableAudioSession(audioSession:)` forward the activation/deactivation to the WebRTC layer only (`audioSessionDidActivate`/`audioSessionDidDeactivate` and `isAudioEnabled`). CallKit has already configured and activated the session before `provider(_:didActivate:)` runs, so the SDK does not touch the session. `TxClient.isAudioDeviceEnabled` keeps its existing forwarding semantics.
+- **Tones.** SDK tones (`ringtone`/`ringBackTone`) no longer switch the session category to `.ambient`; they are only audible while the app keeps a session active that suits playback. Apps that prefer silence can leave the tone parameters `nil`.
+- **Routes.** `TxClient.setSpeaker()` and `TxClient.setEarpiece()` remain app-invoked in both modes; the SDK only calls them automatically in SDK-managed mode (speaker restoration after an audio reset or a reconnect).
+
+Initialization timing: `TxClient.init` applies the global WebRTC configuration options (shared process-wide WebRTC cache, both modes) so its audio unit keeps interoperating with CallKit. Choose `appManaged` on the configuration you pass to `connect()`/`processVoIPNotification(...)`; the policy applies to calls created afterwards. Since `RTCAudioSession` is shared, keep a single owner per process at any time and reassert your own configuration when you switch modes on an existing client.
+
+### App-managed CallKit example
+
+```swift
+func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+    // The app owns the session: configure it first (category, mode, options, route),
+    // then forward the activation to the SDK.
+    try? audioSession.setCategory(.playAndRecord, mode: .voiceChat)
+    try? audioSession.setActive(true)
+    telnyxClient.enableAudioSession(audioSession: audioSession)
+}
+
+func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+    telnyxClient.disableAudioSession(audioSession: audioSession)
+}
+```
+
+---
+
 ## Call Termination Reasons
 
 When a call ends, the SDK provides detailed information about why the call was terminated through the `CallTerminationReason` structure. This information is available in the `DONE` state of the call.

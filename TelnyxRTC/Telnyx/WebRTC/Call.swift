@@ -343,6 +343,11 @@ public class Call {
     /// when `pushWhenActive` is enabled. Never sent when nil or empty.
     public internal(set) var pushDeviceToken: String? = nil
 
+    /// Audio session ownership for this call, propagated from `TxConfig`. When the app
+    /// manages the audio session (`.appManaged`) the SDK leaves the shared session
+    /// untouched at call setup and during ICE/audio recovery.
+    public internal(set) var audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged
+
 
     // MARK: - Properties
     /// Contains essential information about the current call including:
@@ -453,7 +458,8 @@ public class Call {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil
+         pushDeviceToken: String? = nil,
+         audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged
     ) {
         if isAttach {
             self.direction = CallDirection.ATTACH
@@ -475,6 +481,10 @@ public class Call {
 
         // Configure iceServers
         self.iceServers = iceServers
+
+        // The audio session policy must be set before the tone players are built:
+        // app-managed sessions are never reconfigured by the SDK tone helpers.
+        self.audioSessionManagement = audioSessionManagement
 
         if !isAttach {
             //Ringtone and ringbacktone
@@ -532,7 +542,8 @@ public class Call {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil) {
+         pushDeviceToken: String? = nil,
+         audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged) {
         self.direction = CallDirection.ATTACH
         //Session obtained after login with the signaling socket
         self.sessionId = sessionId
@@ -549,6 +560,8 @@ public class Call {
 
         // Configure iceServers
         self.iceServers = iceServers
+
+        self.audioSessionManagement = audioSessionManagement
 
         self.debug = debug
         self.forceRelayCandidate = forceRelayCandidate
@@ -583,7 +596,8 @@ public class Call {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil) {
+         pushDeviceToken: String? = nil,
+         audioSessionManagement: TxConfig.AudioSessionManagement = .sdkManaged) {
         //Session obtained after login with the signaling socket
         self.sessionId = sessionId
         //this is the signaling server socket
@@ -594,6 +608,10 @@ public class Call {
 
         // Configure iceServers
         self.iceServers = iceServers
+
+        // The audio session policy must be set before the tone players are built:
+        // app-managed sessions are never reconfigured by the SDK tone helpers.
+        self.audioSessionManagement = audioSessionManagement
 
         //Ringtone and ringbacktone
         self.ringTonePlayer = self.buildAudioPlayer(fileName: ringtone,fileType: .RINGTONE)
@@ -641,7 +659,7 @@ public class Call {
         // - Start the reporter once the peer connection is created
         self.configureStatsReporter()
         Logger.log.i(message: "[TRICKLE-ICE] Call:: Creating Peer for outbound call with useTrickleIce = \(self.useTrickleIce)")
-        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: false, timingRecorder: self.timingRecorder)
+        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: false, timingRecorder: self.timingRecorder, audioSessionManagement: self.audioSessionManagement)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
@@ -949,7 +967,7 @@ extension Call {
         self.enableQualityMetrics = debug
         self.configureStatsReporter()
         Logger.log.i(message: "[TRICKLE-ICE] Call:: Creating Peer for inbound call answer with useTrickleIce = \(self.useTrickleIce)")
-        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: true, timingRecorder: self.timingRecorder)
+        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: true, timingRecorder: self.timingRecorder, audioSessionManagement: self.audioSessionManagement)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
@@ -1034,7 +1052,8 @@ extension Call {
                          isAttach: true,
                          forceRelayCandidate: self.forceRelayCandidate,
                          useTrickleIce: self.useTrickleIce,
-                         isAnswering: false)
+                         isAnswering: false,
+                         audioSessionManagement: self.audioSessionManagement)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
@@ -1462,6 +1481,10 @@ extension Call {
     /// - WebRTC audio pacing causes frame accumulation
     /// - iOS AudioUnit/AVAudioSession remains in large buffer state
     ///
+    /// - Note: With `TxConfig.AudioSessionManagement.appManaged` the WebRTC audio
+    ///   tracks are muted and unmuted, but the shared audio session is never
+    ///   reconfigured, deactivated or reactivated: the app owns those operations.
+    ///
     /// ### Example:
     ///     call.resetAudioDevice()
     public func resetAudioDevice() {
@@ -1797,7 +1820,7 @@ extension Call {
 
         // Restore speaker state after audio session is fully configured
         // Use verification and retry logic to ensure speaker is actually restored
-        if txClient.isSpeakerEnabled {
+        if audioSessionManagement == .sdkManaged && txClient.isSpeakerEnabled {
             Logger.log.w(message: "Speaker Enabled - will restore after audio session configuration")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak txClient] in
                 guard let txClient = txClient else { return }
@@ -1846,8 +1869,13 @@ extension Call {
         let url = URL(fileURLWithPath: path)
         do {
             let audioPlayer = try AVAudioPlayer(contentsOf: url)
-            try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.ambient)
-            try AVAudioSession.sharedInstance().setActive(true)
+            if audioSessionManagement == .sdkManaged {
+                // When the app manages the audio session the SDK must not switch the
+                // category; the tone is audible as long as the app keeps an active
+                // session suitable for playback.
+                try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.ambient)
+                try AVAudioSession.sharedInstance().setActive(true)
+            }
             return audioPlayer
         } catch{
             

@@ -24,6 +24,30 @@ class TelnyxRTCTests: XCTestCase {
 
         XCTAssertTrue(txConfig.enableMissedCallNotifications)
     }
+
+    /// VSDK-1262: the SDK configured the shared audio session automatically at peer
+    /// setup and reconfigured/reactivated it during audio recovery, and `TxConfig`
+    /// offered no supported way to opt out of those automatic writes.
+    ///
+    /// The choice is read through `Mirror` so this reproduction keeps compiling, and
+    /// failing with an assertion, against SDK revisions that do not expose the
+    /// opt-out yet.
+    func testTxConfigExposesAudioSessionManagementChoiceForBothAuthPaths() {
+        let credentialConfig = TxConfig(sipUser: "<userName>",
+                                        password: "<password>")
+        let tokenConfig = TxConfig(token: "<token>")
+
+        for config in [credentialConfig, tokenConfig] {
+            let choice = Mirror(reflecting: config).children.first { $0.label == "audioSessionManagement" }
+            XCTAssertNotNil(choice,
+                            "TxConfig must expose an SDK-managed/app-managed audio session choice (VSDK-1262)")
+            if let value = choice?.value {
+                XCTAssertEqual(String(describing: value),
+                               "sdkManaged",
+                               "The SDK-managed behavior must remain the default")
+            }
+        }
+    }
     
     /**
      Test login error when credentials are empty

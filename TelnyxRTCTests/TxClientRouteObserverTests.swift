@@ -119,3 +119,55 @@ final class TxClientRouteObserverTests: XCTestCase {
         wait(for: [expectation], timeout: 1.0)
     }
 }
+
+/// Pins the documented CallKit contract of `TxClient.enableAudioSession(audioSession:)`
+/// and `TxClient.disableAudioSession(audioSession:)` in the default (SDK-managed)
+/// configuration: CallKit activation activates and enables the shared audio session,
+/// and CallKit deactivation disables and resets it (VSDK-1262).
+final class TxClientCallKitAudioSessionTests: XCTestCase {
+
+    private var initialCategory: AVAudioSession.Category!
+    private var initialCategoryOptions: AVAudioSession.CategoryOptions!
+    private var initialManualAudio: Bool = false
+    private var initialAudioEnabled: Bool = false
+
+    override func setUp() {
+        super.setUp()
+        let audioSession = AVAudioSession.sharedInstance()
+        initialCategory = audioSession.category
+        initialCategoryOptions = audioSession.categoryOptions
+        let rtcAudioSession = RTCAudioSession.sharedInstance()
+        initialManualAudio = rtcAudioSession.useManualAudio
+        initialAudioEnabled = rtcAudioSession.isAudioEnabled
+    }
+
+    override func tearDown() {
+        let audioSession = AVAudioSession.sharedInstance()
+        let rtcAudioSession = RTCAudioSession.sharedInstance()
+        rtcAudioSession.lockForConfiguration()
+        rtcAudioSession.useManualAudio = initialManualAudio
+        rtcAudioSession.isAudioEnabled = initialAudioEnabled
+        rtcAudioSession.unlockForConfiguration()
+        try? audioSession.setCategory(initialCategory, options: initialCategoryOptions)
+        super.tearDown()
+    }
+
+    func testEnableAudioSessionActivatesAndEnablesTheAudioUnit() {
+        let client = TxClient()
+
+        client.enableAudioSession(audioSession: AVAudioSession.sharedInstance())
+
+        XCTAssertTrue(RTCAudioSession.sharedInstance().isAudioEnabled,
+                      "CallKit activation must enable the WebRTC audio unit")
+    }
+
+    func testDisableAudioSessionDisablesTheAudioUnit() {
+        let client = TxClient()
+        client.enableAudioSession(audioSession: AVAudioSession.sharedInstance())
+
+        client.disableAudioSession(audioSession: AVAudioSession.sharedInstance())
+
+        XCTAssertFalse(RTCAudioSession.sharedInstance().isAudioEnabled,
+                       "CallKit deactivation must disable the WebRTC audio unit")
+    }
+}

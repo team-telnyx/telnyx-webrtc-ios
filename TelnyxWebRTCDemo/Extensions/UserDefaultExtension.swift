@@ -24,6 +24,7 @@ enum UserDefaultsKey: String {
     case customServerPort = "CUSTOM_SERVER_PORT"
     case enableMissedCallNotifications = "ENABLE_MISSED_CALL_NOTIFICATIONS"
     case aiAssistantTargetId = "AI_ASSISTANT_TARGET_ID"
+    case appManagedAudioSession = "APP_MANAGED_AUDIO_SESSION"
 }
 
 extension UserDefaults {
@@ -171,6 +172,19 @@ extension UserDefaults {
             return true
         }
         return bool(forKey: UserDefaultsKey.enableMissedCallNotifications.rawValue)
+    }
+
+    // MARK: - App-Managed Audio Session
+    /// When enabled, the demo configures and activates the shared audio session itself
+    /// (see `AppDelegateCallKitExtension`) and connects with
+    /// `TxConfig.AudioSessionManagement.appManaged`.
+    func saveAppManagedAudioSession(_ enabled: Bool) {
+        set(enabled, forKey: UserDefaultsKey.appManagedAudioSession.rawValue)
+        synchronize()
+    }
+
+    func getAppManagedAudioSession() -> Bool {
+        return bool(forKey: UserDefaultsKey.appManagedAudioSession.rawValue)
     }
 
     // MARK: - AI Assistant Target ID

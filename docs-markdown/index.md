@@ -209,6 +209,7 @@ Through the TxConfig structure, you can configure the following optional paramet
 <li>The Ringtone audio file.</li>
 <li>The Ringback tone audio file.</li>
 <li>The logging level. </li>
+<li>The audio session owner. Set `audioSessionManagement` to `.appManaged` when your app configures and activates the shared `AVAudioSession` itself (typically with CallKit); the SDK then performs no automatic audio-session configuration writes and no activation/deactivation cycles at call setup or during ICE/audio recovery, and forwards CallKit activation/deactivation to WebRTC through `TxClient.enableAudioSession(audioSession:)`/`TxClient.disableAudioSession(audioSession:)`. The default `.sdkManaged` keeps the SDK configuring and recycling the session. Choose the owner before `connect()` is called.</li>
 </ul>
 
 

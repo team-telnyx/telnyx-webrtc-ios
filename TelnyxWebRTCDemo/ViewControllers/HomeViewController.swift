@@ -344,6 +344,24 @@ extension HomeViewController {
             self.present(confirmAlert, animated: true)
         }))
 
+        // App-managed audio session toggle
+        let currentAppManagedAudio = userDefaults.getAppManagedAudioSession()
+        let appManagedAudioTitle = currentAppManagedAudio ? "Use SDK-Managed Audio Session" : "Use App-Managed Audio Session"
+        alert.addAction(UIAlertAction(title: appManagedAudioTitle, style: .default, handler: { _ in
+            let newValue = !currentAppManagedAudio
+            self.userDefaults.saveAppManagedAudioSession(newValue)
+
+            let confirmAlert = UIAlertController(
+                title: "App-Managed Audio Session \(newValue ? "Enabled" : "Disabled")",
+                message: newValue
+                    ? "The SDK will leave the shared audio session to this app. Please disconnect and reconnect to apply the changes."
+                    : "The SDK will configure and activate the shared audio session again. Please disconnect and reconnect to apply the changes.",
+                preferredStyle: .alert
+            )
+            confirmAlert.addAction(UIAlertAction(title: "OK", style: .default))
+            self.present(confirmAlert, animated: true)
+        }))
+
         alert.addAction(UIAlertAction(title: "Copy APNS token", style: .default, handler: { _ in
             // To copy the APNS push token to pasteboard
             let token = UserDefaults().getPushToken()
@@ -518,6 +536,11 @@ extension HomeViewController {
         // Set the connection configuration object.
         // We can login with a user token: https://developers.telnyx.com/docs/v2/webrtc/quickstart
         // Or we can use SIP credentials (SIP user and password)
+        // With appManagedAudioSession the app owns the shared audio session and the SDK
+        // stops configuring it or running its recovery activation cycles.
+        let audioSessionManagement: TxConfig.AudioSessionManagement = userDefaults.getAppManagedAudioSession()
+            ? .appManaged
+            : .sdkManaged
         if let token = telnyxToken {
             txConfig = TxConfig(token: token,
                                 pushDeviceToken: deviceToken,
@@ -537,7 +560,9 @@ extension HomeViewController {
                                 // Send WebRTC Stats Via Socket
                                 sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                 // Use Trickle ICE
-                                useTrickleIce: useTrickleIce,)
+                                useTrickleIce: useTrickleIce,
+                                // Audio session ownership
+                                audioSessionManagement: audioSessionManagement)
         } else if let credential = sipCredential {
             // To obtain SIP credentials, please go to https://portal.telnyx.com
             txConfig = TxConfig(sipUser: credential.username,
@@ -559,7 +584,9 @@ extension HomeViewController {
                                 // Send WebRTC Stats Via Socket
                                 sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                 // Use Trickle ICE
-                                useTrickleIce: useTrickleIce)
+                                useTrickleIce: useTrickleIce,
+                                // Audio session ownership
+                                audioSessionManagement: audioSessionManagement)
         }
 
         guard let config = txConfig else {
