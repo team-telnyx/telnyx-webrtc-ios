@@ -69,7 +69,8 @@ public struct TxServerConfiguration {
                 let pushRtcServer = "wss://\(regionPrefix)\(baseURL.host ?? "")\(query)"
                 self.signalingServer = URL(string: pushRtcServer) ?? baseURL
             } else {
-                self.signalingServer = URL(string: "wss://\(regionPrefix)\(baseURL.host ?? "")")!
+                let serverAddress = "wss://\(regionPrefix)\(baseURL.host ?? "")"
+                self.signalingServer = URL(string: serverAddress) ?? baseURL
             }
             self.environment = environment
         }

@@ -13,7 +13,11 @@ public class FileLogger {
     static var isCallFromPush = false
     
     private var logFileURL: URL {
-        let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        // The documents directory normally exists, but fall back to the
+        // temporary directory rather than force unwrapping if the lookup
+        // returns no results.
+        let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
         return documentsDirectory.appendingPathComponent("appLog2.txt")
     }
     
@@ -86,7 +90,10 @@ public class FileLogger {
     }
     
     func sendLogFile() {
-        let url = URL(string: "https://file_logger_endpoint")! // Change to your server's URL
+        guard let url = URL(string: "https://file_logger_endpoint") else {
+            Logger.log.e(message: "FileLogger :: Invalid log upload URL")
+            return
+        } // Change to your server's URL
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         
@@ -104,11 +111,11 @@ public class FileLogger {
         
         var body = Data()
         
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"logFile\"; filename=\"\(logFileURL.lastPathComponent + timestamp).txt\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: text/plain\r\n\r\n".data(using: .utf8)!)
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"logFile\"; filename=\"\(logFileURL.lastPathComponent + timestamp).txt\"\r\n".utf8))
+        body.append(Data("Content-Type: text/plain\r\n\r\n".utf8))
         body.append(logData)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         
         request.httpBody = body
     

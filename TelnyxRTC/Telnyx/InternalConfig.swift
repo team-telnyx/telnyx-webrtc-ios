@@ -55,8 +55,20 @@ private let devTurns443 = RTCIceServer(urlStrings: [devTurns443Url],
 private let devStun = RTCIceServer(urlStrings: [devStunUrl])
 private let devIceServers = [devStun, googleStun, devTurnUdp, devTurnTcp, devTurns443]
 
-// Set this to the machine's address which runs the signaling server
-private let defaultSignalingServerUrl = URL(string: prodHost)!
+/// Builds a signaling server URL without force unwrapping the parse result.
+///
+/// `prodHost` and `developmentHost` are compile-time constants, so a malformed
+/// value is a programming error rather than a runtime condition. If that ever
+/// happens, log it and fall back to a file URL so constructing the SDK cannot
+/// crash; the connection attempt then fails through the existing socket error
+/// path instead of trapping.
+private func signalingServerURL(from address: String) -> URL {
+    if let url = URL(string: address) {
+        return url
+    }
+    Logger.log.e(message: "InternalConfig:: invalid signaling server address [\(address)]")
+    return URL(fileURLWithPath: address)
+}
 
 struct InternalConfig {
     let prodSignalingServer: URL
@@ -72,8 +84,8 @@ struct InternalConfig {
     static let devTurnServerTcp = devTurnTcpUrl
     static let devStunServer = devStunUrl
 
-    static let `default` = InternalConfig(prodSignalingServer: URL(string: prodHost)!,
-                                          developmentSignalingServer: URL(string: developmentHost)!,
+    static let `default` = InternalConfig(prodSignalingServer: signalingServerURL(from: prodHost),
+                                          developmentSignalingServer: signalingServerURL(from: developmentHost),
                                           prodWebRTCIceServers: prodIceServers,
                                           devWebRTCIceServers: devIceServers)
 

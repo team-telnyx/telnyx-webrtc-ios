@@ -1,4 +1,5 @@
 import XCTest
+import WebRTC
 @testable import TelnyxRTC
 
 final class SignalingHealthMonitorTests: XCTestCase {
@@ -334,4 +335,78 @@ final class SignalingHealthMonitorTests: XCTestCase {
 
 private final class NoopCallDelegate: CallProtocol {
     func callStateUpdated(call: Call) {}
+}
+
+/// Regression coverage for the Peer ICE-candidate path used by call recovery.
+/// A candidate can arrive after the stored connection has been cleared during
+/// teardown, so `didGenerate` must use the non-optional connection supplied by
+/// WebRTC instead of force unwrapping `Peer.connection`.
+final class PeerCandidateForceUnwrapTests: XCTestCase {
+    func testIceCandidateCallbackHandlesClearedConnectionWithoutCrashing() {
+        if let source = peerSourceContents(), source.contains("connection!") {
+            return XCTFail("Peer.peerConnection(_:didGenerate:) must not force unwrap the stored connection")
+        }
+
+        let peer = Peer(iceServers: [], useTrickleIce: true)
+        guard let connection = peer.connection else {
+            return XCTFail("Expected a peer connection")
+        }
+        defer {
+            connection.close()
+            peer.dispose()
+        }
+
+        var receivedCandidate: RTCIceCandidate?
+        peer.onIceCandidate = { receivedCandidate = $0 }
+        peer.connection = nil
+
+        peer.peerConnection(connection, didGenerate: makeCandidate())
+
+        XCTAssertNotNil(receivedCandidate)
+    }
+
+    func testIceCandidateCallbackStillWorksWithActiveConnection() {
+        let peer = Peer(iceServers: [], useTrickleIce: true)
+        guard let connection = peer.connection else {
+            return XCTFail("Expected a peer connection")
+        }
+        defer { peer.dispose() }
+
+        var receivedCandidate: RTCIceCandidate?
+        peer.onIceCandidate = { receivedCandidate = $0 }
+
+        peer.peerConnection(connection, didGenerate: makeCandidate())
+
+        XCTAssertNotNil(receivedCandidate)
+    }
+
+    private func makeCandidate() -> RTCIceCandidate {
+        RTCIceCandidate(
+            sdp: "candidate:1 1 UDP 2122252543 192.168.1.2 50000 typ host",
+            sdpMLineIndex: 0,
+            sdpMid: "audio"
+        )
+    }
+
+    /// Reads the production source when the test runner can see the checkout.
+    /// If the source is unavailable, the runtime assertions below still exercise
+    /// the missing-connection path.
+    private func peerSourceContents() -> String? {
+        let testFileRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        var repositoryRoots = [testFileRoot, URL(fileURLWithPath: FileManager.default.currentDirectoryPath)]
+        if let workspace = ProcessInfo.processInfo.environment["GITHUB_WORKSPACE"] {
+            repositoryRoots.append(URL(fileURLWithPath: workspace))
+        }
+
+        for root in repositoryRoots {
+            let peerURL = root.appendingPathComponent("TelnyxRTC/Telnyx/WebRTC/Peer.swift")
+            if let contents = try? String(contentsOf: peerURL, encoding: .utf8) {
+                return contents
+            }
+        }
+        return nil
+    }
 }

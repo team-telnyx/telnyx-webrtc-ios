@@ -1682,7 +1682,7 @@ extension Call {
             self.stopRingtone()
             self.stopRingbackTone()
             //When the remote peer answers the call
-            //Set the remote SDP into the current RTCPConnection and the call should start!
+            //Set the remote SDP into the current RTCPConnection and the call should start.
             if let params = message.params {
                 if let remoteSdp = params["sdp"] as? String {
                     self.timingRecorder?.record(.remoteSdpReceived)
@@ -1713,7 +1713,9 @@ extension Call {
                 if params["dialogParams"] is [String:Any] {
                     do {
                         
-                        let dataDecoded = try JSONDecoder().decode(CustomHeaderData.self, from: dataMessage.data(using: .utf8)!)
+                        // A Swift String is always valid UTF-8, so going through
+                        // `Data(_:utf8)` avoids an Optional force unwrap.
+                        let dataDecoded = try JSONDecoder().decode(CustomHeaderData.self, from: Data(dataMessage.utf8))
                         dataDecoded.params.dialogParams.custom_headers.forEach { xHeader in
                             customHeaders[xHeader.name] = xHeader.value
                         }

@@ -138,7 +138,7 @@ public class CallTimingBenchmark {
             
             var previousTime: TimeInterval?
             for (milestone, time) in sortedMilestones {
-                let delta = previousTime != nil ? time - previousTime! : time
+                let delta = time - (previousTime ?? 0)
                 let deltaString = previousTime != nil ? "(+\(Int(delta))ms)" : ""
                 
                 let milestoneFormatted = String(milestone.padding(toLength: 35, withPad: " ", startingAt: 0))

@@ -131,3 +131,55 @@ class PeerConnectionTests: XCTestCase {
         XCTAssertTrue(sdpAfterNegotiation?.sdp.contains("ice-") ?? false)
     }
 }
+
+/// Regression tests for the WebRTC type extensions used by the call report and
+/// the stats reporter.
+class WebRTCExtensionsTests: XCTestCase {
+
+    private func makeCandidate(sdp: String) -> RTCIceCandidate {
+        return RTCIceCandidate(sdp: sdp, sdpMLineIndex: 0, sdpMid: "audio")
+    }
+
+    /// The `ufrag` of a candidate is made of ICE characters, so a value that
+    /// contains `+` or `/` must be reported in full instead of being truncated.
+    func testIceCandidateUfragKeepsTheFullIceCharacterSet() {
+        let candidate = makeCandidate(
+            sdp: "candidate:1 1 udp 2122260223 192.0.2.10 50000 typ host generation 0 ufrag aB+/cD network-cost 999"
+        )
+
+        XCTAssertEqual(
+            candidate.telnyx_stats_extractUfrag(),
+            "aB+/cD",
+            "The ufrag must not be truncated at '+' or '/'."
+        )
+    }
+
+    /// Alphanumeric values keep the behavior that was already supported.
+    func testIceCandidateUfragWithAlphanumericValueIsUnchanged() {
+        let candidate = makeCandidate(
+            sdp: "candidate:4279963309 1 udp 41820415 64.16.248.202 54368 typ relay generation 0 ufrag GhhH"
+        )
+
+        XCTAssertEqual(candidate.telnyx_stats_extractUfrag(), "GhhH")
+    }
+
+    /// A candidate without credentials must report the missing value as `nil`.
+    func testIceCandidateWithoutUfragReturnsNil() {
+        let candidate = makeCandidate(
+            sdp: "candidate:1 1 udp 2122260223 192.0.2.10 50000 typ host generation 0"
+        )
+
+        XCTAssertNil(candidate.telnyx_stats_extractUfrag())
+    }
+
+    /// Signaling states are reported with the names defined by the WebRTC
+    /// specification, so they can be compared with `signalingState`.
+    func testSignalingStateUsesTheStandardWebRTCNames() {
+        XCTAssertEqual(RTCSignalingState.stable.telnyx_to_string(), "stable")
+        XCTAssertEqual(RTCSignalingState.haveLocalOffer.telnyx_to_string(), "have-local-offer")
+        XCTAssertEqual(RTCSignalingState.haveLocalPrAnswer.telnyx_to_string(), "have-local-pranswer")
+        XCTAssertEqual(RTCSignalingState.haveRemoteOffer.telnyx_to_string(), "have-remote-offer")
+        XCTAssertEqual(RTCSignalingState.haveRemotePrAnswer.telnyx_to_string(), "have-remote-pranswer")
+        XCTAssertEqual(RTCSignalingState.closed.telnyx_to_string(), "closed")
+    }
+}

@@ -338,4 +338,26 @@ class TurnServerConfigurationTests: XCTestCase {
         XCTAssertEqual(iceServers.first?.username, customServer.username)
         XCTAssertEqual(iceServers.first?.credential, customServer.credential)
     }
+
+    // MARK: - Signaling Server URL Tests
+
+    /// Building a regional signaling server URL must keep the WebSocket scheme
+    /// and the regional host instead of force unwrapping the parsed result.
+    func testRegionalSignalingServerKeepsSchemeAndRegionHost() {
+        let serverConfig = TxServerConfiguration(region: .usEast)
+
+        XCTAssertEqual(serverConfig.signalingServer.scheme, "wss")
+        XCTAssertEqual(serverConfig.signalingServer.host, "us-east.rtc.telnyx.com")
+    }
+
+    /// The default production and development signaling URLs must stay valid
+    /// after the safe URL construction in `InternalConfig`.
+    func testDefaultSignalingServerURLsAreValid() {
+        let config = InternalConfig.default
+
+        XCTAssertEqual(config.prodSignalingServer.scheme, "wss")
+        XCTAssertEqual(config.prodSignalingServer.host, "rtc.telnyx.com")
+        XCTAssertEqual(config.developmentSignalingServer.scheme, "wss")
+        XCTAssertEqual(config.developmentSignalingServer.host, "rtcdev.telnyx.com")
+    }
 }

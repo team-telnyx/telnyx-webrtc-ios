@@ -706,22 +706,47 @@ public class TxClient {
         self.socket?.connect(signalingServer: self.serverConfiguration.signalingServer)
     }
     
-    /// Performs login with stored configuration and optional decline_push parameter
-    private func performLogin(declinePush: Bool = false) {
+    /// Performs login with stored configuration and optional decline_push parameter.
+    ///
+    /// Returns `true` when a login message was actually sent on the wire, and `false`
+    /// when the call was rejected before any message left the SDK (missing stored
+    /// config, missing SIP credentials, or no session id). On the early-return path
+    /// for a non-decline login we also fail any pending CallKit answer for the
+    /// current push and reset `pushCallState` so a later answer attempt can retry
+    /// login instead of waiting forever for an INVITE that will never arrive.
+    @discardableResult
+    private func performLogin(declinePush: Bool = false) -> Bool {
         guard let storedConfig = storedTxConfig else {
             Logger.log.e(message: "TxClient:: performLogin - No stored config available")
             if declinePush {
                 cleanupPendingCallKitDecline(reason: "missing stored config during decline_push login")
+            } else {
+                failPendingCallKitAnswer(for: currentCallId)
+                pushCallState = .idle
             }
-            return
+            return false
         }
-        
+
         // Set the stored config as current config
         self.txConfig = storedConfig
-        
+
         // Get push token and push provider if available
         let pushToken = storedConfig.pushNotificationConfig?.pushDeviceToken
         let pushProvider = storedConfig.pushNotificationConfig?.pushNotificationProvider
+
+        // The session id is established on login; until it arrives it is intentionally
+        // nil. Sending a login message without it would crash callers, so reject the
+        // attempt and reset any push state instead of force-unwrapping.
+        guard let sessionId = self.sessionId else {
+            Logger.log.e(message: "TxClient:: performLogin - missing session id")
+            if declinePush {
+                cleanupPendingCallKitDecline(reason: "missing session id during decline_push login")
+            } else {
+                failPendingCallKitAnswer(for: currentCallId)
+                pushCallState = .idle
+            }
+            return false
+        }
 
         //Login into the signaling server
         if let token = storedConfig.token {
@@ -731,7 +756,7 @@ public class TxClient {
                                         pushNotificationProvider: pushProvider,
                                         startFromPush: self.isCallFromPush,
                                         pushEnvironment: storedConfig.pushEnvironment,
-                                        sessionId: self.sessionId!,
+                                        sessionId: sessionId,
                                         declinePush: declinePush,
                                         enableMissedCallNotifications: storedConfig.enableMissedCallNotifications,
                                         pushWhenActive: storedConfig.pushWhenActive)
@@ -741,14 +766,20 @@ public class TxClient {
             guard let sipUser = storedConfig.sipUser else {
                 if declinePush {
                     cleanupPendingCallKitDecline(reason: "missing SIP user during decline_push login")
+                } else {
+                    failPendingCallKitAnswer(for: currentCallId)
+                    pushCallState = .idle
                 }
-                return
+                return false
             }
             guard let password = storedConfig.password else {
                 if declinePush {
                     cleanupPendingCallKitDecline(reason: "missing SIP password during decline_push login")
+                } else {
+                    failPendingCallKitAnswer(for: currentCallId)
+                    pushCallState = .idle
                 }
-                return
+                return false
             }
             let vertoLogin = LoginMessage(user: sipUser,
                                         password: password,
@@ -756,13 +787,13 @@ public class TxClient {
                                         pushNotificationProvider: pushProvider,
                                         startFromPush: self.isCallFromPush,
                                         pushEnvironment: storedConfig.pushEnvironment,
-                                        sessionId: self.sessionId!,
+                                        sessionId: sessionId,
                                         declinePush: declinePush,
                                         enableMissedCallNotifications: storedConfig.enableMissedCallNotifications,
                                         pushWhenActive: storedConfig.pushWhenActive)
             self.socket?.sendMessage(message: vertoLogin.encode())
         }
-        
+
         if declinePush {
             // Create a termination reason for local hangup
             // Use USER_BUSY
@@ -770,10 +801,10 @@ public class TxClient {
                 cause: ByeMessage.getCauseFromCode(causeCode: CauseCode.USER_BUSY),
                 causeCode: CauseCode.USER_BUSY.rawValue
             )
-            
+
             self.delegate?.onCallStateUpdated(callState: CallState.DONE(reason: terminationReason),
                                               callId: self.currentCallId)
-            
+
             // Disconnect the socket after a 1-second delay as required
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 Logger.log.i(message: "TxClient:: performLogin - Disconnecting socket after decline_push login")
@@ -782,6 +813,7 @@ public class TxClient {
                 self.disconnect()
             }
         }
+        return true
     }
 
     /// Disconnects the TxClient from the Telnyx signaling server.
@@ -892,8 +924,14 @@ public class TxClient {
                     Logger.log.i(message: "TxClient:: answerFromCallkit - Push login already sent, waiting for INVITE")
                 } else {
                     Logger.log.i(message: "TxClient:: answerFromCallkit - Socket connected, performing login with decline_push: false")
-                    performLogin(declinePush: false)
-                    pushCallState = .loginSent
+                    // Only mark the push state as awaiting INVITE if the login
+                    // actually went out. A rejected performLogin (missing config,
+                    // missing credentials, etc.) will already have failed the
+                    // pending CallKit answer and reset pushCallState to .idle,
+                    // so do not overwrite that here.
+                    if performLogin(declinePush: false) {
+                        pushCallState = .loginSent
+                    }
                 }
             } else {
                 Logger.log.i(message: "TxClient:: answerFromCallkit - Socket not connected, connecting first")
@@ -2194,14 +2232,21 @@ extension TxClient : SocketDelegate {
                     Logger.log.i(message: "TxClient:: Socket connected for answer flow - push login already sent")
                 } else {
                     Logger.log.i(message: "TxClient:: Socket connected for answer flow")
-                    performLogin(declinePush: false)
-                    pushCallState = .loginSent
+                    // Only mark the push state as awaiting INVITE if the login
+                    // actually went out. A rejected performLogin (missing config,
+                    // missing credentials, etc.) will already have failed the
+                    // pending CallKit answer and reset pushCallState to .idle,
+                    // so do not overwrite that here.
+                    if performLogin(declinePush: false) {
+                        pushCallState = .loginSent
+                    }
                 }
                 return
             } else {
                 Logger.log.i(message: "TxClient:: Socket connected from push - logging in immediately")
-                performLogin(declinePush: false)
-                pushCallState = .loginSent
+                if performLogin(declinePush: false) {
+                    pushCallState = .loginSent
+                }
                 return
             }
         }
@@ -2234,13 +2279,26 @@ extension TxClient : SocketDelegate {
         let pushProvider = self.txConfig?.pushNotificationConfig?.pushNotificationProvider
 
         //Login into the signaling server after the connection is produced.
+        // The session id is set when the server acknowledges the first login;
+        // until then it is intentionally nil. Skip the login attempt rather than
+        // force-unwrapping, otherwise the early-session call paths crash.
+        guard let sessionId = self.sessionId else {
+            Logger.log.e(message: "TxClient:: SocketDelegate onSocketConnected() - missing session id, skipping login")
+            if pendingCallDecline {
+                cleanupPendingCallKitDecline(reason: "missing session id on socket connected")
+            } else {
+                failPendingCallKitAnswer(for: currentCallId)
+                pushCallState = .idle
+            }
+            return
+        }
         if let token = self.txConfig?.token  {
             Logger.log.i(message: "TxClient:: SocketDelegate onSocketConnected() login with Token")
             let vertoLogin = LoginMessage(token: token, pushDeviceToken: pushToken,
                                           pushNotificationProvider: pushProvider,
                                           startFromPush: self.isCallFromPush,
                                           pushEnvironment: self.txConfig?.pushEnvironment,
-                                          sessionId: self.sessionId!,
+                                          sessionId: sessionId,
                                           declinePush: false,
                                           enableMissedCallNotifications: self.txConfig?.enableMissedCallNotifications ?? false,
                                           pushWhenActive: self.txConfig?.pushWhenActive ?? false)
@@ -2256,7 +2314,7 @@ extension TxClient : SocketDelegate {
                                           pushNotificationProvider: pushProvider,
                                           startFromPush: self.isCallFromPush,
                                           pushEnvironment: self.txConfig?.pushEnvironment,
-                                          sessionId: self.sessionId!,
+                                          sessionId: sessionId,
                                           declinePush: false,
                                           enableMissedCallNotifications: self.txConfig?.enableMissedCallNotifications ?? false,
                                           pushWhenActive: self.txConfig?.pushWhenActive ?? false)
@@ -2479,7 +2537,10 @@ extension TxClient : SocketDelegate {
                         var customHeaders = [String:String]()
                         if params["dialogParams"] is [String:Any] {
                             do {
-                                let dataDecoded = try JSONDecoder().decode(CustomHeaderData.self, from: message.data(using: .utf8)!)
+                                // A Swift String is always valid UTF-8, so going
+                                // through `Data(_:utf8)` avoids an Optional that
+                                // would otherwise need a force unwrap.
+                                let dataDecoded = try JSONDecoder().decode(CustomHeaderData.self, from: Data(message.utf8))
                                 dataDecoded.params.dialogParams.custom_headers.forEach { xHeader in
                                     customHeaders[xHeader.name] = xHeader.value
                                 }
@@ -2543,7 +2604,10 @@ extension TxClient : SocketDelegate {
                     var customHeaders = [String:String]()
                     if params["dialogParams"] is [String:Any] {
                         do {
-                            let dataDecoded = try JSONDecoder().decode(CustomHeaderData.self, from: message.data(using: .utf8)!)
+                            // A Swift String is always valid UTF-8, so going
+                            // through `Data(_:utf8)` avoids an Optional that
+                            // would otherwise need a force unwrap.
+                            let dataDecoded = try JSONDecoder().decode(CustomHeaderData.self, from: Data(message.utf8))
                             dataDecoded.params.dialogParams.custom_headers.forEach { xHeader in
                                 customHeaders[xHeader.name] = xHeader.value
                             }
