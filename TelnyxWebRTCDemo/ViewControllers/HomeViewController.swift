@@ -344,6 +344,24 @@ extension HomeViewController {
             self.present(confirmAlert, animated: true)
         }))
 
+        // App-owned audio session toggle (TxConfig.audioSessionManagement)
+        let currentAppOwnedAudio = userDefaults.getAppOwnedAudioSession()
+        let appOwnedAudioTitle = currentAppOwnedAudio ? "Disable App-Owned Audio Session" : "Enable App-Owned Audio Session"
+        alert.addAction(UIAlertAction(title: appOwnedAudioTitle, style: .default, handler: { _ in
+            let newValue = !currentAppOwnedAudio
+            self.userDefaults.saveAppOwnedAudioSession(newValue)
+
+            let confirmAlert = UIAlertController(
+                title: "App-Owned Audio Session \(newValue ? "Enabled" : "Disabled")",
+                message: newValue
+                    ? "The SDK will not configure or activate the audio session. The app must configure and activate it (e.g. in the CallKit provider callbacks). Please disconnect and reconnect to apply the changes."
+                    : "The SDK will configure and activate the audio session again. Please disconnect and reconnect to apply the changes.",
+                preferredStyle: .alert
+            )
+            confirmAlert.addAction(UIAlertAction(title: "OK", style: .default))
+            self.present(confirmAlert, animated: true)
+        }))
+
         alert.addAction(UIAlertAction(title: "Copy APNS token", style: .default, handler: { _ in
             // To copy the APNS push token to pasteboard
             let token = UserDefaults().getPushToken()
@@ -512,6 +530,7 @@ extension HomeViewController {
         let webrtcStats = userDefaults.getWebRTCStats()
         let sendWebRTCStatsViaSocket = userDefaults.getSendWebRTCStatsViaSocket()
         let useTrickleIce = userDefaults.getUseTrickleIce()
+        let audioSessionManagement: TxConfig.AudioSessionManagementMode = userDefaults.getAppOwnedAudioSession() ? .appManaged : .sdkManaged
 
         print("[TRICKLE-ICE] HomeViewController:: Creating TxConfig with useTrickleIce = \(useTrickleIce)")
 
@@ -537,7 +556,9 @@ extension HomeViewController {
                                 // Send WebRTC Stats Via Socket
                                 sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                 // Use Trickle ICE
-                                useTrickleIce: useTrickleIce,)
+                                useTrickleIce: useTrickleIce,
+                                // Audio session management: sdkManaged (default) or appManaged
+                                audioSessionManagement: audioSessionManagement)
         } else if let credential = sipCredential {
             // To obtain SIP credentials, please go to https://portal.telnyx.com
             txConfig = TxConfig(sipUser: credential.username,
@@ -559,7 +580,9 @@ extension HomeViewController {
                                 // Send WebRTC Stats Via Socket
                                 sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                 // Use Trickle ICE
-                                useTrickleIce: useTrickleIce)
+                                useTrickleIce: useTrickleIce,
+                                // Audio session management: sdkManaged (default) or appManaged
+                                audioSessionManagement: audioSessionManagement)
         }
 
         guard let config = txConfig else {

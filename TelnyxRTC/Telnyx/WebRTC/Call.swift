@@ -224,6 +224,10 @@ public class Call {
     weak var delegate: CallProtocol?
     var iceServers: [RTCIceServer]
 
+    /// Audio session ownership mode for this call. Derived from `TxConfig.audioSessionManagement`
+    /// and applied when the peer connection is created (see `Peer`).
+    var audioSessionManagement: TxConfig.AudioSessionManagementMode = .sdkManaged
+
     var remoteSdp: String?
     var callOptions: TxCallOptions?
     
@@ -453,7 +457,8 @@ public class Call {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil
+         pushDeviceToken: String? = nil,
+         audioSessionManagement: TxConfig.AudioSessionManagementMode = .sdkManaged
     ) {
         if isAttach {
             self.direction = CallDirection.ATTACH
@@ -475,6 +480,8 @@ public class Call {
 
         // Configure iceServers
         self.iceServers = iceServers
+
+        self.audioSessionManagement = audioSessionManagement
 
         if !isAttach {
             //Ringtone and ringbacktone
@@ -532,7 +539,8 @@ public class Call {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil) {
+         pushDeviceToken: String? = nil,
+         audioSessionManagement: TxConfig.AudioSessionManagementMode = .sdkManaged) {
         self.direction = CallDirection.ATTACH
         //Session obtained after login with the signaling socket
         self.sessionId = sessionId
@@ -549,6 +557,8 @@ public class Call {
 
         // Configure iceServers
         self.iceServers = iceServers
+
+        self.audioSessionManagement = audioSessionManagement
 
         self.debug = debug
         self.forceRelayCandidate = forceRelayCandidate
@@ -583,7 +593,8 @@ public class Call {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil) {
+         pushDeviceToken: String? = nil,
+         audioSessionManagement: TxConfig.AudioSessionManagementMode = .sdkManaged) {
         //Session obtained after login with the signaling socket
         self.sessionId = sessionId
         //this is the signaling server socket
@@ -594,6 +605,8 @@ public class Call {
 
         // Configure iceServers
         self.iceServers = iceServers
+
+        self.audioSessionManagement = audioSessionManagement
 
         //Ringtone and ringbacktone
         self.ringTonePlayer = self.buildAudioPlayer(fileName: ringtone,fileType: .RINGTONE)
@@ -641,7 +654,12 @@ public class Call {
         // - Start the reporter once the peer connection is created
         self.configureStatsReporter()
         Logger.log.i(message: "[TRICKLE-ICE] Call:: Creating Peer for outbound call with useTrickleIce = \(self.useTrickleIce)")
-        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: false, timingRecorder: self.timingRecorder)
+        self.peer = Peer(iceServers: self.iceServers,
+                         forceRelayCandidate: self.forceRelayCandidate,
+                         useTrickleIce: self.useTrickleIce,
+                         isAnswering: false,
+                         audioSessionManagement: self.audioSessionManagement,
+                         timingRecorder: self.timingRecorder)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
@@ -949,7 +967,12 @@ extension Call {
         self.enableQualityMetrics = debug
         self.configureStatsReporter()
         Logger.log.i(message: "[TRICKLE-ICE] Call:: Creating Peer for inbound call answer with useTrickleIce = \(self.useTrickleIce)")
-        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: true, timingRecorder: self.timingRecorder)
+        self.peer = Peer(iceServers: self.iceServers,
+                         forceRelayCandidate: self.forceRelayCandidate,
+                         useTrickleIce: self.useTrickleIce,
+                         isAnswering: true,
+                         audioSessionManagement: self.audioSessionManagement,
+                         timingRecorder: self.timingRecorder)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
@@ -1034,7 +1057,8 @@ extension Call {
                          isAttach: true,
                          forceRelayCandidate: self.forceRelayCandidate,
                          useTrickleIce: self.useTrickleIce,
-                         isAnswering: false)
+                         isAnswering: false,
+                         audioSessionManagement: self.audioSessionManagement)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
@@ -1846,11 +1870,18 @@ extension Call {
         let url = URL(fileURLWithPath: path)
         do {
             let audioPlayer = try AVAudioPlayer(contentsOf: url)
-            try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.ambient)
-            try AVAudioSession.sharedInstance().setActive(true)
+            // In app-managed mode the application owns the audio session: play the tone
+            // on the session as configured and activated by the application, without
+            // switching the category or activating the session.
+            if (self.audioSessionManagement == .sdkManaged) {
+                try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.ambient)
+                try AVAudioSession.sharedInstance().setActive(true)
+            } else {
+                Logger.log.i(message: "Call:: buildAudioPlayer() playing \(fileType.rawValue) on the app-owned audio session")
+            }
             return audioPlayer
         } catch{
-            
+
             Logger.log.e(message: "Call:: buildAudioPlayer() \(fileType.rawValue) error: \(error)")
         }
         return nil

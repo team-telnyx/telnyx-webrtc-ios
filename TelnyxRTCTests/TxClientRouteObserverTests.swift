@@ -44,6 +44,117 @@ final class CallAudioCategoryOptionsTests: XCTestCase {
     }
 }
 
+/// Tests for the audio session management opt-out introduced for VSDK-1262.
+///
+/// The SDK used to always configure and re-activate the shared audio session when a peer
+/// connection was created and during audio/ICE recovery, so applications that own their
+/// CallKit provider and audio routing had to reapply local patches after every SDK upgrade.
+/// These tests reflect over `Mirror` (instead of naming the new API) so they also compile
+/// and load against a revision that predates the opt-out: they fail with an assertion while
+/// the opt-out does not exist, and pin the default SDK-managed behaviour once it does.
+final class AppManagedAudioSessionConfigTests: XCTestCase {
+
+    /// `RTCAudioSession` is a process-wide singleton; seed the state each test needs so
+    /// cross-test interference cannot change the outcome.
+    private let rtcAudioSession = RTCAudioSession.sharedInstance()
+
+    // MARK: - Reflection helpers
+
+    /// Returns the reflected value of a stored property, walking the class hierarchy.
+    private func reflectedProperty(named name: String, on object: Any) -> Any? {
+        var mirror: Mirror? = Mirror(reflecting: object)
+        while let current = mirror {
+            if let match = current.children.first(where: { $0.label == name }) {
+                return match.value
+            }
+            mirror = current.superclassMirror
+        }
+        return nil
+    }
+
+    // MARK: - Configuration surface (both authentication paths)
+
+    /// The SIP credential configuration must expose the SDK-managed/app-managed choice.
+    func testSipCredentialConfigurationExposesAudioSessionManagementMode() {
+        let config = TxConfig(sipUser: "test_user", password: "test_password")
+
+        guard let mode = reflectedProperty(named: "audioSessionManagement", on: config) else {
+            XCTFail("TxConfig must expose an audio session management choice (VSDK-1262)")
+            return
+        }
+        XCTAssertEqual(String(describing: mode),
+                       "sdkManaged",
+                       "The default audio session management mode must keep the SDK-managed behaviour")
+    }
+
+    /// The token configuration must expose the SDK-managed/app-managed choice too.
+    func testTokenConfigurationExposesAudioSessionManagementMode() {
+        let config = TxConfig(token: "test_token")
+
+        guard let mode = reflectedProperty(named: "audioSessionManagement", on: config) else {
+            XCTFail("TxConfig must expose an audio session management choice (VSDK-1262)")
+            return
+        }
+        XCTAssertEqual(String(describing: mode),
+                       "sdkManaged",
+                       "The default audio session management mode must keep the SDK-managed behaviour")
+    }
+
+    // MARK: - Initial call setup plumbing
+
+    /// A call created through the regular outbound flow must carry the audio session
+    /// management mode into the peer connection setup.
+    func testCallCarriesAudioSessionManagementMode() {
+        let call = Call(callId: UUID(),
+                        sessionId: "session-id",
+                        socket: Socket(),
+                        delegate: self,
+                        iceServers: InternalConfig.default.prodWebRTCIceServers,
+                        enableCallReports: false)
+
+        guard let mode = reflectedProperty(named: "audioSessionManagement", on: call) else {
+            XCTFail("Call must carry the audio session management mode (VSDK-1262)")
+            return
+        }
+        XCTAssertEqual(String(describing: mode),
+                       "sdkManaged",
+                       "The default audio session management mode must keep the SDK-managed behaviour")
+    }
+
+    // MARK: - App-invoked CallKit helper contract (default SDK-managed mode)
+
+    /// The CallKit helpers are app-invoked in both modes. In the default SDK-managed
+    /// mode activation enables the WebRTC audio unit and deactivation disables it.
+    /// In app-managed mode the same helpers must only forward CallKit state to WebRTC
+    /// and never write the audio session - the application configures and activates it.
+    func testCallKitAudioSessionHelpersKeepDefaultContract() {
+        let client = TxClient()
+        defer { client.resetAudioConfiguration() }
+
+        rtcAudioSession.lockForConfiguration()
+        rtcAudioSession.useManualAudio = true
+        rtcAudioSession.isAudioEnabled = false
+        rtcAudioSession.unlockForConfiguration()
+
+        client.enableAudioSession(audioSession: AVAudioSession.sharedInstance())
+
+        XCTAssertTrue(rtcAudioSession.isAudioEnabled,
+                      "CallKit activation must enable the WebRTC audio unit in the default SDK-managed mode")
+
+        client.disableAudioSession(audioSession: AVAudioSession.sharedInstance())
+
+        XCTAssertFalse(rtcAudioSession.isAudioEnabled,
+                       "CallKit deactivation must disable the WebRTC audio unit in the default SDK-managed mode")
+    }
+}
+
+// MARK: - CallProtocol
+extension AppManagedAudioSessionConfigTests: CallProtocol {
+    func callStateUpdated(call: Call) {
+        // No call state expectations in this suite.
+    }
+}
+
 /// Regression tests for IOS-C26 / VSDK-337.
 ///
 /// `TxClient.disconnect()` used to call
