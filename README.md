@@ -206,6 +206,72 @@ and inspect the selected ICE candidate pair. Its local candidate type must be
 `relay`; `host` or `srflx` indicates that relay-only policy was not
 applied.
 
+### Audio session management
+
+By default the SDK manages the iOS audio session for you. When a call starts it
+configures the `AVAudioSession` (category `playAndRecord`, mode `voiceChat`,
+Bluetooth/A2DP and mixing options, preferred I/O buffer) and, when the network
+changes, it runs audio-device recovery cycles that briefly mute/unmute the
+tracks and re-activate the session to clear accumulated buffers.
+
+Applications that own their audio session - for example a custom CallKit
+configuration, a shared audio session across multiple SDKs, or audio stacks
+that must not have their category/options rewritten - can opt out with
+`TxConfig.audioSessionManagement: .appManaged`. It is available on both the
+credential and token constructors and defaults to `.sdkManaged`, which keeps
+the behavior of all previous SDK releases:
+
+```swift
+let txConfig = TxConfig(token: "MY_JWT_TELNYX_TOKEN",
+                        pushDeviceToken: "DEVICE_APNS_TOKEN",
+                        ringtone: "incoming_call.mp3",
+                        ringBackTone: "ringback_tone.mp3",
+                        // The app owns the AVAudioSession
+                        audioSessionManagement: .appManaged)
+
+try telnyxClient.connect(txConfig: txConfig)
+```
+
+With `.appManaged` the SDK performs **no** audio-session writes: not at call
+setup, not during attach/reconnect, not during audio recovery. Concretely:
+
+| SDK behavior | `.sdkManaged` (default) | `.appManaged` |
+| --- | --- | --- |
+| `Peer` call setup: category/mode/options, preferred I/O buffer, `useManualAudio`/`isAudioEnabled` | Configured by the SDK | Left untouched |
+| Recovery after ICE disconnect/reconnect and `call.resetAudioDevice()`: track mute/unmute cycles, session re-configuration, `setActive` cycles | Run by the SDK | Skipped |
+| Automatic speaker restoration after recovery/reattach (`setSpeaker()`) | Run by the SDK | Skipped - call `setSpeaker()` yourself |
+| Ringtone / ringback tones (opt-in) | Play through a `.ambient` session configured by the SDK | Play through the session as the app left it |
+| `setSpeaker()` / `setEarpiece()` | Available (app-invoked) | Available (app-invoked) |
+| `isAudioDeviceEnabled` / `enableAudioSession(audioSession:)` / `disableAudioSession(audioSession:)` | Forward CallKit activation to WebRTC and reapply the SDK configuration | Forward CallKit activation to WebRTC and toggle `isAudioEnabled` only; the app's category/options are never rewritten |
+
+Host responsibilities in app-managed mode:
+
+1. Configure and activate the `AVAudioSession` before the client's first call,
+   and keep it authoritative during the call - typically in CallKit's
+   `provider(_:didActivate:)` / `provider(_:didDeactivate:)`.
+2. Forward the CallKit activation state to the SDK through
+   `enableAudioSession(audioSession:)` / `disableAudioSession(audioSession:)`
+   (or `isAudioDeviceEnabled`) so WebRTC's audio unit starts and stops with
+   the call. In this mode these helpers never rewrite your session
+   configuration.
+3. If you need specific global WebRTC options, install them yourself after
+   creating the client and before connecting: WebRTC reapplies the
+   `RTCAudioSessionConfiguration.webRTC()` configuration when its audio unit
+   starts, and `TxClient()` initializes it with the SDK defaults.
+   ```swift
+   let configuration = RTCAudioSessionConfiguration.webRTC()
+   configuration.categoryOptions = yourOptions
+   RTCAudioSessionConfiguration.setWebRTC(configuration)
+   ```
+4. Re-apply your audio route (speaker/Bluetooth/earpiece) after network
+   changes if you relied on the SDK doing it for you. Signaling recovery, ICE
+   restarts and call reattachment are unaffected by this setting.
+
+> Note: `RTCAudioSession` is a process-global shared object. Configure it before
+> the first call and avoid interleaving client-owned and SDK-owned
+> configuration on different `TxClient` instances in the same process: the last
+> writer of a shared session wins.
+
 ### Telnyx client delegate
 
 You will need to instantiate the client and set the delegate. 
@@ -1028,6 +1094,12 @@ extension AppDelegate : CXProviderDelegate {
     }
 }
 ```
+
+> If your application owns the audio session, configure
+> `TxConfig.audioSessionManagement: .appManaged` (see
+> [Audio session management](#audio-session-management)). The CallKit helpers
+> above keep forwarding the activation state to WebRTC, and in that mode they
+> never rewrite your session configuration.
 
 
 __*Reporting calls with CallKit*__

@@ -480,6 +480,7 @@ extension AppDelegate : CXProviderDelegate {
             let webrtcStats = userDefaults.getWebRTCStats()
             let sendWebRTCStatsViaSocket = userDefaults.getSendWebRTCStatsViaSocket()
             let useTrickleIce = userDefaults.getUseTrickleIce()
+            let audioSessionManagement: TxConfig.AudioSessionManagement = userDefaults.getAppManagedAudioSession() ? .appManaged : .sdkManaged
             print("[TRICKLE-ICE] AppDelegate:: Processing VoIP notification with useTrickleIce = \(useTrickleIce)")
             //Sets the login credentials and the ringtone/ringback configurations if required.
             //Ringtone / ringback tone files are not mandatory.
@@ -501,7 +502,9 @@ extension AppDelegate : CXProviderDelegate {
                                     // Send WebRTC Stats Via Socket
                                     sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                     // Use Trickle ICE
-                                    useTrickleIce: useTrickleIce)
+                                    useTrickleIce: useTrickleIce,
+                                    // Audio session ownership
+                                    audioSessionManagement: audioSessionManagement)
 
             do {
                 try telnyxClient?.processVoIPNotification(txConfig: txConfig, serverConfiguration: serverConfig,pushMetaData: pushMetaData)
@@ -517,6 +520,7 @@ extension AppDelegate : CXProviderDelegate {
             let webrtcStats = userDefaults.getWebRTCStats()
             let sendWebRTCStatsViaSocket = userDefaults.getSendWebRTCStatsViaSocket()
             let useTrickleIce = userDefaults.getUseTrickleIce()
+            let audioSessionManagement: TxConfig.AudioSessionManagement = userDefaults.getAppManagedAudioSession() ? .appManaged : .sdkManaged
             print("[TRICKLE-ICE] AppDelegate:: Processing VoIP notification (SIP) with useTrickleIce = \(useTrickleIce)")
             //Sets the login credentials and the ringtone/ringback configurations if required.
             //Ringtone / ringback tone files are not mandatory.
@@ -539,7 +543,9 @@ extension AppDelegate : CXProviderDelegate {
                                     // Send WebRTC Stats Via Socket
                                     sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                     // Use Trickle ICE
-                                    useTrickleIce: useTrickleIce)
+                                    useTrickleIce: useTrickleIce,
+                                    // Audio session ownership
+                                    audioSessionManagement: audioSessionManagement)
 
             do {
                 try telnyxClient?.processVoIPNotification(txConfig: txConfig, serverConfiguration: serverConfig,pushMetaData: pushMetaData)

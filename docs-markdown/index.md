@@ -208,6 +208,7 @@ Through the TxConfig structure, you can configure the following optional paramet
 <ul>
 <li>The Ringtone audio file.</li>
 <li>The Ringback tone audio file.</li>
+<li>The audio session ownership: <code>audioSessionManagement</code> is <code>.sdkManaged</code> by default, or <code>.appManaged</code> when the application configures and activates the <code>AVAudioSession</code> itself (see the SDK README, "Audio session management").</li>
 <li>The logging level. </li>
 </ul>
 

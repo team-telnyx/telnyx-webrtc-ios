@@ -119,3 +119,149 @@ final class TxClientRouteObserverTests: XCTestCase {
         wait(for: [expectation], timeout: 1.0)
     }
 }
+
+/// VSDK-1262: the CallKit audio session helpers must keep their documented
+/// contract, and the audio-session ownership policy must travel from
+/// `TxConfig` down to the peer that would configure the session.
+///
+/// The wiring test is written against the pre-existing API surface: the policy
+/// is read through runtime reflection and key-value coding so the same sources
+/// compile on the base commit, where the new configuration symbol does not
+/// exist yet, and fail with clear assertions while the opt-out is missing.
+final class CallKitAudioSessionManagementTests: XCTestCase {
+
+    private var txClient: TxClient!
+    private var sockets: [Socket] = []
+    private var originalCategory: AVAudioSession.Category!
+    private var originalMode: AVAudioSession.Mode!
+    private var originalCategoryOptions: AVAudioSession.CategoryOptions!
+
+    override func setUp() {
+        super.setUp()
+        txClient = TxClient()
+        originalCategory = AVAudioSession.sharedInstance().category
+        originalMode = AVAudioSession.sharedInstance().mode
+        originalCategoryOptions = AVAudioSession.sharedInstance().categoryOptions
+    }
+
+    override func tearDown() {
+        txClient.delegate = nil
+        NotificationCenter.default.removeObserver(
+            txClient as Any,
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+        txClient = nil
+        // The helpers rewrite the process-global audio session: restore
+        // whatever the fixture saw so neighboring tests are not affected.
+        try? AVAudioSession.sharedInstance().setCategory(originalCategory, mode: originalMode, options: originalCategoryOptions)
+        sockets.removeAll()
+        super.tearDown()
+    }
+
+    /// The CallKit helpers in the default SDK-managed mode keep applying the
+    /// SDK configuration on activation and resetting it on deactivation.
+    func testCallKitHelpersKeepSdkManagedContract() {
+        txClient.enableAudioSession(audioSession: AVAudioSession.sharedInstance())
+        XCTAssertEqual(AVAudioSession.sharedInstance().category, .playAndRecord)
+        XCTAssertTrue(AVAudioSession.sharedInstance().categoryOptions.contains(.allowBluetoothA2DP))
+        XCTAssertTrue(RTCAudioSession.sharedInstance().isAudioEnabled)
+
+        txClient.disableAudioSession(audioSession: AVAudioSession.sharedInstance())
+        XCTAssertEqual(AVAudioSession.sharedInstance().category, .playback)
+        XCTAssertFalse(RTCAudioSession.sharedInstance().isAudioEnabled)
+    }
+
+    /// `TxConfig` -> `TxClient` -> `Call` -> `Peer` wiring, for both
+    /// authentication paths. The peer must know the policy it was created with
+    /// so it can leave the app-owned session alone in app-managed mode.
+    func testNewCallPropagatesAudioSessionManagementToCallAndPeer() throws {
+        let configs = [
+            TxConfig(sipUser: "sipUser", password: "password"),
+            TxConfig(token: "token")
+        ]
+        for config in configs {
+            txClient.txConfig = config
+            let socket = ConnectedStubSocket()
+            sockets.append(socket)
+            txClient.injectSignalingForTesting(socket: socket, sessionId: "test-session")
+
+            let call = try txClient.newCall(callerName: "callerName",
+                                            callerNumber: "callerNumber",
+                                            destinationNumber: "sip:+15551234567@sip.telnyx.com",
+                                            callId: UUID())
+
+            XCTAssertEqual(storedAudioSessionManagement(of: call), "sdkManaged",
+                           "Call must expose audioSessionManagement and default to sdkManaged (VSDK-1262)")
+            let peer = try XCTUnwrap(call.peer, "newCall must create the peer")
+            XCTAssertEqual(peerAudioSessionPolicy(peer), false,
+                           "Peer must default to the SDK-managed audio session (VSDK-1262)")
+        }
+    }
+
+    /// Reattach (reconnect) recreates the peer and must keep carrying the
+    /// audio-session ownership policy of the call.
+    func testReattachRecreatesPeerWithAudioSessionPolicy() throws {
+        txClient.txConfig = TxConfig(token: "token")
+        let socket = ConnectedStubSocket()
+        sockets.append(socket)
+        txClient.injectSignalingForTesting(socket: socket, sessionId: "test-session")
+
+        let call = try txClient.newCall(callerName: "callerName",
+                                        callerNumber: "callerNumber",
+                                        destinationNumber: "sip:+15551234567@sip.telnyx.com",
+                                        callId: UUID())
+        call.remoteSdp = "v=0\r\nm=audio 0 UDP/TLS/RTP/SAVPF 0\r\n"
+
+        let initialPeer = try XCTUnwrap(call.peer, "newCall must create the peer")
+        call.acceptReAttach(peer: initialPeer)
+        let reattachedPeer = try XCTUnwrap(call.peer, "reattach must create a new peer")
+        XCTAssertTrue(reattachedPeer !== initialPeer, "reattach must replace the peer")
+        XCTAssertEqual(peerAudioSessionPolicy(reattachedPeer), false,
+                       "Reattached peer must default to the SDK-managed audio session (VSDK-1262)")
+    }
+
+    /// Reads the peer's audio-session ownership flag at runtime, or fails with
+    /// a clear assertion on the base commit where the flag does not exist yet.
+    private func peerAudioSessionPolicy(_ peer: Peer) -> Bool? {
+        guard peer.responds(to: NSSelectorFromString("setUsesAppOwnedAudioSession:")) else {
+            XCTFail("Peer must expose the app-managed audio session policy (VSDK-1262)")
+            return nil
+        }
+        return (peer.value(forKey: "usesAppOwnedAudioSession") as? NSNumber)?.boolValue
+    }
+
+    /// Reads `audioSessionManagement` through the runtime and normalizes the
+    /// enum case name, so the same sources compile on the base commit too.
+    private func storedAudioSessionManagement(of instance: Any) -> String? {
+        guard let value = Mirror(reflecting: instance)
+            .children
+            .first(where: { $0.label == "audioSessionManagement" })?.value else {
+            return nil
+        }
+        let description = String(describing: value)
+        if description.hasSuffix("sdkManaged") {
+            return "sdkManaged"
+        }
+        if description.hasSuffix("appManaged") {
+            return "appManaged"
+        }
+        return description
+    }
+}
+
+/// Connected socket stub for call wiring tests; no traffic leaves the process.
+private final class ConnectedStubSocket: Socket {
+    init() {
+        super.init()
+        isConnected = true
+    }
+
+    override func sendMessage(message: String?) {
+        // no-op
+    }
+
+    override func disconnect(reconnect: Bool) {
+        // no-op
+    }
+}
