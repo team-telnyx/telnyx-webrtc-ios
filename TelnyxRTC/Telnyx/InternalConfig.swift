@@ -82,5 +82,7 @@ struct InternalConfig {
         static let acmResetStarted = "ACMResetStarted"
         static let acmResetCompleted = "ACMResetCompleted"
         static let audioRouteChanged = "AudioRouteChanged"
+        static let telnyxSSLCellularHandoverArmed = "TelnyxSSLCellularHandoverArmed"
+        static let telnyxCellularHandoverDetected = "TelnyxCellularHandoverDetected"
     }
 }

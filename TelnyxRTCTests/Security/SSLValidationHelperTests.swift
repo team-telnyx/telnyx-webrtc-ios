@@ -124,4 +124,45 @@ class SSLValidationHelperTests: XCTestCase {
         let url = URL(string: "wss://172.16.evil.com:443")!
         XCTAssertFalse(SSLValidationHelper.shouldAllowSelfSigned(for: url))
     }
+
+    // MARK: - Cellular Handover Detection
+
+    /// Verifies that calling `shouldAllowSelfSigned(for:)` for a localhost
+    /// or private address arms the `CellularHandoverDetector` singleton.
+    ///
+    /// On the base commit (before VSUP-383) this test fails because
+    /// `CellularHandoverDetector` does not exist, and after the arm() call
+    /// was introduced into `shouldAllowSelfSigned` but before the detector
+    /// class is defined, the code would not compile.
+    /// Once the full integration is in place the detector is armed as a
+    /// side-effect of allowing a self-signed certificate.
+    func testShouldAllowSelfSignedArmsCellularHandoverDetector() {
+        // Ensure a clean baseline.
+        CellularHandoverDetector.shared.reset()
+        defer { CellularHandoverDetector.shared.reset() }
+
+        // A localhost URL should trigger self-signed allow and arm the detector.
+        let localhostURL = URL(string: "wss://localhost:8080")!
+        XCTAssertTrue(SSLValidationHelper.shouldAllowSelfSigned(for: localhostURL))
+
+        XCTAssertTrue(
+            CellularHandoverDetector.shared.isArmed,
+            "CellularHandoverDetector should be armed after shouldAllowSelfSigned returns true"
+        )
+
+        // A private IPv4 address should also arm the detector.
+        CellularHandoverDetector.shared.reset()
+        let privateURL = URL(string: "wss://192.168.1.100:8080")!
+        XCTAssertTrue(SSLValidationHelper.shouldAllowSelfSigned(for: privateURL))
+        XCTAssertTrue(CellularHandoverDetector.shared.isArmed)
+
+        // A non-local host should NOT arm the detector.
+        CellularHandoverDetector.shared.reset()
+        let publicURL = URL(string: "wss://rtc.telnyx.com")!
+        XCTAssertFalse(SSLValidationHelper.shouldAllowSelfSigned(for: publicURL))
+        XCTAssertFalse(
+            CellularHandoverDetector.shared.isArmed,
+            "CellularHandoverDetector should not be armed for public hosts"
+        )
+    }
 }

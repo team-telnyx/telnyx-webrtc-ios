@@ -19,14 +19,29 @@ enum SSLValidationHelper {
         guard let host = url.host?.lowercased() else { return false }
 
         if localHosts.contains(host) {
+            CellularHandoverDetector.shared.arm()
+            NotificationCenter.default.post(
+                name: NSNotification.Name(InternalConfig.NotificationNames.telnyxSSLCellularHandoverArmed),
+                object: nil
+            )
             return true
         }
 
         if isPrivateOrLoopbackIPv4(host) {
+            CellularHandoverDetector.shared.arm()
+            NotificationCenter.default.post(
+                name: NSNotification.Name(InternalConfig.NotificationNames.telnyxSSLCellularHandoverArmed),
+                object: nil
+            )
             return true
         }
 
         if isPrivateOrLoopbackIPv6(host) {
+            CellularHandoverDetector.shared.arm()
+            NotificationCenter.default.post(
+                name: NSNotification.Name(InternalConfig.NotificationNames.telnyxSSLCellularHandoverArmed),
+                object: nil
+            )
             return true
         }
 

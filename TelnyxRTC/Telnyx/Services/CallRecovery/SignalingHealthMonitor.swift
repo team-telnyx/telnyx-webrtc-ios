@@ -102,6 +102,35 @@ internal final class SignalingHealthMonitor {
         }
     }
 
+    /// Called when `CellularHandoverDetector` reports a cellular-to-cellular
+    /// handover (e.g. `4G → 5G`).  Unlike `networkPathDidChange()` — which
+    /// triggers a full reconnect/reattach — a cellular handover only changes
+    /// the radio access technology while the interface remains `.cellular`.
+    /// We therefore short-circuit directly to an ICE restart on the active
+    /// call(s), which is faster and preserves the existing signaling session.
+    ///
+    /// - Parameter call: The active call whose peer connection should be
+    ///   restarted.  If the call is not `ACTIVE` or recovery is already in
+    ///   progress, the request is ignored.
+    func cellularHandoverDetected(for call: Call) {
+        executeOnQueue { [weak self] in
+            guard let self = self else { return }
+            guard call.callState == .ACTIVE else {
+                Logger.log.i(message: "[CALL-RECOVERY] Cellular handover detected but call is \(call.callState.value); ignoring")
+                return
+            }
+            guard recoveryMode == .idle else {
+                Logger.log.i(message: "[CALL-RECOVERY] Cellular handover detected but recovery already in progress (\(recoveryMode)); ignoring")
+                return
+            }
+
+            Logger.log.i(message: "[CALL-RECOVERY] Cellular-to-cellular handover detected; starting ICE restart")
+            self.recoveringCall = call
+            self.shouldEvaluateRelayFallback = false
+            self.startIceRestartRecovery(for: call)
+        }
+    }
+
     func iceConnectionStateDidChange(_ call: Call, state: RTCIceConnectionState) {
         guard state == .failed else { return }
         executeOnQueue { [weak self] in

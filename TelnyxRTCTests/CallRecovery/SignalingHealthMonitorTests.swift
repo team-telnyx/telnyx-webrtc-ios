@@ -313,6 +313,60 @@ final class SignalingHealthMonitorTests: XCTestCase {
         XCTAssertEqual(reattachCount, 0)
     }
 
+    // MARK: - Cellular Handover Detection
+
+    /// Verifies that `cellularHandoverDetected(for:)` triggers an ICE
+    /// restart on the active call and does **not** request a reattach.
+    /// This is the key behavioral difference from `networkPathDidChange()`,
+    /// which uses the heavier reconnect/reattach flow.
+    func testCellularHandoverDetectedTriggersIceRestartWithoutReattach() {
+        let call = makeActiveCall()
+        let restartExpectation = expectation(description: "starts ICE restart on cellular handover")
+        var reattachCount = 0
+        let monitor = SignalingHealthMonitor(
+            isSignalingAvailable: { true },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in restartExpectation.fulfill() },
+            requestReattach: { _ in reattachCount += 1 }
+        )
+
+        monitor.cellularHandoverDetected(for: call)
+
+        wait(for: [restartExpectation], timeout: 1)
+        XCTAssertEqual(reattachCount, 0, "Cellular handover should not trigger reattach")
+    }
+
+    /// Verifies that `cellularHandoverDetected(for:)` is a no-op when the
+    /// call is not in the `.active` state.
+    func testCellularHandoverDetectedIgnoredForNonActiveCall() {
+        let delegate = NoopCallDelegate()
+        let call = Call(
+            callId: UUID(),
+            remoteSdp: "",
+            sessionId: "test-session",
+            socket: Socket(),
+            delegate: delegate,
+            iceServers: []
+        )
+        // call defaults to .NEW
+        var restartCount = 0
+        let monitor = SignalingHealthMonitor(
+            isSignalingAvailable: { true },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in restartCount += 1 },
+            requestReattach: { _ in }
+        )
+
+        monitor.cellularHandoverDetected(for: call)
+
+        // Allow the queue to settle.
+        let settled = expectation(description: "queue settles")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { settled.fulfill() }
+        wait(for: [settled], timeout: 1)
+
+        XCTAssertEqual(restartCount, 0, "ICE restart should not start for a non-active call")
+    }
+
     private func makeResponse(id: String) -> Message {
         Message().decode(message: "{\"jsonrpc\":\"2.0\",\"id\":\"\(id)\",\"result\":{}}")!
     }

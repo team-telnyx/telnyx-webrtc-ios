@@ -463,6 +463,12 @@ public class TxClient {
         // Remove ACM reset observers
         NotificationCenter.default.removeObserver(self, name: NSNotification.Name(InternalConfig.NotificationNames.acmResetStarted), object: nil)
         NotificationCenter.default.removeObserver(self, name: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted), object: nil)
+
+        // Remove cellular handover observer
+        NotificationCenter.default.removeObserver(self, name: NSNotification.Name(InternalConfig.NotificationNames.telnyxCellularHandoverDetected), object: nil)
+
+        // Reset the cellular handover detector
+        CellularHandoverDetector.shared.reset()
         
         Logger.log.i(message: "TxClient deinitialized")
     }
@@ -493,6 +499,17 @@ public class TxClient {
             self,
             selector: #selector(handleACMResetCompleted),
             name: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
+            object: nil)
+
+        // Add observer for cellular-to-cellular handover detection.
+        // When CoreTelephony detects a radio-access-technology change (e.g.
+        // LTE → 5G) while on a cellular interface, the CellularHandoverDetector
+        // posts this notification.  TxClient then triggers an ICE restart on
+        // the active call rather than a full reconnect/reattach.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCellularHandoverDetected),
+            name: NSNotification.Name(InternalConfig.NotificationNames.telnyxCellularHandoverDetected),
             object: nil)
     }
     
@@ -634,6 +651,26 @@ public class TxClient {
     internal func restoreSpeakerAfterReconnect() {
         Logger.log.i(message: "[ACM_RESET] TxClient:: restoreSpeakerAfterReconnect() - Starting speaker restoration")
         restoreSpeakerWithVerification(maxAttempts: 5)
+    }
+
+    /// Handles cellular-to-cellular handover notifications from
+    /// `CellularHandoverDetector`.
+    ///
+    /// When a handover is detected (e.g. LTE → 5G), we attempt a lightweight
+    /// ICE restart on the active call(s) instead of the heavier reconnect/reattach
+    /// flow.  This preserves the existing signaling session and media bindings.
+    ///
+    /// - Parameter notification: The `telnyxCellularHandoverDetected` notification.
+    @objc private func handleCellularHandoverDetected(_ notification: Notification) {
+        Logger.log.i(message: "[CELLULAR-HANDOVER] TxClient received cellular handover notification")
+
+        // Deliver the handover to the signaling health monitor for each
+        // active call.  The monitor itself guards against duplicate recovery
+        // attempts and ignores calls that are not in the `.active` state.
+        for call in calls.values {
+            guard call.callState == .ACTIVE else { continue }
+            signalingHealthMonitor.cellularHandoverDetected(for: call)
+        }
     }
 
     // MARK: - Connection handling

@@ -72,6 +72,24 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         self.initPushKit()
         self.initCallKit()
 
+        // Observe cellular handover events for debug logging.
+        // The TxClient itself observes this notification and triggers an
+        // ICE restart on the active call; the demo app only logs the event.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCellularHandoverDetected),
+            name: NSNotification.Name("TelnyxCellularHandoverDetected"),
+            object: nil
+        )
+
+        // Observe SSL cellular handover arming for debug logging.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCellularHandoverArmed),
+            name: NSNotification.Name("TelnyxSSLCellularHandoverArmed"),
+            object: nil
+        )
+
         // Initialize WebSocketMessageManager to start capturing messages from the beginning
         _ = WebSocketMessageManager.shared
 
@@ -84,6 +102,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     
     func applicationDidEnterBackground(_ application: UIApplication) {
         print("AppDelegate: applicationDidEnterBackground")
+    }
+
+    /// Logs when the cellular-to-cellular handover detector has been armed
+    /// (i.e. a self-signed certificate was accepted for a local/private host).
+    @objc private func handleCellularHandoverArmed(_ notification: Notification) {
+        print("AppDelegate:: Cellular handover detector armed (self-signed cert accepted for local/private host)")
+    }
+
+    /// Logs when a cellular-to-cellular handover is detected (e.g. `4G → 5G`).
+    /// Note: the actual ICE restart is handled by `TxClient` which observes
+    /// the same notification internally.
+    @objc private func handleCellularHandoverDetected(_ notification: Notification) {
+        print("AppDelegate:: Cellular-to-cellular handover detected; TxClient will handle ICE restart")
     }
 
     lazy var dateFormatter: DateFormatter = {

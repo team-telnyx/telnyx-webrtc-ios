@@ -66,6 +66,18 @@ class NetworkMonitor {
             self.currentState = newState
             self.onNetworkStateChange?(self.currentState)
         }
+
+        // When the interface remains cellular but the underlying radio access
+        // technology has changed (e.g. LTE → 5G), NWPathMonitor will not emit
+        // a new callback.  We therefore ask the CellularHandoverDetector to
+        // perform its stored-technology comparison on every cellular update.
+        if newState == .cellular {
+            #if canImport(CoreTelephony)
+            CellularHandoverDetector.shared.checkForCellularHandover()
+            #else
+            Logger.log.i(message: "[NETWORK] Cellular interface active (CoreTelephony unavailable)")
+            #endif
+        }
     }
     
 
