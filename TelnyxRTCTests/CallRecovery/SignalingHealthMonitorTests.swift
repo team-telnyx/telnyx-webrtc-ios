@@ -313,6 +313,54 @@ final class SignalingHealthMonitorTests: XCTestCase {
         XCTAssertEqual(reattachCount, 0)
     }
 
+    func testNetworkPathChangeTriggersImmediateReattachBypassingPeerDisconnectedDelay() {
+        let call = makeActiveCall()
+        let reattachExpectation = expectation(description: "network path change requests immediate reattach")
+        let monitor = SignalingHealthMonitor(
+            peerDisconnectedRecoveryDelay: 5,
+            isSignalingAvailable: { false },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in XCTFail("Should not restart ICE on network path change") },
+            requestReattach: { _ in reattachExpectation.fulfill() }
+        )
+
+        // Establish the call as the monitored active call so the monitor has
+        // a recovery context for the network-path change.
+        monitor.callStateDidChange(call)
+
+        // Schedule the peer-disconnected recovery delay. On the unfixed path
+        // this would be the only trigger for recovery, gating it behind the
+        // 5-second delay.
+        monitor.peerConnectionStateDidChange(call, state: .disconnected)
+
+        // An intentional network path change must reattach immediately,
+        // cancelling the pending peer-disconnected delay.
+        monitor.networkPathDidChange()
+
+        wait(for: [reattachExpectation], timeout: 1)
+    }
+
+    func testNetworkPathChangeEvaluatesRelayFallbackForReattach() {
+        let call = makeActiveCall()
+        let relayEvaluationExpectation = expectation(description: "network path change evaluates relay fallback")
+        let monitor = SignalingHealthMonitor(
+            peerDisconnectedRecoveryDelay: 5,
+            isSignalingAvailable: { false },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in XCTFail("Should not restart ICE on network path change") },
+            shouldForceRelayForRecovery: { _, completion in
+                relayEvaluationExpectation.fulfill()
+                completion(false)
+            },
+            requestReattach: { _ in }
+        )
+
+        monitor.callStateDidChange(call)
+        monitor.networkPathDidChange()
+
+        wait(for: [relayEvaluationExpectation], timeout: 1)
+    }
+
     private func makeResponse(id: String) -> Message {
         Message().decode(message: "{\"jsonrpc\":\"2.0\",\"id\":\"\(id)\",\"result\":{}}")!
     }

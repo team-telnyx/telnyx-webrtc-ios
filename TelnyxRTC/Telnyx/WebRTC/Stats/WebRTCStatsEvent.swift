@@ -18,4 +18,6 @@ enum WebRTCStatsEvent: String {
     case unmute = "unmute"
     case overconstrained = "overconstrained"
     case ended = "ended"
+    /// Media-path RTP capture emitted when an ICE restart changes the ufrag pair.
+    case iceUfragChange = "iceufragchange"
 }

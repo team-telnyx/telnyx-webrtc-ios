@@ -8,7 +8,22 @@
 import Foundation
 import Darwin
 
-enum SSLValidationHelper {
+// MARK: - Cellular Handover Arm Signal
+
+/// Notification that arms the cellular-to-cellular network switch detector.
+///
+/// The arm signal is intentionally decoupled from
+/// `SSLValidationHelper.shouldAllowSelfSigned`, which is only reachable under
+/// `#if DEBUG` (its only callers live in `Socket.swift` and
+/// `TelnyxCallReportCollector.swift`) and therefore never fires in Release
+/// builds. Posting this notification lets an observing
+/// `CellularHandoverDetector` register for network path changes (for example a
+/// 5G `SA`→`NSA` handover) so the signaling re-attach flow can run.
+public extension Notification.Name {
+    static let telnyxCellularHandoverArmed = Notification.Name("TelnyxCellularHandoverArmedNotification")
+}
+
+public enum SSLValidationHelper {
 
     static let localHosts: [String] = [
         "localhost",
@@ -31,6 +46,22 @@ enum SSLValidationHelper {
         }
 
         return false
+    }
+
+    /// Arms the cellular-handover detector for 5G `SA`→`NSA` (and other
+    /// cellular-to-cellular) network switches.
+    ///
+    /// - Warning: Invoke from the call/WebSocket lifecycle — for example when
+    ///   the signaling socket connects (`onSocketConnected`) or a call becomes
+    ///   active (`CallState.isConsideredActive`). Do **not** call it from
+    ///   `shouldAllowSelfSigned`, which is `#if DEBUG` only and therefore
+    ///   unreachable in Release builds.
+    ///
+    /// Posts `Notification.Name.telnyxCellularHandoverArmed`, which an observing
+    /// `CellularHandoverDetector` uses to begin monitoring network path changes
+    /// and drive signaling re-attach on a 5G `SA`→`NSA` handover.
+    public static func arm() {
+        NotificationCenter.default.post(name: .telnyxCellularHandoverArmed, object: nil)
     }
 
     private static func isPrivateOrLoopbackIPv4(_ host: String) -> Bool {

@@ -689,6 +689,52 @@ class CallReportCollectorTests: XCTestCase {
             line: line
         )
     }
+
+    // MARK: - ICE Ufrag Extraction Tests (VSUP-383)
+
+    /// [VSUP-383] Reproduction test: `telnyx_stats_extractUfrag()` must correctly
+    /// extract ufrags containing non-word characters that are valid per RFC 8440
+    /// (e.g. `+`, `-`, `.`, `/`, `=`, `~`). The original regex `ufrag\s+(\w+)`
+    /// only captured `[a-zA-Z0-9_]`, truncating ufrags like `GhhH+.-~` to `GhhH`.
+    /// When the truncated ufrag is used for change detection after an ICE
+    /// restart, media-path RTP captures cannot be correctly triggered.
+    ///
+    /// This test compiles on the base commit (uses only `RTCIceCandidate`
+    /// and `telnyx_stats_extractUfrag()`) and fails on base because the regex
+    /// truncates at the first non-word character.
+    func testExtractUfragHandlesNonWordCharacters() {
+        // ufrag contains every character class that \w misses
+        let sdp = "candidate:4279963309 1 udp 41820415 64.16.248.202 54368 typ relay generation 0 ufrag GhhH+.-~_/="
+        let candidate = RTCIceCandidate(sdp: sdp, sdpMLineIndex: 0, sdpMid: "audio")
+
+        XCTAssertEqual(
+            candidate.telnyx_stats_extractUfrag(),
+            "GhhH+.-~_/=",
+            "Full ufrag including non-word characters should be extracted so that ufrag-change detection can trigger media-path RTP captures"
+        )
+    }
+
+    /// [VSUP-383] Reproduction test: After an ICE restart the ufrag changes.
+    /// Both the old and new ufrags may contain non-word characters. The
+    /// extraction must return the full values so that change detection
+    /// (and subsequent media-path RTP capture) works correctly.
+    ///
+    /// On base, the regex truncates `abc-def.ghi` to `abc` and `jkl+mno~pqr` to
+    /// `jkl`, causing the full-value assertions to fail.
+    func testUfragChangeDetectionAfterIceRestart() {
+        let oldSdp = "candidate:4279963309 1 udp 41820415 64.16.248.202 54368 typ relay generation 0 ufrag abc-def.ghi"
+        let newSdp = "candidate:4279963309 1 udp 41820415 64.16.248.202 54368 typ relay generation 0 ufrag jkl+mno~pqr"
+
+        let oldCandidate = RTCIceCandidate(sdp: oldSdp, sdpMLineIndex: 0, sdpMid: "audio")
+        let newCandidate = RTCIceCandidate(sdp: newSdp, sdpMLineIndex: 0, sdpMid: "audio")
+
+        let oldUfrag = oldCandidate.telnyx_stats_extractUfrag()
+        let newUfrag = newCandidate.telnyx_stats_extractUfrag()
+
+        XCTAssertEqual(oldUfrag, "abc-def.ghi", "Old ufrag should be fully extracted for change comparison")
+        XCTAssertEqual(newUfrag, "jkl+mno~pqr", "New ufrag should be fully extracted for change comparison")
+        XCTAssertNotEqual(oldUfrag, newUfrag, "Ufrags should differ after ICE restart")
+    }
 }
 
 /// Records payloads instead of uploading them.

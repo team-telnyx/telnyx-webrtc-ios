@@ -95,10 +95,16 @@ internal final class SignalingHealthMonitor {
         executeOnQueue { [weak self] in
             guard let self = self, self.recoveryMode != .reattaching else { return }
             Logger.log.i(message: "[CALL-RECOVERY] Network path changed; using required reconnect/reattach flow")
-            self.cancelRecoveryTimeouts()
-            self.recoveringCall = nil
-            self.shouldEvaluateRelayFallback = false
-            self.recoveryMode = .reattaching
+            // An intentional network path change (e.g. Wi-Fi <-> cellular,
+            // VPN handover) must reattach immediately rather than wait out the
+            // peer-disconnected self-recovery delay. Cancel any pending delay,
+            // use the currently monitored active call as the reattach context,
+            // and drive the standard reattach machinery (relay fallback +
+            // media verification sampling cleanup).
+            self.cancelPeerDisconnectedRecovery()
+            self.recoveringCall = self.monitoredActiveCall
+            self.shouldEvaluateRelayFallback = true
+            self.beginReattach()
         }
     }
 

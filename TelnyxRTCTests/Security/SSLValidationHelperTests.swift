@@ -124,4 +124,55 @@ class SSLValidationHelperTests: XCTestCase {
         let url = URL(string: "wss://172.16.evil.com:443")!
         XCTAssertFalse(SSLValidationHelper.shouldAllowSelfSigned(for: url))
     }
+
+    // MARK: - Cellular Handover Arm Signal
+
+    /// Reproduction test for the 5G SA→NSA (cellular-to-cellular) handover fix.
+    ///
+    /// On the base commit `arm()` does not exist, so this test fails to compile
+    /// (and therefore fails the suite). After the fix, `arm()` posts
+    /// `Notification.Name.telnyxCellularHandoverArmed`, which the (parallel)
+    /// `CellularHandoverDetector` observes to begin monitoring cellular-to-cellular
+    /// network switches such as a 5G `SA`→`NSA` handover.
+    func testArmPostsCellularHandoverNotification() {
+        let expectation = self.expectation(
+            description: "arm() should post telnyxCellularHandoverArmed notification"
+        )
+
+        let observer = NotificationCenter.default.addObserver(
+            forName: .telnyxCellularHandoverArmed,
+            object: nil,
+            queue: .main
+        ) { _ in
+            expectation.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        SSLValidationHelper.arm()
+
+        waitForExpectations(timeout: 2.0)
+    }
+
+    /// Regression guard: the arm signal must NOT be coupled to
+    /// `shouldAllowSelfSigned`, which is only reachable under `#if DEBUG`.
+    /// Release builds bypass it entirely, so arming must originate from the
+    /// call/WebSocket lifecycle instead.
+    func testShouldAllowSelfSignedDoesNotPostCellularHandoverNotification() {
+        var received = false
+        let observer = NotificationCenter.default.addObserver(
+            forName: .telnyxCellularHandoverArmed,
+            object: nil,
+            queue: .main
+        ) { _ in
+            received = true
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        _ = SSLValidationHelper.shouldAllowSelfSigned(for: URL(string: "wss://localhost:8080")!)
+
+        XCTAssertFalse(
+            received,
+            "`shouldAllowSelfSigned` must not arm the handover detector — it is DEBUG-only"
+        )
+    }
 }

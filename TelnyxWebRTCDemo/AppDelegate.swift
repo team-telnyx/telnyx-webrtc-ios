@@ -72,6 +72,15 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         self.initPushKit()
         self.initCallKit()
 
+        // Observe media-path RTP captures recorded around ICE ufrag changes so
+        // the demo surfaces the diagnostics the SDK sends with debug reports.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMediaPathCaptureRecorded(_:)),
+            name: NSNotification.Name("TelnyxMediaPathCaptureRecorded"),
+            object: nil
+        )
+
         // Initialize WebSocketMessageManager to start capturing messages from the beginning
         _ = WebSocketMessageManager.shared
 
@@ -111,7 +120,20 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         }
     }
 
+    /// Logs the media-path RTP capture the SDK records when an ICE restart
+    /// changes the ICE ufrag pair (for example during a cellular handover), so
+    /// the demo surfaces the diagnostics that accompany the debug report.
+    @objc private func handleMediaPathCaptureRecorded(_ notification: Notification) {
+        guard let context = notification.userInfo else { return }
+        let previousLocal = context["previousLocalUfrag"] as? String ?? "unavailable"
+        let local = context["localUfrag"] as? String ?? "unavailable"
+        let previousRemote = context["previousRemoteUfrag"] as? String ?? "unavailable"
+        let remote = context["remoteUfrag"] as? String ?? "unavailable"
+        print("AppDelegate: media path capture local \(previousLocal) -> \(local), remote \(previousRemote) -> \(remote)")
+    }
+
     deinit {
+        NotificationCenter.default.removeObserver(self)
         // CallKit has an odd API contract where the developer must call invalidate or the CXProvider is leaked.
         if let provider = callKitProvider {
             provider.invalidate()

@@ -20,6 +20,10 @@ extension AppDelegate: TxClientDelegate {
     
     func onSocketConnected() {
         print("AppDelegate:: TxClientDelegate onSocketConnected()")
+        // WebSocket lifecycle arm signal for the cellular-handover detector
+        // (5G SA→NSA / cellular-to-cellular). Fires in Release builds, unlike
+        // the former `shouldAllowSelfSigned`-coupled arm which was DEBUG-only.
+        SSLValidationHelper.arm()
         self.voipDelegate?.onSocketConnected()
     }
     
@@ -135,6 +139,11 @@ extension AppDelegate: TxClientDelegate {
         self.voipDelegate?.onCallStateUpdated(callState: callState, callId: callId)
         
         if callState.isConsideredActive {
+            // Call lifecycle arm signal for the cellular-handover detector.
+            // A 5G SA→NSA / cellular-to-cellular switch would drop the media
+            // path, so arm whenever a call transitions to an active state.
+            // This fires in Release builds — `shouldAllowSelfSigned` does not.
+            SSLValidationHelper.arm()
             // check if custom headers was passed for answered message
             let headers = self.currentCall?.answerCustomHeaders
             print("Custom Headers: \(headers as AnyObject)")

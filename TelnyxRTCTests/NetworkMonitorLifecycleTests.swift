@@ -57,6 +57,57 @@ final class NetworkMonitorLifecycleTests: XCTestCase {
     }
 }
 
+/// Regression coverage for VSUP-383: cellular-to-cellular handovers (including
+/// 5G SA -> 5G NSA) must be visible in the debug-report transport as a
+/// normalized media-path capture. These assertions only use API that already
+/// exists on the base revision, so they fail by assertion (not compilation)
+/// until the capture schema is added.
+final class MediaPathCaptureDebugReportTests: XCTestCase {
+
+    private func reportData(of message: Message) -> [String: Any]? {
+        return message.jsonMessage["debug_report_data"] as? [String: Any]
+    }
+
+    func testDebugReportStartMessageAdvertisesMediaPathCapture() {
+        let message = DebugReportStartMessage(reportID: "report-id")
+        let capture = reportData(of: message)?["mediaPathCapture"] as? [String: Any]
+
+        XCTAssertNotNil(capture, "Debug report start must advertise the media-path capture schema")
+        XCTAssertEqual(capture?["schemaVersion"] as? Int, 1)
+        XCTAssertEqual(capture?["enabled"] as? Bool, true)
+    }
+
+    func testDebugReportDataMessageNormalizesMediaPathCapture() {
+        let rtpSamples: [[String: Any]] = [["id": "IT01"], ["id": "OT01"]]
+        let capture: [String: Any] = [
+            "previousLocalUfrag": "old-local",
+            "localUfrag": "new-local",
+            "previousRemoteUfrag": "old-remote",
+            "remoteUfrag": "new-remote",
+            "rtpSamples": rtpSamples
+        ]
+        let message = DebugReportDataMessage(
+            reportID: "report-id",
+            reportData: ["mediaPathCapture": capture]
+        )
+        let normalized = reportData(of: message)?["mediaPathCapture"] as? [String: Any]
+
+        XCTAssertEqual(normalized?["schemaVersion"] as? Int, 1)
+        XCTAssertEqual(normalized?["trigger"] as? String, "iceUfragChange")
+        XCTAssertEqual(normalized?["rtpSampleCount"] as? Int, 2)
+        XCTAssertEqual(normalized?["localUfragChanged"] as? Bool, true)
+        XCTAssertEqual(normalized?["remoteUfragChanged"] as? Bool, true)
+    }
+
+    func testDebugReportStopMessageMarksMediaPathCaptureComplete() {
+        let message = DebugReportStopMessage(reportID: "report-id")
+        let capture = reportData(of: message)?["mediaPathCapture"] as? [String: Any]
+
+        XCTAssertEqual(capture?["complete"] as? Bool, true)
+        XCTAssertEqual(capture?["schemaVersion"] as? Int, 1)
+    }
+}
+
 private final class DisconnectDelegate: MockTxClientDelegate {
     let disconnected: XCTestExpectation
 
