@@ -7,6 +7,7 @@
 //
 
 import XCTest
+import AVFoundation
 import WebRTC
 @testable import TelnyxRTC
 
@@ -129,5 +130,93 @@ class PeerConnectionTests: XCTestCase {
         let sdpAfterNegotiation = self.peerConnection?.connection?.localDescription
         XCTAssertNotNil(sdpAfterNegotiation)
         XCTAssertTrue(sdpAfterNegotiation?.sdp.contains("ice-") ?? false)
+    }
+}
+
+/// Regression coverage for VSDK-1262: the audio-session recovery handshake between
+/// `Peer` and `TxClient` must never be abandoned.
+///
+/// `Peer.resetAudioDeviceModule` posts `acmResetStarted`, which makes `TxClient` ignore
+/// audio route changes until `acmResetCompleted` arrives. The completion was only posted
+/// when the whole queued sequence (mute/unmute steps plus the three `RTCAudioSession`
+/// reset attempts) ran to completion, so a call torn down mid-recovery left
+/// `TxClient.isACMResetInProgress` stuck and every later audio route change on that
+/// client was silently ignored. The SDK now completes the handshake when the call is
+/// torn down, carrying the speaker state captured when the reset started.
+final class AudioSessionRecoveryTeardownTests: XCTestCase {
+
+    func testDisposingPeerDuringQueuedAudioRecoveryCompletesHandshakeWithCapturedSpeakerState() {
+        let client = TxClient()
+        defer { client.delegate = nil }
+
+        let handshake = expectation(description: "acmResetCompleted posted after dispose")
+        var restoreSpeakerphone: Bool?
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
+            object: nil,
+            queue: nil
+        ) { notification in
+            restoreSpeakerphone = notification.userInfo?["restoreSpeakerphone"] as? Bool
+            handshake.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Release the peer while recovery steps are still queued, exactly like a call
+        // object that is dropped right after `Call.endCall()` disposed its peer.
+        var peer: Peer? = Peer(iceServers: InternalConfig.default.prodWebRTCIceServers)
+        peer?.resetAudioDeviceModule(preserveSpeakerState: true, forceSpeakerState: true)
+        peer?.dispose()
+        peer = nil
+
+        wait(for: [handshake], timeout: 5.0)
+        XCTAssertEqual(restoreSpeakerphone, true,
+                       "the completion must carry the speaker state captured when the reset started")
+
+        // With the handshake completed, audio route changes must be processed again.
+        guard AVAudioSession.sharedInstance().currentRoute.outputs.first != nil else { return }
+        let routed = expectation(description: "audio route change is processed again")
+        let routeObserver = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name(InternalConfig.NotificationNames.audioRouteChanged),
+            object: nil,
+            queue: nil
+        ) { _ in
+            routed.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(routeObserver) }
+
+        NotificationCenter.default.post(
+            name: AVAudioSession.routeChangeNotification,
+            object: nil,
+            userInfo: [
+                AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.override.rawValue
+            ]
+        )
+
+        wait(for: [routed], timeout: 2.0)
+    }
+
+    /// The audio-session recovery keeps notifying `TxClient` when it runs to completion
+    /// in the default (SDK-managed) mode.
+    func testCompletedAudioRecoveryNotifiesCapturedSpeakerState() {
+        let completed = expectation(description: "acmResetCompleted posted after the sequence")
+        var restoreSpeakerphone: Bool?
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
+            object: nil,
+            queue: nil
+        ) { notification in
+            restoreSpeakerphone = notification.userInfo?["restoreSpeakerphone"] as? Bool
+            completed.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let peer = Peer(iceServers: InternalConfig.default.prodWebRTCIceServers)
+        defer { peer.dispose() }
+
+        peer.resetAudioDeviceModule(preserveSpeakerState: true, forceSpeakerState: true)
+
+        wait(for: [completed], timeout: 10.0)
+        XCTAssertEqual(restoreSpeakerphone, true,
+                       "a completed recovery must carry the speaker state captured when it started")
     }
 }

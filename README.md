@@ -1030,6 +1030,53 @@ extension AppDelegate : CXProviderDelegate {
 ```
 
 
+__*Audio Session Ownership (SDK-managed vs app-managed)*__
+
+By default the SDK configures and drives the iOS audio session for calls: when a call creates its peer connection it applies the WebRTC call category (`playAndRecord`/`voiceChat`), the call category options and the preferred I/O buffer, and the audio-device recovery paths activate/deactivate the session while buffers are reset (`TxConfig.AudioSessionManagement.sdkManaged`).
+
+Apps that own their CallKit provider and manage the `AVAudioSession` themselves can opt out of these automatic writes with the supported configuration option:
+
+```Swift
+let txConfig = TxConfig(token: "MY_JWT_TELNYX_TOKEN",
+                        ringtone: "incoming_call.mp3",
+                        audioSessionManagement: .appManaged)
+do {
+    // Set the policy before connecting, so it is in place before the first call
+    // creates its peer connection.
+    try telnyxClient.connect(txConfig: txConfig)
+} catch {
+    print("ViewController:: connect Error \(error)")
+}
+```
+
+With `audioSessionManagement: .appManaged` the SDK does not write the shared session anymore:
+
+- Peer setup does not change the category, mode, options or the preferred I/O buffer duration, and does not write `RTCAudioSession.isAudioEnabled`.
+- Audio recovery (ICE/network reconnects, RTT-triggered resets) skips the mute/unmute ACM reset loop and does not run `setActive` cycles, so app-owned session settings survive handovers between networks.
+- The ringtone/ringback tone players play through the session the app configured; the SDK no longer sets the `.ambient` category or activates the session for them.
+- Automatic speaker restoration after a recovery is skipped; use the app-invoked helpers (`setSpeaker()`, `setEarpiece()`) to route audio yourself.
+- Signaling and ICE recovery (reattach/ICE restart) keep working — only the audio-session writes are gated.
+
+Host responsibilities in this mode:
+
+1. Configure and activate the `AVAudioSession` yourself (for example from CallKit's `provider(_:didActivate:)`), and deactivate it from `provider(_:didDeactivate:)`.
+2. Keep WebRTC in manual-audio mode so it never activates the session on its own: `RTCAudioSession.sharedInstance().useManualAudio = true`.
+3. Forward CallKit activation/deactivation into WebRTC with the existing helpers — in this mode they only toggle WebRTC's audio enablement (`isAudioEnabled`) and never reconfigure the session:
+
+```Swift
+func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+    RTCAudioSession.sharedInstance().useManualAudio = true
+    telnyxClient?.enableAudioSession(audioSession: audioSession)
+}
+
+func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+    telnyxClient?.disableAudioSession(audioSession: audioSession)
+}
+```
+
+`TxConfig.AudioSessionManagement` defaults to `.sdkManaged`, so existing integrations keep their exact behavior. The setting must be provided before `connect(txConfig:)` is called; it applies to every call the client creates. The `AVAudioSession` is process-wide: when several `TxClient` instances run in one app, the first configuration wins and the SDK never toggles the shared session implicitly after another client has started.
+
+
 __*Reporting calls with CallKit*__
 
 To properly report calls to callKit with right statuses, you need to invoke the following callKit methods at the right instances: 
