@@ -213,13 +213,17 @@ extension CallProtocol {
 ///     }
 /// }
 /// ```
-public class Call {
+public class Call: ScopedSDKLogSource {
+    internal func recordSDKLog(level: LogLevel, message: String) {
+        callReportV2Call?.recordLog(level: level, message: message)
+    }
 
     private let answerStateLock = NSLock()
     private var isAnswerInProgress = false
 
     var direction: CallDirection = .OUTBOUND
     var peer: Peer?
+    private var callReportV2Call: CallReportV2Call?
     weak var socket: Socket?
     weak var delegate: CallProtocol?
     var iceServers: [RTCIceServer]
@@ -280,11 +284,15 @@ public class Call {
     
     /// The unique Telnyx session identifier for this call.
     /// This ID can be used to track the call in Telnyx's systems and logs.
-    public internal(set) var telnyxSessionId: UUID?
+    public internal(set) var telnyxSessionId: UUID? {
+        didSet { callReportV2Call?.bind(legId: nil, sessionId: telnyxSessionId?.uuidString.lowercased()) }
+    }
     
     /// The unique Telnyx leg identifier for this call.
     /// A call can have multiple legs (e.g., in call transfers). This ID identifies this specific leg.
-    public internal(set) var telnyxLegId: UUID?
+    public internal(set) var telnyxLegId: UUID? {
+        didSet { callReportV2Call?.bind(legId: telnyxLegId?.uuidString.lowercased(), sessionId: nil) }
+    }
     
     /// The unique Telnyx Call Control identifier for this call.
     /// This ID is used for outbound call flows (parked & bridged scenarios) and can be used
@@ -471,6 +479,10 @@ public class Call {
         self.remoteSdp = remoteSdp
         self.callInfo = TxCallInfo(callId: callId)
         self.signalingCallId = signalingCallId ?? callId
+        self.callReportV2Call = socket.callReportV2?.begin(id: self.signalingCallId.uuidString.lowercased(),
+            outbound: false, reattach: self.direction == .ATTACH, trickleIce: useTrickleIce,
+            forceRelay: forceRelayCandidate, iceServerCount: iceServers.count,
+            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased())
         self.delegate = delegate
 
         // Configure iceServers
@@ -545,6 +557,10 @@ public class Call {
         self.remoteSdp = remoteSdp
         self.callInfo = TxCallInfo(callId: callId)
         self.signalingCallId = signalingCallId ?? callId
+        self.callReportV2Call = socket.callReportV2?.begin(id: self.signalingCallId.uuidString.lowercased(),
+            outbound: false, reattach: self.direction == .ATTACH, trickleIce: useTrickleIce,
+            forceRelay: forceRelayCandidate, iceServerCount: iceServers.count,
+            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased())
         self.delegate = delegate
 
         // Configure iceServers
@@ -590,6 +606,10 @@ public class Call {
         self.socket = socket
         self.callInfo = TxCallInfo(callId: callId)
         self.signalingCallId = callId
+        self.callReportV2Call = socket.callReportV2?.begin(id: callId.uuidString.lowercased(),
+            outbound: true, reattach: false, trickleIce: useTrickleIce,
+            forceRelay: forceRelayCandidate, iceServerCount: iceServers.count,
+            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased())
         self.delegate = delegate
 
         // Configure iceServers
@@ -640,27 +660,27 @@ public class Call {
         // - Create the reporter to send the startReporting message before creating the peer connection
         // - Start the reporter once the peer connection is created
         self.configureStatsReporter()
-        Logger.log.i(message: "[TRICKLE-ICE] Call:: Creating Peer for outbound call with useTrickleIce = \(self.useTrickleIce)")
-        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: false, timingRecorder: self.timingRecorder)
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Creating Peer for outbound call with useTrickleIce = \(self.useTrickleIce)")
+        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: false, timingRecorder: self.timingRecorder, callReportV2Call: self.callReportV2Call)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
         self.peer?.sessionId = self.sessionId
         // Set callId for trickle ICE messages - must match the callID sent in INVITE
         self.peer?.callId = self.signalingCallId.uuidString.lowercased()
-        Logger.log.i(message: "[TRICKLE-ICE] Call:: Peer callId set to \(self.signalingCallId.uuidString.lowercased()) for trickle ICE")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Peer callId set to \(self.signalingCallId.uuidString.lowercased()) for trickle ICE")
         self.setupPeerEventLogging()
         self.peer?.offer(preferredCodecs: preferredCodecs, completion: { (sdp, error)  in
 
             if let error = error {
-                Logger.log.i(message: "Call:: Error creating the offer: \(error)")
+                Logger.log.scoped(self).i(message: "Call:: Error creating the offer: \(error)")
                 return
             }
 
             guard let sdp = sdp else {
                 return
             }
-            Logger.log.i(message: "Call:: Offer completed >> SDP: \(sdp)")
+            Logger.log.scoped(self).i(message: "Call:: Offer completed >> SDP: \(sdp)")
         })
     }
 
@@ -677,7 +697,7 @@ public class Call {
         let remoteDescription = RTCSessionDescription(type: .answer, sdp: sdp)
         self.peer?.connection?.setRemoteDescription(remoteDescription, completionHandler: { (error) in
             if let error = error  {
-                Logger.log.e(message: "Call:: Error setting remote description: \(error)")
+                Logger.log.scoped(self).e(message: "Call:: Error setting remote description: \(error)")
                 return
             }
             
@@ -686,7 +706,7 @@ public class Call {
             
             self.answerCustomHeaders = custumHeaders
             self.updateCallState(callState: .ACTIVE)
-            Logger.log.e(message: "Call:: connected")
+            Logger.log.scoped(self).e(message: "Call:: connected")
         })
     }
     
@@ -699,11 +719,11 @@ public class Call {
         let remoteDescription = RTCSessionDescription(type: .prAnswer, sdp: sdp)
         self.peer?.connection?.setRemoteDescription(remoteDescription, completionHandler: { (error) in
             if let error = error  {
-                Logger.log.e(message: "Call:: Error setting remote description: \(error)")
+                Logger.log.scoped(self).e(message: "Call:: Error setting remote description: \(error)")
                 return
             }
             
-            Logger.log.i(message: "Call:: Media Streaming")
+            Logger.log.scoped(self).i(message: "Call:: Media Streaming")
         })
     }
 
@@ -715,7 +735,7 @@ public class Call {
                 self.timingRecorder?.record(.remoteSdpSet)
                 return
             }
-            Logger.log.e(message: "Call:: Error setting remote description: \(error)")
+            Logger.log.scoped(self).e(message: "Call:: Error setting remote description: \(error)")
         })
     }
 
@@ -746,9 +766,18 @@ public class Call {
 
         self.stopRingtone()
         self.stopRingbackTone()
-        self.statsReporter?.dispose()
-        self.peer?.dispose()
-        self.updateCallState(callState: .DONE(reason: terminationReason))
+        let endingPeer = self.peer
+        let endingReporter = self.statsReporter
+        let dispose = {
+            endingReporter?.dispose()
+            endingPeer?.dispose()
+            if self.peer === endingPeer {
+                self.updateCallState(callState: .DONE(reason: terminationReason))
+            }
+        }
+        if let report = self.callReportV2Call {
+            report.finish(peer: endingPeer?.connection, reason: terminationReason, local: self.endedLocally, completion: dispose)
+        } else { dispose() }
     }
     
     internal func endForAttachCall() {
@@ -791,7 +820,8 @@ public class Call {
     }
 
     internal func updateCallState(callState: CallState) {
-        Logger.log.i(message: "Call state updated: \(callState)")
+        self.callReportV2Call?.state(callState)
+        Logger.log.scoped(self).i(message: "Call state updated: \(callState)")
         self.callState = callState
 
         callReportCollector?.addLogEntry(
@@ -849,7 +879,7 @@ extension Call {
                           preferredCodecs: [TxCodecCapability]? = nil,
                           debug: Bool = false) {
         if (destinationNumber.isEmpty) {
-            Logger.log.e(message: "Call:: Please enter a destination number.")
+            Logger.log.scoped(self).e(message: "Call:: Please enter a destination number.")
             return
         }
         invite(callerName: callerName,
@@ -865,7 +895,7 @@ extension Call {
     /// ### Example:
     ///     call.hangup()
     public func hangup() {
-        Logger.log.i(message: "Call:: hangup()")
+        Logger.log.scoped(self).i(message: "Call:: hangup()")
         guard let sessionId = self.sessionId else { return }
         
         // Create a termination reason for local hangup
@@ -922,7 +952,7 @@ extension Call {
                        debug:Bool = false,
                        completion: ((Bool) -> Void)? = nil) {
         guard claimAnswerAttempt() else {
-            Logger.log.i(message: "Call:: Ignoring duplicate answer for callId: \(callInfo?.callId.uuidString ?? "unknown")")
+            Logger.log.scoped(self).i(message: "Call:: Ignoring duplicate answer for callId: \(callInfo?.callId.uuidString ?? "unknown")")
             completion?(false)
             return
         }
@@ -948,15 +978,15 @@ extension Call {
         self.debug = debug
         self.enableQualityMetrics = debug
         self.configureStatsReporter()
-        Logger.log.i(message: "[TRICKLE-ICE] Call:: Creating Peer for inbound call answer with useTrickleIce = \(self.useTrickleIce)")
-        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: true, timingRecorder: self.timingRecorder)
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Creating Peer for inbound call answer with useTrickleIce = \(self.useTrickleIce)")
+        self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: true, timingRecorder: self.timingRecorder, callReportV2Call: self.callReportV2Call)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
         self.peer?.sessionId = self.sessionId
         // Set callId for trickle ICE messages - must match the callID from the incoming INVITE
         self.peer?.callId = self.signalingCallId.uuidString.lowercased()
-        Logger.log.i(message: "[TRICKLE-ICE] Call:: Peer callId set to \(self.signalingCallId.uuidString.lowercased()) for trickle ICE")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Peer callId set to \(self.signalingCallId.uuidString.lowercased()) for trickle ICE")
         self.setupPeerEventLogging()
         self.incomingOffer(sdp: remoteSdp)
         self.peer?.answer(callLegId: self.telnyxLegId?.uuidString ?? "", completion: { (sdp, error)  in
@@ -964,7 +994,7 @@ extension Call {
             CallTimingBenchmark.mark(CallBenchmarkMilestone.answerSdpSent)
 
             if let error = error {
-                Logger.log.e(message: "Call:: Error creating the answering: \(error)")
+                Logger.log.scoped(self).e(message: "Call:: Error creating the answering: \(error)")
                 self.clearAnswerInProgress()
                 completion?(false)
                 return
@@ -975,7 +1005,7 @@ extension Call {
                 completion?(false)
                 return
             }
-            Logger.log.i(message: "Call:: Answer completed >> SDP: \(sdp)")
+            Logger.log.scoped(self).i(message: "Call:: Answer completed >> SDP: \(sdp)")
             self.updateCallState(callState: .ACTIVE)
             completion?(true)
         })
@@ -1023,31 +1053,35 @@ extension Call {
             completion?(false)
             return
         }
+        self.callReportV2Call = self.socket?.callReportV2?.begin(id: self.signalingCallId.uuidString.lowercased(),
+            outbound: self.direction == .OUTBOUND, reattach: true, trickleIce: self.useTrickleIce,
+            forceRelay: self.forceRelayCandidate, iceServerCount: self.iceServers.count,
+            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased())
         peer?.dispose()
         let reportId = self.statsReporter?.reportId
         self.enableQualityMetrics = debug
         self.statsReporter?.dispose()
         self.answerCustomHeaders = customHeaders
         self.configureStatsReporter(reportID: reportId)
-        Logger.log.i(message: "[TRICKLE-ICE] Call:: Creating Peer for ATTACH with useTrickleIce = \(self.useTrickleIce)")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Creating Peer for ATTACH with useTrickleIce = \(self.useTrickleIce)")
         self.peer = Peer(iceServers: self.iceServers,
                          isAttach: true,
                          forceRelayCandidate: self.forceRelayCandidate,
                          useTrickleIce: self.useTrickleIce,
-                         isAnswering: false)
+                         isAnswering: false, callReportV2Call: self.callReportV2Call)
         self.startStatsReporter()
         self.peer?.delegate = self
         self.peer?.socket = self.socket
         self.peer?.sessionId = self.sessionId
         // Set callId for trickle ICE messages - must match the callID from ATTACH
         self.peer?.callId = self.signalingCallId.uuidString.lowercased()
-        Logger.log.i(message: "[TRICKLE-ICE] Call:: Peer callId set to \(self.signalingCallId.uuidString.lowercased()) for ATTACH")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Peer callId set to \(self.signalingCallId.uuidString.lowercased()) for ATTACH")
         self.setupPeerEventLogging()
         self.incomingOffer(sdp: remoteSdp)
         self.peer?.answer(callLegId: self.telnyxLegId?.uuidString ?? "", completion: { (sdp, error)  in
 
             if let error = error {
-                Logger.log.e(message: "Call:: Error creating the answering: \(error)")
+                Logger.log.scoped(self).e(message: "Call:: Error creating the answering: \(error)")
                 completion?(false)
                 return
             }
@@ -1056,7 +1090,7 @@ extension Call {
                 completion?(false)
                 return
             }
-            Logger.log.i(message: "Call:: Attach completed >> SDP: \(sdp)")
+            Logger.log.scoped(self).i(message: "Call:: Attach completed >> SDP: \(sdp)")
             completion?(true)
         })
     }
@@ -1070,6 +1104,7 @@ extension Call {
     }
 
     private func startStatsReporter() {
+        self.callReportV2Call?.start(peer: self.peer?.connection)
         if (debug || enableQualityMetrics),
            let callId = self.callInfo?.callId {
             self.statsReporter?.startDebugReport(peerId: callId, call: self)
@@ -1104,9 +1139,12 @@ extension Call {
 
     /// Starts recording call-establishment milestones. Reattached calls are not timed.
     private func startCallTimings(direction: TelnyxCallTimingRecorder.Direction) {
-        guard enableCallReports, timingRecorder == nil else { return }
+        guard (enableCallReports || callReportV2Call?.isEnabled == true), timingRecorder == nil else { return }
 
         let recorder = TelnyxCallTimingRecorder(direction: direction, useTrickleIce: useTrickleIce)
+        recorder.onMilestone = { [weak report = self.callReportV2Call] milestone, elapsed in
+            report?.milestone(milestone, elapsed: elapsed)
+        }
         recorder.onCallTimingsReady = { [weak self] lines in
             self?.callReportCollector?.addCallTimingsLogEntries(lines)
         }
@@ -1123,6 +1161,9 @@ extension Call {
         guard let peer = self.peer else { return }
 
         previousPeerConnectionStateForCallReport = "new"
+        // Retain the lease association installed on this peer, never the mutable
+        // current call handle: disposed peers can still deliver late callbacks.
+        let reportV2 = self.callReportV2Call
 
         callReportCollector?.addLogEntry(
             level: "info",
@@ -1146,7 +1187,8 @@ extension Call {
             )
         }
 
-        peer.onIceConnectionStateChangeForLog = { [weak self] state in
+        peer.onIceConnectionStateChangeForLog = { [weak self, weak reportV2] state in
+            reportV2?.iceState(state)
             self?.callReportCollector?.addLogEntry(
                 level: "info",
                 message: Self.callReportTimestampedMessage("ICE Connection State"),
@@ -1171,7 +1213,8 @@ extension Call {
             )
         }
 
-        peer.onIceCandidateForLog = { [weak self] candidate in
+        peer.onIceCandidateForLog = { [weak self, weak reportV2] candidate in
+            reportV2?.candidate(candidate)
             guard let self = self else { return }
             var context: [String: Any] = [
                 "candidate": candidate.sdp,
@@ -1262,7 +1305,7 @@ extension Call {
         }
 
         collector.start(peerConnection: peerConnection)
-        Logger.log.i(message: "Call:: Started call report collector")
+        Logger.log.scoped(self).i(message: "Call:: Started call report collector")
     }
     
     private func stopAndPostCallReport() {
@@ -1270,7 +1313,7 @@ extension Call {
               let collector = self.callReportCollector,
               let socket = self.socket,
               let callId = self.callInfo?.callId else {
-            Logger.log.w(message: "TelnyxCallReportCollector: stopAndPostCallReport guard failed (enableCallReports: \(enableCallReports), collector: \(callReportCollector != nil), socket: \(self.socket != nil), callId: \(self.callInfo?.callId.uuidString ?? "nil"))")
+            Logger.log.scoped(self).w(message: "TelnyxCallReportCollector: stopAndPostCallReport guard failed (enableCallReports: \(enableCallReports), collector: \(callReportCollector != nil), socket: \(self.socket != nil), callId: \(self.callInfo?.callId.uuidString ?? "nil"))")
             return
         }
         
@@ -1303,7 +1346,7 @@ extension Call {
         // Get call_report_id and host
         guard let callReportId = socket.callReportId,
               let host = socket.signalingServer?.absoluteString else {
-            Logger.log.w(message: "Call:: Cannot post call report: missing call_report_id or host")
+            Logger.log.scoped(self).w(message: "Call:: Cannot post call report: missing call_report_id or host")
             return
         }
         
@@ -1315,7 +1358,7 @@ extension Call {
             voiceSdkId: socket.voiceSdkId
         )
         
-        Logger.log.i(message: "Call:: Posted call report")
+        Logger.log.scoped(self).i(message: "Call:: Posted call report")
     }
 
     private func flushIntermediateReport() {
@@ -1356,7 +1399,7 @@ extension Call {
             voiceSdkId: socket.voiceSdkId
         )
 
-        Logger.log.i(message: "Call:: Flushed intermediate call report segment \(payload.segment ?? -1)")
+        Logger.log.scoped(self).i(message: "Call:: Flushed intermediate call report segment \(payload.segment ?? -1)")
     }
 
     /// Mirrors the JS SDK's call-report `clientSummary` while deliberately
@@ -1421,7 +1464,7 @@ extension Call {
     /// Each DTMF tone should be sent individually with appropriate timing between tones
     /// when sending multiple digits.
     public func dtmf(dtmf: String) {
-        Logger.log.i(message: "Call:: dtmf() \(dtmf)")
+        Logger.log.scoped(self).i(message: "Call:: dtmf() \(dtmf)")
         guard let sessionId = self.sessionId,
               let callInfo = self.callInfo,
               let callOptions = self.callOptions else { return }
@@ -1433,7 +1476,7 @@ extension Call {
         guard let message = dtmfMessage.encode(),
               let socket = self.socket else { return }
         socket.sendMessage(message: message)
-        Logger.log.s(message: "Call:: dtmf() \(dtmf)")
+        Logger.log.scoped(self).s(message: "Call:: dtmf() \(dtmf)")
     }
 }
 // MARK: - Audio handling
@@ -1443,7 +1486,8 @@ extension Call {
     /// ### Example:
     ///     call.muteAudio()
     public func muteAudio() {
-        Logger.log.i(message: "Call:: muteAudio()")
+        Logger.log.scoped(self).i(message: "Call:: muteAudio()")
+        callReportV2Call?.nativeFact("microphone_mute_set", fields: ["muted": true])
         self.peer?.muteUnmuteAudio(mute: true)
     }
 
@@ -1451,7 +1495,8 @@ extension Call {
     /// ### Example:
     ///     call.unmuteAudio()
     public func unmuteAudio() {
-        Logger.log.i(message: "Call:: unmuteAudio()")
+        Logger.log.scoped(self).i(message: "Call:: unmuteAudio()")
+        callReportV2Call?.nativeFact("microphone_mute_set", fields: ["muted": false])
         self.peer?.muteUnmuteAudio(mute: false)
     }
     
@@ -1465,7 +1510,7 @@ extension Call {
     /// ### Example:
     ///     call.resetAudioDevice()
     public func resetAudioDevice() {
-        Logger.log.i(message: "[ACM_RESET] Call:: resetAudioDevice() - Manually resetting audio device to clear delay")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] Call:: resetAudioDevice() - Manually resetting audio device to clear delay")
         self.peer?.resetAudioDeviceModule()
     }
     
@@ -1473,14 +1518,14 @@ extension Call {
     /// This method uses the speaker state saved at the time of network change to prevent
     /// iOS from incorrectly changing the audio route during network switching
     internal func resetAudioDeviceWithNetworkState() {
-        Logger.log.i(message: "[ACM_RESET] Call:: resetAudioDeviceWithNetworkState() - Using saved speaker state from network change")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] Call:: resetAudioDeviceWithNetworkState() - Using saved speaker state from network change")
         if let savedSpeakerState = speakerStateAtNetworkChange {
-            Logger.log.i(message: "[ACM_RESET] Call:: Using saved speaker state: \(savedSpeakerState)")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] Call:: Using saved speaker state: \(savedSpeakerState)")
             self.peer?.resetAudioDeviceModule(preserveSpeakerState: true, forceSpeakerState: savedSpeakerState)
             // Clear the saved state after use
             speakerStateAtNetworkChange = nil
         } else {
-            Logger.log.i(message: "[ACM_RESET] Call:: No saved speaker state, using current detection")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] Call:: No saved speaker state, using current detection")
             self.peer?.resetAudioDeviceModule()
         }
     }
@@ -1493,34 +1538,34 @@ extension Call {
     /// ### Example:
     ///     call.hold()
     public func hold() {
-        Logger.log.i(message: "Call:: hold()")
+        Logger.log.scoped(self).i(message: "Call:: hold()")
         guard let sessionId = self.sessionId else { return }
         let hold = ModifyMessage(sessionId: sessionId, callId: signalingCallId.uuidString, action: .HOLD)
         let message = hold.encode() ?? ""
         self.socket?.sendMessage(message: message)
         self.updateCallState(callState: .HELD)
         self.callState = .HELD
-        Logger.log.s(message: "Call:: hold()")
+        Logger.log.scoped(self).s(message: "Call:: hold()")
     }
 
     /// Removes hold from the call.
     /// ### Example:
     ///     call.unhold()
     public func unhold() {
-        Logger.log.i(message: "Call:: unhold()")
+        Logger.log.scoped(self).i(message: "Call:: unhold()")
         guard let sessionId = self.sessionId else { return }
         let unhold = ModifyMessage(sessionId: sessionId, callId: signalingCallId.uuidString, action: .UNHOLD)
         let message = unhold.encode() ?? ""
         self.socket?.sendMessage(message: message)
         self.updateCallState(callState: .ACTIVE)
-        Logger.log.s(message: "Call:: unhold()")
+        Logger.log.scoped(self).s(message: "Call:: unhold()")
     }
 
     /// Toggles between `active` and `held`  state of the call.
     /// ### Example:
     ///     call.toggleHold()
     public func toggleHold() {
-        Logger.log.i(message: "Call:: toggleHold()")
+        Logger.log.scoped(self).i(message: "Call:: toggleHold()")
         guard let sessionId = self.sessionId else { return }
         let toggleHold = ModifyMessage(sessionId: sessionId, callId: signalingCallId.uuidString, action: .TOGGLE_HOLD)
         let message = toggleHold.encode() ?? ""
@@ -1531,7 +1576,7 @@ extension Call {
         } else if (self.callState == .HELD) {
             self.updateCallState(callState: .ACTIVE)
         }
-        Logger.log.s(message: "Call:: toggleHold()")
+        Logger.log.scoped(self).s(message: "Call:: toggleHold()")
     }
 }
 // MARK: - PeerDelegate
@@ -1548,13 +1593,13 @@ extension Call : PeerDelegate {
               let callInfo = self.callInfo,
               let callOptions = self.callOptions,
               let _ = self.callInfo?.callId else {
-            Logger.log.e(message: "Call:: onNegotiationEnded missing arguments")
+            Logger.log.scoped(self).e(message: "Call:: onNegotiationEnded missing arguments")
             return
         }
         
         if (self.direction == .OUTBOUND) {
             guard let _ = self.callOptions?.destinationNumber else {
-                Logger.log.e(message: "Send invite error  >> NO DESTINATION NUMBER")
+                Logger.log.scoped(self).e(message: "Send invite error  >> NO DESTINATION NUMBER")
                 return
             }
             
@@ -1571,7 +1616,7 @@ extension Call : PeerDelegate {
             self.socket?.sendMessage(message: message)
             self.timingRecorder?.record(.inviteSent)
             self.updateCallState(callState: .CONNECTING)
-            Logger.log.s(message: "Send invite >> \(message)")
+            Logger.log.scoped(self).s(message: "Send invite >> \(message)")
             self.playRingbackTone()
         }
         else if (self.direction == .ATTACH) {
@@ -1584,7 +1629,7 @@ extension Call : PeerDelegate {
             let message = attachMessage.encode() ?? ""
             self.socket?.sendMessage(message: message)
             self.updateCallState(callState: .ACTIVE)
-            Logger.log.s(message:"Send attach >> \(attachMessage)")
+            Logger.log.scoped(self).s(message:"Send attach >> \(attachMessage)")
         } else {
             //Build the telnyx_rtc.answer message and send it
 
@@ -1597,7 +1642,7 @@ extension Call : PeerDelegate {
             let message = answerMessage.encode() ?? ""
             self.socket?.sendMessage(message: message)
             self.timingRecorder?.record(.answerSent)
-            Logger.log.s(message:"Send answer >> \(answerMessage)")
+            Logger.log.scoped(self).s(message:"Send answer >> \(answerMessage)")
 
             // Flush queued ICE candidates after sending ANSWER (for trickle ICE on answering side)
             self.peer?.flushQueuedCandidatesAfterAnswer()
@@ -1666,7 +1711,7 @@ extension Call {
             //that is sent from the Telnyx cloud.
             if let params = message.params {
                 guard let remoteSdp = params["sdp"] as? String else {
-                    Logger.log.w(message: "Call:: .MEDIA missing SDP")
+                    Logger.log.scoped(self).w(message: "Call:: .MEDIA missing SDP")
                     return
                 }
                 // An ANSWER that follows early media may carry no SDP, so this is when it arrives.
@@ -1688,7 +1733,7 @@ extension Call {
                     self.timingRecorder?.record(.remoteSdpReceived)
                     self.remoteSdp = remoteSdp
                 } else {
-                    Logger.log.w(message: "Call:: .ANSWER missing SDP")
+                    Logger.log.scoped(self).w(message: "Call:: .ANSWER missing SDP")
                 }
                 
                 // Parse Telnyx identifiers from ANSWER message
@@ -1706,7 +1751,7 @@ extension Call {
                 if let telnyxCallControlId = params["telnyx_call_control_id"] as? String,
                    !telnyxCallControlId.isEmpty {
                     self.telnyxCallControlId = telnyxCallControlId
-                    Logger.log.i(message: "Call:: Received telnyx_call_control_id in ANSWER: \(telnyxCallControlId)")
+                    Logger.log.scoped(self).i(message: "Call:: Received telnyx_call_control_id in ANSWER: \(telnyxCallControlId)")
                 }
                 
                 var customHeaders = [String:String]()
@@ -1736,7 +1781,7 @@ extension Call {
                    let telnyxSessionUUID = UUID(uuidString: telnyxSessionId) {
                     self.telnyxSessionId = telnyxSessionUUID
                 } else {
-                    Logger.log.w(message: "Call:: Telnyx Session ID unavailable on RINGING message")
+                    Logger.log.scoped(self).w(message: "Call:: Telnyx Session ID unavailable on RINGING message")
                 }
 
                 if let telnyxLegId = params["telnyx_leg_id"] as? String,
@@ -1745,9 +1790,9 @@ extension Call {
 
                     // Preserve the backend leg identifier for call correlation.
                     self.peer?.callLegID = telnyxLegIdUUID.uuidString
-                    Logger.log.i(message: "[TRICKLE-ICE] Call:: Updated peer.callLegID with telnyxLegId")
+                    Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Updated peer.callLegID with telnyxLegId")
                 } else {
-                    Logger.log.w(message: "Call:: Telnyx Leg ID unavailable on RINGING message")
+                    Logger.log.scoped(self).w(message: "Call:: Telnyx Leg ID unavailable on RINGING message")
                 }
             }
             self.updateCallState(callState: .RINGING)
@@ -1762,14 +1807,14 @@ extension Call {
             // Handle incoming remote ICE candidate for trickle ICE
             if let params = message.params {
                 guard let candidateString = params["candidate"] as? String else {
-                    Logger.log.w(message: "[TRICKLE-ICE] Call:: CANDIDATE message missing candidate string")
+                    Logger.log.scoped(self).w(message: "[TRICKLE-ICE] Call:: CANDIDATE message missing candidate string")
                     return
                 }
 
                 let sdpMid = params["sdpMid"] as? String
                 let sdpMLineIndex = params["sdpMLineIndex"] as? Int32 ?? 0
 
-                Logger.log.i(message: "[TRICKLE-ICE] Call:: Received remote candidate - forwarding to peer")
+                Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Received remote candidate - forwarding to peer")
                 callReportCollector?.addLogEntry(
                     level: "info",
                     message: "Remote ICE candidate received",
@@ -1785,23 +1830,23 @@ extension Call {
 
         case .END_OF_CANDIDATES:
             // Handle end of remote candidates signal for trickle ICE
-            Logger.log.i(message: "[TRICKLE-ICE] Call:: Received END_OF_CANDIDATES - forwarding to peer")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Received END_OF_CANDIDATES - forwarding to peer")
             callReportCollector?.addLogEntry(level: "info", message: "Remote ICE gathering complete")
             self.peer?.handleEndOfRemoteCandidates()
             break
 
         default:
-            Logger.log.w(message: "TxClient:: SocketDelegate Default method")
+            Logger.log.scoped(self).w(message: "TxClient:: SocketDelegate Default method")
             break
         }
 
         // Restore speaker state after audio session is fully configured
         // Use verification and retry logic to ensure speaker is actually restored
         if txClient.isSpeakerEnabled {
-            Logger.log.w(message: "Speaker Enabled - will restore after audio session configuration")
+            Logger.log.scoped(self).w(message: "Speaker Enabled - will restore after audio session configuration")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak txClient] in
                 guard let txClient = txClient else { return }
-                Logger.log.i(message: "[ACM_RESET] Restoring speaker after attach/reconnect with verification")
+                Logger.log.scoped(self).i(message: "[ACM_RESET] Restoring speaker after attach/reconnect with verification")
                 txClient.restoreSpeakerAfterReconnect()
             }
         }
@@ -1812,7 +1857,7 @@ extension Call {
 extension Call {
 
     private func playRingtone() {
-        Logger.log.i(message: "Call:: playRingtone()")
+        Logger.log.scoped(self).i(message: "Call:: playRingtone()")
         guard let ringtonePlayer = self.ringTonePlayer else { return  }
 
         ringtonePlayer.numberOfLoops = -1 // infinite
@@ -1820,12 +1865,12 @@ extension Call {
     }
 
     private func stopRingtone() {
-        Logger.log.i(message: "Call:: stopRingtone()")
+        Logger.log.scoped(self).i(message: "Call:: stopRingtone()")
         self.ringTonePlayer?.stop()
     }
 
     private func playRingbackTone() {
-        Logger.log.i(message: "Call:: playRingbackTone()")
+        Logger.log.scoped(self).i(message: "Call:: playRingbackTone()")
         guard let ringbackPlayer = self.ringbackPlayer else { return  }
 
         ringbackPlayer.numberOfLoops = -1 // infinite
@@ -1833,14 +1878,14 @@ extension Call {
     }
 
     private func stopRingbackTone() {
-        Logger.log.i(message: "Call:: stopRingbackTone()")
+        Logger.log.scoped(self).i(message: "Call:: stopRingbackTone()")
         self.ringbackPlayer?.stop()
     }
 
     private func buildAudioPlayer(fileName: String?,fileType:SoundFileType) -> AVAudioPlayer? {
         guard let file = fileName,
               let path = Bundle.main.path(forResource: file, ofType: nil ) else {
-            Logger.log.w(message: "Call:: buildAudioPlayer() file not found: \(fileName ?? "Unknown").")
+            Logger.log.scoped(self).w(message: "Call:: buildAudioPlayer() file not found: \(fileName ?? "Unknown").")
             return nil
         }
         let url = URL(fileURLWithPath: path)
@@ -1851,7 +1896,7 @@ extension Call {
             return audioPlayer
         } catch{
             
-            Logger.log.e(message: "Call:: buildAudioPlayer() \(fileType.rawValue) error: \(error)")
+            Logger.log.scoped(self).e(message: "Call:: buildAudioPlayer() \(fileType.rawValue) error: \(error)")
         }
         return nil
     }
@@ -1862,7 +1907,7 @@ extension Call {
     
     /// Sets up automatic ICE connection state monitoring for the active call
     private func setupIceConnectionStateMonitoring() {
-        Logger.log.i(message: "Call:: Setting up ICE connection state monitoring")
+        Logger.log.scoped(self).i(message: "Call:: Setting up ICE connection state monitoring")
         
         // Set up callback to monitor ICE connection state changes
         self.peer?.onIceConnectionStateChange = { [weak self] newState in
@@ -1884,14 +1929,14 @@ extension Call {
     
     /// Removes automatic ICE connection state monitoring
     private func removeIceConnectionStateMonitoring() {
-        Logger.log.i(message: "Call:: Removing ICE connection state monitoring")
+        Logger.log.scoped(self).i(message: "Call:: Removing ICE connection state monitoring")
         
         // Clear the callback
         self.peer?.onIceConnectionStateChange = nil
     }
 
     private func setupPeerConnectionStateMonitoring() {
-        Logger.log.i(message: "Call:: Setting up peer connection state monitoring")
+        Logger.log.scoped(self).i(message: "Call:: Setting up peer connection state monitoring")
 
         self.peer?.onPeerConnectionStateChange = { [weak self] newState in
             guard let self = self else { return }
@@ -1910,7 +1955,7 @@ extension Call {
     }
 
     private func removePeerConnectionStateMonitoring() {
-        Logger.log.i(message: "Call:: Removing peer connection state monitoring")
+        Logger.log.scoped(self).i(message: "Call:: Removing peer connection state monitoring")
         self.peer?.onPeerConnectionStateChange = nil
     }
     
@@ -1919,37 +1964,37 @@ extension Call {
     ///   - from: Previous ICE connection state
     ///   - to: New ICE connection state
     private func handleIceConnectionStateTransition(from previousState: RTCIceConnectionState, to newState: RTCIceConnectionState) {
-        Logger.log.i(message: "Call:: ICE state transition: \(previousState.telnyx_to_string()) -> \(newState.telnyx_to_string())")
+        Logger.log.scoped(self).i(message: "Call:: ICE state transition: \(previousState.telnyx_to_string()) -> \(newState.telnyx_to_string())")
         
         // Track first successful connection
         if newState == .connected && !hasBeenConnectedBefore {
             hasBeenConnectedBefore = true
-            Logger.log.i(message: "[ACM_RESET] Call:: First ICE connection established - ACM reset disabled for initial connection")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] Call:: First ICE connection established - ACM reset disabled for initial connection")
         }
 
         // Case 2: connected -> disconnected: Reset audio buffers (only on reconnection)
         if previousState == .connected && newState == .disconnected && hasBeenConnectedBefore {
-            Logger.log.w(message: "[ACM_RESET] Call:: ICE connection disconnected during active call - resetting audio buffers")
+            Logger.log.scoped(self).w(message: "[ACM_RESET] Call:: ICE connection disconnected during active call - resetting audio buffers")
             
             // Save current speaker state immediately before iOS can change audio route due to network change
             let currentRoute = AVAudioSession.sharedInstance().currentRoute
             speakerStateAtNetworkChange = currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
-            Logger.log.i(message: "Call:: Saved speaker state at network disconnect: \(speakerStateAtNetworkChange ?? false)")
+            Logger.log.scoped(self).i(message: "Call:: Saved speaker state at network disconnect: \(speakerStateAtNetworkChange ?? false)")
 
             // Reset audio device module to clear accumulated buffers
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                Logger.log.i(message: "[ACM_RESET] Call:: Triggering resetAudioDeviceModule from ICE disconnect")
+                Logger.log.scoped(self).i(message: "[ACM_RESET] Call:: Triggering resetAudioDeviceModule from ICE disconnect")
                 self?.resetAudioDeviceWithNetworkState()
             }
         }
 
         // Case 3: disconnected -> connected: Reset audio buffers (only on reconnection)
         if previousState == .disconnected && newState == .connected && hasBeenConnectedBefore {
-            Logger.log.i(message: "[ACM_RESET] Call:: ICE connection restored after disconnect - resetting audio buffers")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] Call:: ICE connection restored after disconnect - resetting audio buffers")
 
             // Reset audio device module to clear accumulated buffers
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                Logger.log.i(message: "[ACM_RESET] Call:: Triggering resetAudioDeviceModule from ICE reconnection")
+                Logger.log.scoped(self).i(message: "[ACM_RESET] Call:: Triggering resetAudioDeviceModule from ICE reconnection")
                 self?.resetAudioDeviceWithNetworkState()
             }
         }
@@ -1962,7 +2007,7 @@ extension Call {
     
     /// Sets up RTT monitoring for automatic audio reset when RTT is high
     private func setupRttMonitoring() {
-        Logger.log.i(message: "[RTT] Call:: Setting up RTT monitoring - Call state: \(callState)")
+        Logger.log.scoped(self).i(message: "[RTT] Call:: Setting up RTT monitoring - Call state: \(callState)")
 
         isRttMonitoringActive = true
         lastAudioResetTime = Date.distantPast
@@ -1979,7 +2024,7 @@ extension Call {
     
     /// Removes RTT monitoring
     private func removeRttMonitoring() {
-        Logger.log.i(message: "[RTT] Call:: Removing RTT monitoring")
+        Logger.log.scoped(self).i(message: "[RTT] Call:: Removing RTT monitoring")
         
         isRttMonitoringActive = false
         stopRttResetTimer()
@@ -1998,25 +2043,25 @@ extension Call {
 
         // Validate RTT value - ignore if invalid (inf, nan, or negative)
         guard metrics.rtt.isFinite && metrics.rtt >= 0 else {
-            Logger.log.i(message: "[RTT] Call:: Ignoring invalid RTT value: \(metrics.rtt)")
+            Logger.log.scoped(self).i(message: "[RTT] Call:: Ignoring invalid RTT value: \(metrics.rtt)")
             return
         }
 
         currentRttMs = metrics.rtt * 1000 // Convert to milliseconds and store
 
-        Logger.log.i(message: "[RTT] Call:: Current RTT: \(String(format: "%.1f", currentRttMs))ms")
+        Logger.log.scoped(self).i(message: "[RTT] Call:: Current RTT: \(String(format: "%.1f", currentRttMs))ms")
 
         // Case 1: RTT >= 500ms - Start timer if not already running
         if currentRttMs >= 500 {
             if rttResetTimer == nil {
-                Logger.log.w(message: "[RTT] Call:: HIGH RTT detected: \(String(format: "%.1f", currentRttMs))ms - Starting timer")
+                Logger.log.scoped(self).w(message: "[RTT] Call:: HIGH RTT detected: \(String(format: "%.1f", currentRttMs))ms - Starting timer")
                 startRttResetTimer()
             }
         }
         // Case 2: RTT < 500ms - Stop timer
         else {
             if rttResetTimer != nil {
-                Logger.log.i(message: "[RTT] Call:: RTT normalized: \(String(format: "%.1f", currentRttMs))ms - Stopping timer")
+                Logger.log.scoped(self).i(message: "[RTT] Call:: RTT normalized: \(String(format: "%.1f", currentRttMs))ms - Stopping timer")
                 stopRttResetTimer()
             }
         }
@@ -2024,7 +2069,7 @@ extension Call {
     
     /// Starts a timer to reset audio in 5 seconds if RTT is still high
     private func startRttResetTimer() {
-        Logger.log.i(message: "[RTT] Call:: Starting 5-second reset timer")
+        Logger.log.scoped(self).i(message: "[RTT] Call:: Starting 5-second reset timer")
 
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -2034,20 +2079,20 @@ extension Call {
                     return
                 }
 
-                Logger.log.i(message: "[RTT] Timer fired - Current RTT: \(String(format: "%.1f", self.currentRttMs))ms")
+                Logger.log.scoped(self).i(message: "[RTT] Timer fired - Current RTT: \(String(format: "%.1f", self.currentRttMs))ms")
 
                 // Clear timer first
                 self.rttResetTimer = nil
 
                 // Only reset if RTT is still >= 1000ms
                 if self.currentRttMs >= 1000 {
-                    Logger.log.w(message: "[RTT] AUDIO RESET triggered - RTT: \(String(format: "%.1f", self.currentRttMs))ms")
+                    Logger.log.scoped(self).w(message: "[RTT] AUDIO RESET triggered - RTT: \(String(format: "%.1f", self.currentRttMs))ms")
                     self.resetAudioForHighRtt()
 
                     // Start new timer for next reset (will be handled by next RTT metric)
-                    Logger.log.i(message: "[RTT] Timer completed, next timer will start on next high RTT metric")
+                    Logger.log.scoped(self).i(message: "[RTT] Timer completed, next timer will start on next high RTT metric")
                 } else {
-                    Logger.log.i(message: "[RTT] RTT normalized, timer stopped")
+                    Logger.log.scoped(self).i(message: "[RTT] RTT normalized, timer stopped")
                 }
             }
         }
@@ -2061,7 +2106,7 @@ extension Call {
     
     /// Resets audio device module due to high RTT
     private func resetAudioForHighRtt() {
-        Logger.log.w(message: "[RTT] EXECUTING AUDIO RESET")
+        Logger.log.scoped(self).w(message: "[RTT] EXECUTING AUDIO RESET")
 
         // Reset audio device module
         self.peer?.resetAudioDeviceModule()

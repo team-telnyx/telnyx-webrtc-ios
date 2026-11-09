@@ -124,7 +124,11 @@ public extension Notification.Name {
 ///     }
 /// }
 /// ```
-public class TxClient {
+public class TxClient: ScopedSDKLogSource {
+    internal func recordSDKLog(level: LogLevel, message: String) {
+        callReportV2.recordLog(level: level, message: message, category: .connection)
+    }
+    private let callReportV2InitStartedAt = ProcessInfo.processInfo.systemUptime
     /// Tracks the internal VoIP push handoff before a real incoming `Call` may exist.
     ///
     /// This state is intentionally separate from `CallState`: it coordinates socket/login/INVITE
@@ -163,6 +167,30 @@ public class TxClient {
     public internal(set) var calls: [UUID: Call] = [UUID: Call]()
     /// Subscribe to TxClient delegate to receive Telnyx SDK events
     public weak var delegate: TxClientDelegate?
+    private let callReportV2 = CallReportV2()
+    private var v2PushOrigin: String?
+    private var v2PushCallId: String?
+    private var v2AttachRequestId: String?
+
+    /// Record the actual PushKit callback, separately from SDK metadata processing.
+    /// Call this only from the app's incoming VoIP push callback; do not pass payload contents.
+    public func reportVoIPPushReceived(callId: UUID, receivedAt: Date = Date()) {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        callReportV2.pushReceived(callId: callId.uuidString.lowercased(), timestamp: formatter.string(from: receivedAt))
+    }
+    private func reportPushAttachTerminal(_ fact: String, reason: String? = nil) {
+        guard let requestId = v2AttachRequestId else { return }
+        var fields: [String: Any] = ["request_id": requestId]
+        fields["call_id"] = v2PushCallId; fields["origin_id"] = v2PushOrigin; fields["reason"] = reason
+        callReportV2.nativeFact(fact, fields: fields)
+        v2AttachRequestId = nil
+    }
+    private func reportPushAttachStarted(requestId: String) {
+        guard v2AttachRequestId == nil, let callId = v2PushCallId, let origin = v2PushOrigin else { return }
+        v2AttachRequestId = requestId
+        callReportV2.nativeFact("push_attach_started", fields: ["request_id": requestId, "call_id": callId, "origin_id": origin])
+    }
     private var socket : Socket?
 
     private var pendingCallKitAnswers: [UUID: PendingCallKitAnswer] = [:]
@@ -331,15 +359,16 @@ public class TxClient {
     /// }
     /// ```
     public func enableAudioSession(audioSession: AVAudioSession) {
+        callReportV2.nativeFact("callkit_audio_activation", fields: ["active": true, "boundary": "host_callback"] )
         let rtcAudioSession = RTCAudioSession.sharedInstance()
         let wasAudioEnabled = rtcAudioSession.isAudioEnabled
-        Logger.log.i(message: "TxClient:: enabling CallKit audio session; currentlyEnabled=\(rtcAudioSession.isAudioEnabled)")
+        Logger.log.scoped(self).i(message: "TxClient:: enabling CallKit audio session; currentlyEnabled=\(rtcAudioSession.isAudioEnabled)")
         setupCorrectAudioConfiguration()
         let activationSucceeded = setAudioSessionActive(true)
         if activationSucceeded && !wasAudioEnabled {
             rtcAudioSession.audioSessionDidActivate(audioSession)
         }
-        Logger.log.i(message: "TxClient:: CallKit audio session enable completed; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
+        Logger.log.scoped(self).i(message: "TxClient:: CallKit audio session enable completed; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
     }
     
     /// Disables and resets the audio session.
@@ -357,15 +386,16 @@ public class TxClient {
     /// }
     /// ```
     public func disableAudioSession(audioSession: AVAudioSession) {
+        callReportV2.nativeFact("callkit_audio_activation", fields: ["active": false, "boundary": "host_callback"] )
         let rtcAudioSession = RTCAudioSession.sharedInstance()
         let wasAudioEnabled = rtcAudioSession.isAudioEnabled
-        Logger.log.i(message: "TxClient:: disabling CallKit audio session; currentlyEnabled=\(rtcAudioSession.isAudioEnabled)")
+        Logger.log.scoped(self).i(message: "TxClient:: disabling CallKit audio session; currentlyEnabled=\(rtcAudioSession.isAudioEnabled)")
         if wasAudioEnabled {
             rtcAudioSession.audioSessionDidDeactivate(audioSession)
         }
         resetAudioConfiguration()
         _ = setAudioSessionActive(false)
-        Logger.log.i(message: "TxClient:: CallKit audio session disable completed; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
+        Logger.log.scoped(self).i(message: "TxClient:: CallKit audio session disable completed; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
     }
     
     /// The current audio route configuration.
@@ -396,13 +426,13 @@ public class TxClient {
             DispatchQueue.main.async {
                 switch state {
                 case .wifi:
-                    Logger.log.i(message: "Connected to Wi-Fi")
+                    Logger.log.scoped(self).i(message: "Connected to Wi-Fi")
                     if self.isCallsActive {
                         self.signalingHealthMonitor.networkPathDidChange()
                     }
                     self.reconnectClient()
                 case .cellular, .vpn:
-                    Logger.log.i(message: "Connected to Cellular")
+                    Logger.log.scoped(self).i(message: "Connected to Cellular")
                     if self.isCallsActive {
                         self.signalingHealthMonitor.networkPathDidChange()
                     }
@@ -411,7 +441,7 @@ public class TxClient {
                     if(!self.isCallsActive){
                         self.delegate?.onSocketDisconnected()
                     }
-                    Logger.log.e(message: "No network connection")
+                    Logger.log.scoped(self).e(message: "No network connection")
                     self.socket?.isConnected = false
                     self.updateActiveCallsState(callState: CallState.DROPPED(reason: .networkLost))
                     // Only start reconnect timeout if there are active calls
@@ -423,6 +453,7 @@ public class TxClient {
         }
 
         networkMonitor.startMonitoring()
+        self.callReportV2.created(durationMs: (ProcessInfo.processInfo.systemUptime - callReportV2InitStartedAt) * 1000)
     }
 
     /// Deinitializer to ensure proper cleanup of resources
@@ -443,7 +474,7 @@ public class TxClient {
         NotificationCenter.default.removeObserver(self, name: NSNotification.Name(InternalConfig.NotificationNames.acmResetStarted), object: nil)
         NotificationCenter.default.removeObserver(self, name: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted), object: nil)
         
-        Logger.log.i(message: "TxClient deinitialized")
+        Logger.log.scoped(self).i(message: "TxClient deinitialized")
     }
     
     /// Sets up monitoring for audio route changes (e.g., headphones connected/disconnected, 
@@ -507,11 +538,13 @@ public class TxClient {
             return
         }
 
-        Logger.log.i(message: "[ACM_RESET] TxClient:: Audio route changed: \(output.portType), reason: \(reason), isACMResetInProgress: \(isACMResetInProgress)")
+        if let input = currentRoute.inputs.first { self.callReportV2.inputDevice(id: input.uid, label: input.portName) }
+        self.callReportV2.outputDevice(id: output.uid, label: output.portName)
+        Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Audio route changed: \(output.portType), reason: \(reason), isACMResetInProgress: \(isACMResetInProgress)")
 
         // Ignore audio route changes during ACM reset to prevent state desynchronization
         if isACMResetInProgress {
-            Logger.log.i(message: "[ACM_RESET] TxClient:: Ignoring audio route change during ACM reset")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Ignoring audio route change during ACM reset")
             return
         }
 
@@ -542,7 +575,7 @@ public class TxClient {
     ///
     /// - Parameter notification: The notification indicating ACM reset has started
     @objc private func handleACMResetStarted(_ notification: Notification) {
-        Logger.log.i(message: "[ACM_RESET] TxClient:: ACM reset started - will ignore audio route changes")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: ACM reset started - will ignore audio route changes")
         isACMResetInProgress = true
     }
 
@@ -553,28 +586,28 @@ public class TxClient {
     ///
     /// - Parameter notification: The notification containing restoration information
     @objc private func handleACMResetCompleted(_ notification: Notification) {
-        Logger.log.i(message: "[ACM_RESET] TxClient:: Received ACM reset completion notification")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Received ACM reset completion notification")
 
         guard let userInfo = notification.userInfo,
               let restoreSpeakerphone = userInfo["restoreSpeakerphone"] as? Bool else {
-            Logger.log.w(message: "[ACM_RESET] TxClient:: Notification missing userInfo or restoreSpeakerphone flag")
+            Logger.log.scoped(self).w(message: "[ACM_RESET] TxClient:: Notification missing userInfo or restoreSpeakerphone flag")
             // Re-enable audio route monitoring even if notification is malformed
             isACMResetInProgress = false
             return
         }
 
-        Logger.log.i(message: "[ACM_RESET] TxClient:: Should restore speaker: \(restoreSpeakerphone)")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Should restore speaker: \(restoreSpeakerphone)")
 
         // Re-enable audio route change monitoring first
         isACMResetInProgress = false
-        Logger.log.i(message: "[ACM_RESET] TxClient:: Audio route change monitoring re-enabled")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Audio route change monitoring re-enabled")
 
         // Restore speaker if it was active before the reset
         if restoreSpeakerphone {
-            Logger.log.i(message: "[ACM_RESET] TxClient:: Starting speaker restoration with verification")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Starting speaker restoration with verification")
             restoreSpeakerWithVerification(maxAttempts: 5)
         } else {
-            Logger.log.i(message: "[ACM_RESET] TxClient:: Speaker was not active before reset, no restoration needed")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Speaker was not active before reset, no restoration needed")
         }
     }
 
@@ -583,7 +616,7 @@ public class TxClient {
     /// - Parameter maxAttempts: Maximum number of attempts to restore speaker (default: 5)
     /// - Parameter attempt: Current attempt number (used internally for recursion)
     private func restoreSpeakerWithVerification(maxAttempts: Int = 5, attempt: Int = 1) {
-        Logger.log.i(message: "[ACM_RESET] TxClient:: Speaker restoration attempt \(attempt)/\(maxAttempts)")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Speaker restoration attempt \(attempt)/\(maxAttempts)")
 
         // Call setSpeaker to activate speaker
         setSpeaker()
@@ -597,13 +630,13 @@ public class TxClient {
             let isSpeakerActive = currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
 
             if isSpeakerActive {
-                Logger.log.i(message: "[ACM_RESET] TxClient:: Speaker successfully restored and verified on attempt \(attempt)")
+                Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Speaker successfully restored and verified on attempt \(attempt)")
             } else if attempt < maxAttempts {
-                Logger.log.w(message: "[ACM_RESET] TxClient:: Speaker not active after attempt \(attempt), retrying...")
+                Logger.log.scoped(self).w(message: "[ACM_RESET] TxClient:: Speaker not active after attempt \(attempt), retrying...")
                 // Retry with next attempt
                 self.restoreSpeakerWithVerification(maxAttempts: maxAttempts, attempt: attempt + 1)
             } else {
-                Logger.log.e(message: "[ACM_RESET] TxClient:: Failed to restore speaker after \(maxAttempts) attempts")
+                Logger.log.scoped(self).e(message: "[ACM_RESET] TxClient:: Failed to restore speaker after \(maxAttempts) attempts")
             }
         }
     }
@@ -611,7 +644,7 @@ public class TxClient {
     /// Public method to restore speaker after reconnection with verification and retry
     /// This is called from Call.swift after attach/reconnect to ensure speaker state is preserved
     internal func restoreSpeakerAfterReconnect() {
-        Logger.log.i(message: "[ACM_RESET] TxClient:: restoreSpeakerAfterReconnect() - Starting speaker restoration")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: restoreSpeakerAfterReconnect() - Starting speaker restoration")
         restoreSpeakerWithVerification(maxAttempts: 5)
     }
 
@@ -629,7 +662,7 @@ public class TxClient {
 
     private func startConnection(txConfig: TxConfig,
                                  serverConfiguration: TxServerConfiguration) throws {
-        Logger.log.i(message: "TxClient:: connect()")
+        Logger.log.scoped(self).i(message: "TxClient:: connect()")
         //Check connetion parameters
         try txConfig.validateParams()
         self.registerRetryCount = TxClient.MAX_REGISTER_RETRY
@@ -637,7 +670,11 @@ public class TxClient {
         self.txConfig = txConfig
 
         self.serverConfiguration = serverConfigurationForConnection(serverConfiguration)
+        if let config = self.txConfig {
+            self.callReportV2.configure(config, environment: self.serverConfiguration.environment == .production ? "production" : "development")
+        }
         self.socket = Socket()
+        self.socket?.callReportV2 = self.callReportV2
         self.socket?.delegate = self
         self.aiAssistantManager.setSocket(self.socket)
         self.socket?.connect(signalingServer: self.serverConfiguration.signalingServer)
@@ -646,7 +683,7 @@ public class TxClient {
     
     private func connectFromPush(txConfig: TxConfig,
                                  serverConfiguration: TxServerConfiguration = TxServerConfiguration()) throws {
-        Logger.log.i(message: "TxClient:: connect from_push")
+        Logger.log.scoped(self).i(message: "TxClient:: connect from_push")
         //Check connetion parameters
         try txConfig.validateParams()
         self.registerRetryCount = TxClient.MAX_REGISTER_RETRY
@@ -659,8 +696,12 @@ public class TxClient {
                                                          environment: serverConfiguration.environment,
                                                          pushMetaData: self.pushMetaData)
 
-        Logger.log.i(message: "TxClient:: serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
+        Logger.log.scoped(self).i(message: "TxClient:: serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
+        if let config = self.txConfig {
+            self.callReportV2.configure(config, environment: self.serverConfiguration.environment == .production ? "production" : "development")
+        }
         self.socket = Socket()
+        self.socket?.callReportV2 = self.callReportV2
         self.socket?.delegate = self
         self.aiAssistantManager.setSocket(self.socket)
         self.socket?.connect(signalingServer: self.serverConfiguration.signalingServer)
@@ -691,7 +732,7 @@ public class TxClient {
     
     /// Connects only the socket without performing login - used for improved push flow
     private func connectSocketOnly(serverConfiguration: TxServerConfiguration) throws {
-        Logger.log.i(message: "TxClient:: connectSocketOnly - connecting socket without login")
+        Logger.log.scoped(self).i(message: "TxClient:: connectSocketOnly - connecting socket without login")
         self.registerRetryCount = TxClient.MAX_REGISTER_RETRY
         self.gatewayState = .NOREG
         if self.txConfig == nil {
@@ -699,9 +740,13 @@ public class TxClient {
         }
         self.serverConfiguration = serverConfiguration
 
-        Logger.log.i(message: "TxClient:: serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
+        Logger.log.scoped(self).i(message: "TxClient:: serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
         cleansUpStalePushToken = false
+        if let config = self.txConfig {
+            self.callReportV2.configure(config, environment: self.serverConfiguration.environment == .production ? "production" : "development")
+        }
         self.socket = Socket()
+        self.socket?.callReportV2 = self.callReportV2
         self.socket?.delegate = self
         self.socket?.connect(signalingServer: self.serverConfiguration.signalingServer)
     }
@@ -709,7 +754,7 @@ public class TxClient {
     /// Performs login with stored configuration and optional decline_push parameter
     private func performLogin(declinePush: Bool = false) {
         guard let storedConfig = storedTxConfig else {
-            Logger.log.e(message: "TxClient:: performLogin - No stored config available")
+            Logger.log.scoped(self).e(message: "TxClient:: performLogin - No stored config available")
             if declinePush {
                 cleanupPendingCallKitDecline(reason: "missing stored config during decline_push login")
             }
@@ -718,6 +763,7 @@ public class TxClient {
         
         // Set the stored config as current config
         self.txConfig = storedConfig
+        callReportV2.configure(storedConfig, environment: self.serverConfiguration.environment == .production ? "production" : "development")
         
         // Get push token and push provider if available
         let pushToken = storedConfig.pushNotificationConfig?.pushDeviceToken
@@ -725,7 +771,7 @@ public class TxClient {
 
         //Login into the signaling server
         if let token = storedConfig.token {
-            Logger.log.i(message: "TxClient:: performLogin with Token, declinePush: \(declinePush)")
+            Logger.log.scoped(self).i(message: "TxClient:: performLogin with Token, declinePush: \(declinePush)")
             let vertoLogin = LoginMessage(token: token,
                                         pushDeviceToken: pushToken,
                                         pushNotificationProvider: pushProvider,
@@ -735,9 +781,10 @@ public class TxClient {
                                         declinePush: declinePush,
                                         enableMissedCallNotifications: storedConfig.enableMissedCallNotifications,
                                         pushWhenActive: storedConfig.pushWhenActive)
+            if !declinePush && self.isCallFromPush && self.socket?.isConnected == true { reportPushAttachStarted(requestId: vertoLogin.id) }
             self.socket?.sendMessage(message: vertoLogin.encode())
         } else {
-            Logger.log.i(message: "TxClient:: performLogin with SIP User and Password, declinePush: \(declinePush)")
+            Logger.log.scoped(self).i(message: "TxClient:: performLogin with SIP User and Password, declinePush: \(declinePush)")
             guard let sipUser = storedConfig.sipUser else {
                 if declinePush {
                     cleanupPendingCallKitDecline(reason: "missing SIP user during decline_push login")
@@ -760,6 +807,7 @@ public class TxClient {
                                         declinePush: declinePush,
                                         enableMissedCallNotifications: storedConfig.enableMissedCallNotifications,
                                         pushWhenActive: storedConfig.pushWhenActive)
+            if !declinePush && self.isCallFromPush && self.socket?.isConnected == true { reportPushAttachStarted(requestId: vertoLogin.id) }
             self.socket?.sendMessage(message: vertoLogin.encode())
         }
         
@@ -776,7 +824,7 @@ public class TxClient {
             
             // Disconnect the socket after a 1-second delay as required
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                Logger.log.i(message: "TxClient:: performLogin - Disconnecting socket after decline_push login")
+                Logger.log.scoped(self).i(message: "TxClient:: performLogin - Disconnecting socket after decline_push login")
                 // Reset push variables after decline_push login is complete
                 self.resetPushVariables()
                 self.disconnect()
@@ -786,7 +834,8 @@ public class TxClient {
 
     /// Disconnects the TxClient from the Telnyx signaling server.
     public func disconnect() {
-        Logger.log.i(message: "TxClient:: disconnect()")
+        Logger.log.scoped(self).i(message: "TxClient:: disconnect()")
+        self.callReportV2.suspend()
         self.registerRetryCount = TxClient.MAX_REGISTER_RETRY
         self.gatewayState = .NOREG
 
@@ -864,7 +913,8 @@ public class TxClient {
     public func answerFromCallkit(answerAction: CXAnswerCallAction,
                                   customHeaders: [String:String] = [:],
                                   debug: Bool = false) {
-        Logger.log.i(message: "TxClient:: answerFromCallkit - started for callId: \(String(describing: answerAction.callUUID))")
+        callReportV2.nativeFact("notification_action", fields: ["action": "answer", "call_id": answerAction.callUUID.uuidString.lowercased(), "source_callback": "callkit"])
+        Logger.log.scoped(self).i(message: "TxClient:: answerFromCallkit - started for callId: \(String(describing: answerAction.callUUID))")
 
         // A push placeholder can exist in `calls` before its real INVITE. Keep
         // push handling ahead of the normal-call lookup so we do not attempt to
@@ -880,25 +930,25 @@ public class TxClient {
             // push. It remains isolated until its own signaling arrives or
             // CallKit completes it.
             guard answerAction.callUUID == currentCallId else {
-                Logger.log.i(message: "TxClient:: answerFromCallkit - Stored answer for unrelated call \(answerAction.callUUID)")
+                Logger.log.scoped(self).i(message: "TxClient:: answerFromCallkit - Stored answer for unrelated call \(answerAction.callUUID)")
                 return
             }
 
-            Logger.log.i(message: "TxClient:: answerFromCallkit - Call initiated by push notification")
+            Logger.log.scoped(self).i(message: "TxClient:: answerFromCallkit - Call initiated by push notification")
             self.enableQualityMetrics = debug
 
             if isConnected() {
                 if pushCallState == .loginSent {
-                    Logger.log.i(message: "TxClient:: answerFromCallkit - Push login already sent, waiting for INVITE")
+                    Logger.log.scoped(self).i(message: "TxClient:: answerFromCallkit - Push login already sent, waiting for INVITE")
                 } else {
-                    Logger.log.i(message: "TxClient:: answerFromCallkit - Socket connected, performing login with decline_push: false")
+                    Logger.log.scoped(self).i(message: "TxClient:: answerFromCallkit - Socket connected, performing login with decline_push: false")
                     performLogin(declinePush: false)
                     pushCallState = .loginSent
                 }
             } else {
-                Logger.log.i(message: "TxClient:: answerFromCallkit - Socket not connected, connecting first")
+                Logger.log.scoped(self).i(message: "TxClient:: answerFromCallkit - Socket not connected, connecting first")
                 guard let storedServerConfiguration else {
-                    Logger.log.e(message: "TxClient:: answerFromCallkit missing stored server configuration")
+                    Logger.log.scoped(self).e(message: "TxClient:: answerFromCallkit missing stored server configuration")
                     failPendingCallKitAnswer(for: answerAction.callUUID)
                     return
                 }
@@ -906,7 +956,7 @@ public class TxClient {
                     try connectSocketOnly(serverConfiguration: storedServerConfiguration)
                     // Login will happen in onSocketConnected.
                 } catch let error {
-                    Logger.log.e(message: "TxClient:: answerFromCallkit connect error \(error.localizedDescription)")
+                    Logger.log.scoped(self).e(message: "TxClient:: answerFromCallkit connect error \(error.localizedDescription)")
                     failPendingCallKitAnswer(for: answerAction.callUUID)
                 }
             }
@@ -921,7 +971,7 @@ public class TxClient {
                 guard let self else { return }
                 if answered {
                     answerAction.fulfill()
-                    Logger.log.i(message: "answered from callkit")
+                    Logger.log.scoped(self).i(message: "answered from callkit")
                 } else {
                     answerAction.fail()
                 }
@@ -939,7 +989,7 @@ public class TxClient {
                                  headers: customHeaders,
                                  debug: debug)
         )
-        Logger.log.i(message: "TxClient:: answerFromCallkit - Stored early answer for \(answerAction.callUUID)")
+        Logger.log.scoped(self).i(message: "TxClient:: answerFromCallkit - Stored early answer for \(answerAction.callUUID)")
     }
 
     private func storePendingCallKitAnswer(_ pendingAnswer: PendingCallKitAnswer) {
@@ -1033,6 +1083,7 @@ public class TxClient {
 #endif
 
     private func resetPushVariables() {
+        v2PushOrigin = nil; v2PushCallId = nil; v2AttachRequestId = nil
         endCallAction = nil
         storedTxConfig = nil
         storedServerConfiguration = nil
@@ -1046,7 +1097,7 @@ public class TxClient {
 
     private func cleanupPendingCallKitDecline(reason: String) {
         guard pendingCallDecline || endCallAction != nil else { return }
-        Logger.log.i(message: "TxClient:: cleanupPendingCallKitDecline - \(reason)")
+        Logger.log.scoped(self).i(message: "TxClient:: cleanupPendingCallKitDecline - \(reason)")
         resetPushVariables()
     }
 
@@ -1058,13 +1109,13 @@ public class TxClient {
     /// Starts the INVITE timeout timer for VoIP push calls
     private func startInviteTimeout() {
         if pushCallState == .inviteReceived {
-            Logger.log.i(message: "TxClient:: Skipping INVITE timeout - INVITE already received for VoIP push call")
+            Logger.log.scoped(self).i(message: "TxClient:: Skipping INVITE timeout - INVITE already received for VoIP push call")
             return
         }
 
         stopInviteTimeout() // Ensure any existing timer is stopped
         
-        Logger.log.i(message: "TxClient:: Starting INVITE timeout timer (\(inviteTimeoutInterval) seconds)")
+        Logger.log.scoped(self).i(message: "TxClient:: Starting INVITE timeout timer (\(inviteTimeoutInterval) seconds)")
         isWaitingForInviteAfterPush = true
         
         // VSUP-308: snapshot the call this timer belongs to. A delayed expiry must not
@@ -1088,10 +1139,11 @@ public class TxClient {
         // VSUP-308: ignore a timer that was armed for a call that is no longer the
         // current one, so a delayed expiry cannot terminate a newer call's state.
         if let capturedCallId = capturedCallId, capturedCallId != currentCallId {
-            Logger.log.i(message: "TxClient:: INVITE timeout ignored - timer was started for call \(capturedCallId), current call is \(currentCallId)")
+            Logger.log.scoped(self).i(message: "TxClient:: INVITE timeout ignored - timer was started for call \(capturedCallId), current call is \(currentCallId)")
             return
         }
-        Logger.log.w(message: "TxClient:: INVITE timeout - No INVITE received within \(inviteTimeoutInterval) seconds after attachCalls")
+        Logger.log.scoped(self).w(message: "TxClient:: INVITE timeout - No INVITE received within \(inviteTimeoutInterval) seconds after attachCalls")
+        reportPushAttachTerminal("push_attach_failed", reason: "invite_timeout")
         let timedOutCallId = capturedCallId ?? currentCallId
         let pendingAnswer = takePendingCallKitAnswer(for: timedOutCallId)
         
@@ -1117,31 +1169,32 @@ public class TxClient {
             resetPushVariables()
         }
         
-        Logger.log.i(message: "TxClient:: INVITE timeout handled - Call terminated with ORIGINATOR_CANCEL, CallKit events emitted")
+        Logger.log.scoped(self).i(message: "TxClient:: INVITE timeout handled - Call terminated with ORIGINATOR_CANCEL, CallKit events emitted")
     }
     
     /// To end and control callKit active and conn
     public func endCallFromCallkit(endAction: CXEndCallAction,
                                    callId: UUID? = nil) {
-        Logger.log.i(message: "TxClient:: endCallFromCallkit - started for callID \(String(describing: endAction.callUUID))")
+        callReportV2.nativeFact("notification_action", fields: ["action": "end", "call_id": endAction.callUUID.uuidString.lowercased(), "source_callback": "callkit"])
+        Logger.log.scoped(self).i(message: "TxClient:: endCallFromCallkit - started for callID \(String(describing: endAction.callUUID))")
 
         failPendingCallKitAnswer(for: endAction.callUUID)
         self.endCallAction = endAction
         
         // Check if the call was initiated by a push notification
         if isCallFromPush {
-            Logger.log.i(message: "TxClient:: endCallFromCallkit - Call initiated by push notification, sending decline_push")
+            Logger.log.scoped(self).i(message: "TxClient:: endCallFromCallkit - Call initiated by push notification, sending decline_push")
             self.pendingCallDecline = true
             self.currentCallId = callId ?? endAction.callUUID
 
             // Send a login message with decline_push: true to silently reject the call
             if isConnected() {
-                Logger.log.i(message: "TxClient:: endCallFromCallkit - Socket connected, performing login with decline_push: true")
+                Logger.log.scoped(self).i(message: "TxClient:: endCallFromCallkit - Socket connected, performing login with decline_push: true")
                 performLogin(declinePush: true)
             } else {
-                Logger.log.i(message: "TxClient:: endCallFromCallkit - Socket not connected, connecting first")
+                Logger.log.scoped(self).i(message: "TxClient:: endCallFromCallkit - Socket not connected, connecting first")
                 guard let storedServerConfiguration = storedServerConfiguration else {
-                    Logger.log.e(message: "TxClient:: endCallFromCallkit missing stored server configuration")
+                    Logger.log.scoped(self).e(message: "TxClient:: endCallFromCallkit missing stored server configuration")
                     failEndCallAction(endAction)
                     return
                 }
@@ -1151,7 +1204,7 @@ public class TxClient {
                     // Login with decline_push will happen in onSocketConnected
                     // Note: resetPushVariables() will be called after decline_push login is sent
                 } catch let error {
-                    Logger.log.e(message: "TxClient:: endCallFromCallkit connect error \(error.localizedDescription)")
+                    Logger.log.scoped(self).e(message: "TxClient:: endCallFromCallkit connect error \(error.localizedDescription)")
                     failEndCallAction(endAction)
                     return
                 }
@@ -1180,13 +1233,13 @@ public class TxClient {
         // If the call was not initiated by push and there's an active call (currentCall exists)
         // Perform a standard call rejection
         if let call = self.calls[endAction.callUUID] {
-            Logger.log.i(message: "EndClient:: Ended Call with Id \(endAction.callUUID)")
+            Logger.log.scoped(self).i(message: "EndClient:: Ended Call with Id \(endAction.callUUID)")
             call.hangup()
             self.resetPushVariables()
             self.stopReconnectTimeout()
             endAction.fulfill()
         } else {
-            Logger.log.e(message: "TxClient:: endCallFromCallkit failed - no call found for \(endAction.callUUID)")
+            Logger.log.scoped(self).e(message: "TxClient:: endCallFromCallkit failed - no call found for \(endAction.callUUID)")
             failEndCallAction(endAction)
         }
     }
@@ -1194,7 +1247,7 @@ public class TxClient {
     
     /// To disable push notifications for the current user
     public func disablePushNotifications() {
-        Logger.log.i(message: "TxClient:: disablePush()")
+        Logger.log.scoped(self).i(message: "TxClient:: disablePush()")
         guard let config = self.txConfig,
               let message = disablePushMessage(config: config,
                                                token: config.pushNotificationConfig?.pushDeviceToken,
@@ -1310,7 +1363,8 @@ public class TxClient {
         reconnection: Bool = false,
         serverConfiguration: TxServerConfiguration = TxServerConfiguration()
     ) {
-        Logger.log.i(message: "TxClient:: anonymousLogin() targetId: \(targetId), targetType: \(targetType)")
+        self.callReportV2.anonymous(environment: serverConfiguration.environment == .production ? "production" : "development")
+        Logger.log.scoped(self).i(message: "TxClient:: anonymousLogin() targetId: \(targetId), targetType: \(targetType)")
         cleansUpStalePushToken = false
         
         // Generate session ID if not available
@@ -1319,7 +1373,7 @@ public class TxClient {
         }
         
         guard let sessionId = self.sessionId else {
-            Logger.log.e(message: "TxClient:: anonymousLogin() failed to generate sessionId")
+            Logger.log.scoped(self).e(message: "TxClient:: anonymousLogin() failed to generate sessionId")
             self.delegate?.onClientError(error: TxError.callFailed(reason: .sessionIdIsRequired))
             return
         }
@@ -1335,7 +1389,7 @@ public class TxClient {
         
         if let socket = self.socket, socket.isConnected {
             // Socket is already connected, send the message immediately
-            Logger.log.i(message: "TxClient:: anonymousLogin() socket connected, sending message immediately")
+            Logger.log.scoped(self).i(message: "TxClient:: anonymousLogin() socket connected, sending message immediately")
             socket.sendMessage(message: anonymousLoginMessage.encode())
             
             // Update AI Assistant Manager state
@@ -1347,15 +1401,16 @@ public class TxClient {
             )
         } else {
             // Socket is not connected, store the message and start connection
-            Logger.log.i(message: "TxClient:: anonymousLogin() socket not connected, starting connection process")
+            Logger.log.scoped(self).i(message: "TxClient:: anonymousLogin() socket not connected, starting connection process")
             self.pendingAnonymousLoginMessage = anonymousLoginMessage
             
             self.serverConfiguration = serverConfigurationForConnection(serverConfiguration)
             
-            Logger.log.i(message: "TxClient:: anonymousLogin() serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
+            Logger.log.scoped(self).i(message: "TxClient:: anonymousLogin() serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
             
             // Initialize socket and start connection
             self.socket = Socket()
+            self.socket?.callReportV2 = self.callReportV2
             self.socket?.delegate = self
             self.aiAssistantManager.setSocket(self.socket)
             self.socket?.connect(signalingServer: self.serverConfiguration.signalingServer)
@@ -1366,16 +1421,16 @@ public class TxClient {
     /// - Parameter callId: The call ID to acknowledge
     public func sendRingingAck(callId: String) {
         guard let socket = self.socket, socket.isConnected else {
-            Logger.log.e(message: "TxClient:: sendRingingAck() socket not connected")
+            Logger.log.scoped(self).e(message: "TxClient:: sendRingingAck() socket not connected")
             return
         }
         
         guard let sessionId = self.sessionId else {
-            Logger.log.e(message: "TxClient:: sendRingingAck() sessionId not available")
+            Logger.log.scoped(self).e(message: "TxClient:: sendRingingAck() sessionId not available")
             return
         }
         
-        Logger.log.i(message: "TxClient:: sendRingingAck() callId: \(callId)")
+        Logger.log.scoped(self).i(message: "TxClient:: sendRingingAck() callId: \(callId)")
         
         let ringingAckMessage = RingingAckMessage(callId: callId, sessionId: sessionId)
         socket.sendMessage(message: ringingAckMessage.encode())
@@ -1386,7 +1441,7 @@ public class TxClient {
     /// - Returns: True if message was sent successfully, false otherwise
     @discardableResult
     public func sendAIAssistantMessage(_ message: String) -> Bool {
-        Logger.log.i(message: "TxClient:: sendAIAssistantMessage() message: '\(message)'")
+        Logger.log.scoped(self).i(message: "TxClient:: sendAIAssistantMessage() message: '\(message)'")
         return aiAssistantManager.sendAIAssistantMessage(message)
     }
 
@@ -1400,7 +1455,7 @@ public class TxClient {
     public func sendAIAssistantMessage(_ message: String, base64Images: [String]?, imageFormat: String = "jpeg") -> Bool {
         let imageCount = base64Images?.count ?? 0
         let logMessage = imageCount > 0 ? "text message with \(imageCount) image(s)" : "text message"
-        Logger.log.i(message: "TxClient:: sendAIAssistantMessage() \(logMessage): '\(message)'")
+        Logger.log.scoped(self).i(message: "TxClient:: sendAIAssistantMessage() \(logMessage): '\(message)'")
         return aiAssistantManager.sendAIAssistantMessage(message, base64Images: base64Images, imageFormat: imageFormat)
     }
 
@@ -1408,7 +1463,7 @@ public class TxClient {
     /// registered and can start receiving and/or making calls.
     /// - Parameter newState: The new gateway state received from B2BUA
     private func updateGatewayState(newState: GatewayStates) {
-        Logger.log.i(message: "TxClient:: updateGatewayState() newState [\(newState)] gatewayState [\(self.gatewayState)]")
+        Logger.log.scoped(self).i(message: "TxClient:: updateGatewayState() newState [\(newState)] gatewayState [\(self.gatewayState)]")
 
         if self.gatewayState == .REGED {
             // If the client is already registered, we don't need to do anything else.
@@ -1416,8 +1471,10 @@ public class TxClient {
         }
         // Keep the new state.
         self.gatewayState = newState
+        self.callReportV2.gateway(newState)
         switch newState {
             case .REGED:
+                self.callReportV2.ready()
                 // If the client is now registered:
                 // - Stop the timer
                 // - Propagate the client state to the app.
@@ -1425,7 +1482,7 @@ public class TxClient {
                 
                 // Handle decline_push case - disconnect immediately after successful login
                 if pendingCallDecline {
-                    Logger.log.i(message: "TxClient:: updateGatewayState() decline_push completed, disconnecting")
+                    Logger.log.scoped(self).i(message: "TxClient:: updateGatewayState() decline_push completed, disconnecting")
                     pendingCallDecline = false
                     self.disconnect()
                     return
@@ -1443,7 +1500,7 @@ public class TxClient {
                     // otherwise a secondary device can remain in CallKit until its system timeout
                     // when the backend never replays INVITE or terminal cleanup.
                     if !pendingCallDecline && pushCallState != .inviteReceived {
-                        Logger.log.i(message: "TxClient:: updateGatewayState() Starting post-attach INVITE timeout for VoIP push call")
+                        Logger.log.scoped(self).i(message: "TxClient:: updateGatewayState() Starting post-attach INVITE timeout for VoIP push call")
                         startInviteTimeout()
                     }
                 }
@@ -1467,7 +1524,7 @@ public class TxClient {
                             } else {
                                 let notRegisteredError = TxError.serverError(reason: .gatewayNotRegistered)
                                 self?.delegate?.onClientError(error: notRegisteredError)
-                                Logger.log.e(message: "TxClient:: updateGatewayState() client not registered")
+                                Logger.log.scoped(self).e(message: "TxClient:: updateGatewayState() client not registered")
                             }
                         }
                     }
@@ -1478,6 +1535,7 @@ public class TxClient {
 
     private func requestGatewayState() {
         let gatewayMessage = GatewayMessage()
+        self.callReportV2.gatewayCheckStarted(id: gatewayMessage.id)
         let message = gatewayMessage.encode() ?? ""
         // Request gateway state
         self.socket?.sendMessage(message: message)
@@ -1498,7 +1556,7 @@ public class TxClient {
               let sessionId = sessionId,
               var hangup = localHangups[callId] else { return }
 
-        Logger.log.i(message: "TxClient:: Sending BYE for locally ended call [\(callId)]")
+        Logger.log.scoped(self).i(message: "TxClient:: Sending BYE for locally ended call [\(callId)]")
         let byeMessage = ByeMessage(sessionId: sessionId,
                                     callId: callId.uuidString,
                                     causeCode: hangup.causeCode)
@@ -1674,7 +1732,7 @@ extension TxClient {
         let codecs = capabilities.codecs
 
         guard !codecs.isEmpty else {
-            Logger.log.w(message: "TxClient:: No audio codecs found")
+            Logger.log.scoped(self).w(message: "TxClient:: No audio codecs found")
             return []
         }
 
@@ -1712,12 +1770,12 @@ extension TxClient {
             // Push flow: currentCallId is the push call_id, callId is the socket callID
             appFacingCallId = currentCallId
             signalingCallId = callId
-            Logger.log.i(message: "TxClient:: Push call ID mapping: app=\(appFacingCallId) -> signaling=\(signalingCallId)")
+            Logger.log.scoped(self).i(message: "TxClient:: Push call ID mapping: app=\(appFacingCallId) -> signaling=\(signalingCallId)")
         } else if let appId = socketToAppCallId[callId], appId != callId {
             // Existing alias mapping learned from the push flow still wins for later socket events.
             appFacingCallId = appId
             signalingCallId = callId
-            Logger.log.i(message: "TxClient:: Push-when-active call ID mapping: app=\(appFacingCallId) -> signaling=\(signalingCallId)")
+            Logger.log.scoped(self).i(message: "TxClient:: Push-when-active call ID mapping: app=\(appFacingCallId) -> signaling=\(signalingCallId)")
         } else {
             // Normal flow: no mismatch
             appFacingCallId = callId
@@ -1762,12 +1820,12 @@ extension TxClient {
         call.inviteCustomHeaders = customHeaders
         self.calls[appFacingCallId] = call
         // propagate the incoming call to the App
-        Logger.log.i(message: "TxClient:: push flow createIncomingCall \(call)")
+        Logger.log.scoped(self).i(message: "TxClient:: push flow createIncomingCall \(call)")
 
         currentCallId = appFacingCallId
         
         if isAttach {
-            Logger.log.i(message: "TxClient :: Attaching Call....")
+            Logger.log.scoped(self).i(message: "TxClient :: Attaching Call....")
             // ATTACH is another valid server response to an answered push.
             // Resolve only the action whose app-facing UUID maps to this call.
             let pendingAnswer = takePendingCallKitAnswer(for: appFacingCallId)
@@ -1839,10 +1897,18 @@ extension TxClient {
         FileLogger.isCallFromPush = true
 
         if(rtc_id == nil){
-            Logger.log.e(message: "TxClient:: processVoIPNotification - pushMetaData is empty")
+            Logger.log.scoped(self).e(message: "TxClient:: processVoIPNotification - pushMetaData is empty")
             throw TxError.clientConfigurationFailed(reason: .voiceSdkIsRequired)
         }
 
+        reportPushAttachTerminal("push_attach_failed", reason: "superseded")
+        callReportV2.configure(txConfig, environment: serverConfiguration.environment == .production ? "production" : "development")
+        v2PushOrigin = UUID().uuidString.lowercased()
+        v2PushCallId = (pushMetaData["call_id"] as? String).flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
+        if let callId = v2PushCallId, let origin = v2PushOrigin { callReportV2.emitPushReceipts(callId: callId, originId: origin) }
+        var v2Fields: [String: Any] = [:]
+        v2Fields["call_id"] = v2PushCallId; v2Fields["origin_id"] = v2PushOrigin
+        callReportV2.nativeFact("push_metadata_processed", fields: v2Fields)
         self.pushMetaData = pushMetaData
         pruneCompletedOrExpiredPendingCallKitAnswers()
 
@@ -1863,7 +1929,7 @@ extension TxClient {
 
         // Tear down the previous push before storing the new push state.
         if noActiveCalls && isConnected() {
-            Logger.log.i(message: "TxClient:: processVoIPNotification - No Active Calls disconnect")
+            Logger.log.scoped(self).i(message: "TxClient:: processVoIPNotification - No Active Calls disconnect")
             self.disconnect()
         }
 
@@ -1881,7 +1947,7 @@ extension TxClient {
         
         if noActiveCalls {
             do {
-                Logger.log.i(message: "TxClient:: No Active Calls - Only connecting socket, not logging in")
+                Logger.log.scoped(self).i(message: "TxClient:: No Active Calls - Only connecting socket, not logging in")
                 // Only initiate socket connection, don't login yet
                 try self.connectSocketOnly(serverConfiguration: pushServerConfiguration)
                 
@@ -1908,10 +1974,10 @@ extension TxClient {
                                                pushDeviceToken: self.storedTxConfig?.pushNotificationConfig?.pushDeviceToken)
                     self.currentCallId = callUUID
                 } else {
-                    Logger.log.e(message: "TxClient:: processVoIPNotification - Invalid call_id or socket. Cannot create call object.")
+                    Logger.log.scoped(self).e(message: "TxClient:: processVoIPNotification - Invalid call_id or socket. Cannot create call object.")
                 }
             } catch let error {
-                Logger.log.e(message: "TxClient:: push flow connect error \(error.localizedDescription)")
+                Logger.log.scoped(self).e(message: "TxClient:: push flow connect error \(error.localizedDescription)")
             }
         }
 
@@ -1920,11 +1986,12 @@ extension TxClient {
 
     /// To receive INVITE message after Push Noficiation is Received. Send attachCall Command
     fileprivate func sendAttachCall() {
-        Logger.log.e(message: "TxClient:: PN Recieved.. Sending reattach call ")
+        Logger.log.scoped(self).e(message: "TxClient:: PN Recieved.. Sending reattach call ")
         let pushProvider = self.txConfig?.pushNotificationConfig?.pushNotificationProvider
         let attachMessage = AttachCallMessage(pushNotificationProvider: pushProvider,pushEnvironment:self.txConfig?.pushEnvironment)
         let message = attachMessage.encode() ?? ""
         attachCallId = attachMessage.id
+        if self.socket?.isConnected == true { reportPushAttachStarted(requestId: attachMessage.id) }
         self.socket?.sendMessage(message: message)
     }
 }
@@ -1934,27 +2001,29 @@ extension TxClient {
 
     /// Select the internal earpiece as the audio output
     public func setEarpiece() {
-        Logger.log.i(message: "[ACM_RESET] TxClient:: setEarpiece() called")
+        callReportV2.nativeFact("audio_output_requested", fields: ["output": "earpiece"])
+        Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: setEarpiece() called")
         do {
             let audioSession = AVAudioSession.sharedInstance()
             try audioSession.overrideOutputAudioPort(.none)
             _isSpeakerEnabled = false
-            Logger.log.i(message: "[ACM_RESET] TxClient:: Earpiece set successfully, _isSpeakerEnabled: \(_isSpeakerEnabled)")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Earpiece set successfully, _isSpeakerEnabled: \(_isSpeakerEnabled)")
         } catch let error {
-            Logger.log.e(message: "[ACM_RESET] TxClient:: Error setting Earpiece \(error)")
+            Logger.log.scoped(self).e(message: "[ACM_RESET] TxClient:: Error setting Earpiece \(error)")
         }
     }
 
     /// Select the speaker as the audio output
     public func setSpeaker() {
-        Logger.log.i(message: "[ACM_RESET] TxClient:: setSpeaker() called")
+        callReportV2.nativeFact("speakerphone_requested", fields: ["enabled": true])
+        Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: setSpeaker() called")
         do {
             let audioSession = AVAudioSession.sharedInstance()
             try audioSession.overrideOutputAudioPort(.speaker)
             _isSpeakerEnabled = true
-            Logger.log.i(message: "[ACM_RESET] TxClient:: Speaker set successfully, _isSpeakerEnabled: \(_isSpeakerEnabled)")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] TxClient:: Speaker set successfully, _isSpeakerEnabled: \(_isSpeakerEnabled)")
         } catch let error {
-            Logger.log.e(message: "[ACM_RESET] TxClient:: Error setting Speaker \(error)")
+            Logger.log.scoped(self).e(message: "[ACM_RESET] TxClient:: Error setting Speaker \(error)")
         }
     }
 }
@@ -1963,7 +2032,7 @@ extension TxClient {
 extension TxClient: CallProtocol {
 
     func callStateUpdated(call: Call) {
-        Logger.log.i(message: "TxClient:: callStateUpdated()")
+        Logger.log.scoped(self).i(message: "TxClient:: callStateUpdated()")
         call.onInboundRtpSample = { [weak self, weak call] _, packetsReceived in
             guard let self = self, let call = call else { return }
             self.signalingHealthMonitor.inboundRtpSampleReceived(packetsReceived, for: call)
@@ -1978,7 +2047,7 @@ extension TxClient: CallProtocol {
         // Remove call if it has ended
         if case .DONE = call.callState,
            let callId = call.callInfo?.callId {
-            Logger.log.i(message: "TxClient:: Remove call")
+            Logger.log.scoped(self).i(message: "TxClient:: Remove call")
             if call.endedLocally, case let .DONE(terminationReason) = call.callState {
                 let causeCode = terminationReason?.causeCode
                     .flatMap { CauseCode(rawValue: $0) } ?? .NORMAL_CLEARING
@@ -1992,7 +2061,7 @@ extension TxClient: CallProtocol {
                         || call.socket?.isConnected != true
                 )
                 if localHangups[signalingCallId]?.byePending == true {
-                    Logger.log.i(message: "TxClient:: Stored pending BYE for call [\(signalingCallId)]")
+                    Logger.log.scoped(self).i(message: "TxClient:: Stored pending BYE for call [\(signalingCallId)]")
                 }
                 if localHangupOrder.count > Self.LOCAL_HANGUPS_LIMIT {
                     localHangups.removeValue(forKey: localHangupOrder.removeFirst())
@@ -2044,7 +2113,7 @@ extension TxClient : SocketDelegate {
     /// Thread-safe implementation that prevents EXC_BREAKPOINT crashes by properly managing
     /// the DispatchSourceTimer lifecycle and avoiding double-cancellation.
     func stopReconnectTimeout() {
-        Logger.log.i(message: "Reconnect TimeOut stopped")
+        Logger.log.scoped(self).i(message: "Reconnect TimeOut stopped")
 
         // Always enqueue cancellation. If startReconnectTimeout() was just
         // queued, the serial reconnect queue will create and then cancel it.
@@ -2053,9 +2122,9 @@ extension TxClient : SocketDelegate {
             if let timer = self.reconnectTimeoutTimer {
                 timer.cancel()
                 self.reconnectTimeoutTimer = nil
-                Logger.log.i(message: "Reconnect timeout timer cancelled successfully")
+                Logger.log.scoped(self).i(message: "Reconnect timeout timer cancelled successfully")
             } else {
-                Logger.log.i(message: "Reconnect timeout timer is already nil")
+                Logger.log.scoped(self).i(message: "Reconnect timeout timer is already nil")
             }
         }
     }
@@ -2075,7 +2144,7 @@ extension TxClient : SocketDelegate {
     /// 
     /// Thread-safe implementation that properly manages timer lifecycle to prevent crashes.
     func startReconnectTimeout() {
-        Logger.log.i(message: "Reconnect TimeOut Started")
+        Logger.log.scoped(self).i(message: "Reconnect TimeOut Started")
         
         // Ensure thread safety by dispatching to the reconnect queue
         reconnectQueue.async { [weak self] in
@@ -2092,7 +2161,7 @@ extension TxClient : SocketDelegate {
             timer.schedule(deadline: .now() + (self.txConfig?.reconnectTimeout ?? TxConfig.DEFAULT_TIMEOUT))
             timer.setEventHandler { [weak self] in
                 guard let self = self else { return }
-                Logger.log.i(message: "Reconnect TimeOut : after \(self.txConfig?.reconnectTimeout ?? TxConfig.DEFAULT_TIMEOUT) secs")
+                Logger.log.scoped(self).i(message: "Reconnect TimeOut : after \(self.txConfig?.reconnectTimeout ?? TxConfig.DEFAULT_TIMEOUT) secs")
                 
                 // Execute timeout actions on main queue for UI updates
                 self.updateActiveCallsState(callState: CallState.DONE(reason: nil))
@@ -2121,9 +2190,9 @@ extension TxClient : SocketDelegate {
         if hasActiveCalls {
             updateActiveCallsState(callState: CallState.RECONNECTING(reason: .networkSwitch))
             startReconnectTimeout()
-            Logger.log.i(message: "Reconnect Called : Calls are active")
+            Logger.log.scoped(self).i(message: "Reconnect Called : Calls are active")
         } else if shouldReconnectForPendingBye {
-            Logger.log.i(message: "TxClient:: Reconnecting to deliver pending BYE")
+            Logger.log.scoped(self).i(message: "TxClient:: Reconnecting to deliver pending BYE")
         } else {
             return
         }
@@ -2132,7 +2201,7 @@ extension TxClient : SocketDelegate {
                 if hasActiveCalls {
                     guard let currentCall = self.calls[self.currentCallId] else {
 
-                        Logger.log.e(message: "Current Call not available for ATTACH")
+                        Logger.log.scoped(self).e(message: "Current Call not available for ATTACH")
                         return
                     }
                     currentCall.endForAttachCall()
@@ -2144,14 +2213,14 @@ extension TxClient : SocketDelegate {
                         try self.startConnection(txConfig: txConfig,
                                                  serverConfiguration: self.serverConfiguration)
                     } catch {
-                        Logger.log.e(message: "TxClient:: Pending BYE reconnect failed: \(error.localizedDescription)")
+                        Logger.log.scoped(self).e(message: "TxClient:: Pending BYE reconnect failed: \(error.localizedDescription)")
                     }
                 }
             }else {
-                Logger.log.i(message: "TxClient:: Reconnect Disabled")
+                Logger.log.scoped(self).i(message: "TxClient:: Reconnect Disabled")
             }
         }else {
-            Logger.log.e(message:"TxClient:: Not Reconnecting")
+            Logger.log.scoped(self).e(message:"TxClient:: Not Reconnecting")
         }
     }
 
@@ -2176,7 +2245,7 @@ extension TxClient : SocketDelegate {
     
   
     func onSocketConnected() {
-        Logger.log.i(message: "TxClient:: SocketDelegate onSocketConnected()")
+        Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate onSocketConnected()")
         // A cleanup from an earlier connection got no response, so the next REGED retries it.
         pendingPushCleanup = nil
         isReconnectPendingForCallKitDecline = false
@@ -2184,22 +2253,22 @@ extension TxClient : SocketDelegate {
 
         // Handle push notification flows
         if isCallFromPush {
-            Logger.log.i(message: "TxClient:: Socket connected isCallFromPush == true")
+            Logger.log.scoped(self).i(message: "TxClient:: Socket connected isCallFromPush == true")
             if pendingCallDecline {
-                Logger.log.i(message: "TxClient:: Socket connected for decline_push flow")
+                Logger.log.scoped(self).i(message: "TxClient:: Socket connected for decline_push flow")
                 performLogin(declinePush: true)
                 return
             } else if pendingCallKitAnswer(for: currentCallId) != nil {
                 if pushCallState == .loginSent {
-                    Logger.log.i(message: "TxClient:: Socket connected for answer flow - push login already sent")
+                    Logger.log.scoped(self).i(message: "TxClient:: Socket connected for answer flow - push login already sent")
                 } else {
-                    Logger.log.i(message: "TxClient:: Socket connected for answer flow")
+                    Logger.log.scoped(self).i(message: "TxClient:: Socket connected for answer flow")
                     performLogin(declinePush: false)
                     pushCallState = .loginSent
                 }
                 return
             } else {
-                Logger.log.i(message: "TxClient:: Socket connected from push - logging in immediately")
+                Logger.log.scoped(self).i(message: "TxClient:: Socket connected from push - logging in immediately")
                 performLogin(declinePush: false)
                 pushCallState = .loginSent
                 return
@@ -2208,7 +2277,7 @@ extension TxClient : SocketDelegate {
 
         // Check if there's a pending anonymous login message
         if let pendingMessage = self.pendingAnonymousLoginMessage {
-            Logger.log.i(message: "TxClient:: SocketDelegate onSocketConnected() sending pending anonymous login message")
+            Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate onSocketConnected() sending pending anonymous login message")
             self.socket?.sendMessage(message: pendingMessage.encode())
 
             // Extract target information from the pending message to update AI Assistant Manager
@@ -2235,7 +2304,7 @@ extension TxClient : SocketDelegate {
 
         //Login into the signaling server after the connection is produced.
         if let token = self.txConfig?.token  {
-            Logger.log.i(message: "TxClient:: SocketDelegate onSocketConnected() login with Token")
+            Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate onSocketConnected() login with Token")
             let vertoLogin = LoginMessage(token: token, pushDeviceToken: pushToken,
                                           pushNotificationProvider: pushProvider,
                                           startFromPush: self.isCallFromPush,
@@ -2246,7 +2315,7 @@ extension TxClient : SocketDelegate {
                                           pushWhenActive: self.txConfig?.pushWhenActive ?? false)
             self.socket?.sendMessage(message: vertoLogin.encode())
         } else {
-            Logger.log.i(message: "TxClient:: SocketDelegate onSocketConnected() login with SIP User and Password")
+            Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate onSocketConnected() login with SIP User and Password")
             guard let sipUser = self.txConfig?.sipUser else { return }
             guard let password = self.txConfig?.password else { return }
             let pushToken = self.txConfig?.pushNotificationConfig?.pushDeviceToken
@@ -2266,7 +2335,7 @@ extension TxClient : SocketDelegate {
     
     func onSocketDisconnected(reconnect: Bool, region: Region?) {
         if reconnect {
-            Logger.log.i(message: "TxClient:: SocketDelegate  Reconnecting")
+            Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate  Reconnecting")
             if pendingCallDecline {
                 isReconnectPendingForCallKitDecline = true
             }
@@ -2286,21 +2355,21 @@ extension TxClient : SocketDelegate {
                     }
 
                     guard let reconnectConfig = self.txConfig ?? self.storedTxConfig else {
-                        Logger.log.e(message: "TxClient:: SocketDelegate reconnect skipped - missing config")
+                        Logger.log.scoped(self).e(message: "TxClient:: SocketDelegate reconnect skipped - missing config")
                         self.cleanupPendingCallKitDecline(reason: "decline_push reconnect skipped because config is missing")
                         return
                     }
                     try self.startConnection(txConfig: reconnectConfig, serverConfiguration: updatedServerConfig)
                     self.isReconnectPendingForCallKitDecline = false
                 } catch let error {
-                    Logger.log.e(message: "TxClient:: SocketDelegate reconnect error" + error.localizedDescription)
+                    Logger.log.scoped(self).e(message: "TxClient:: SocketDelegate reconnect error" + error.localizedDescription)
                     self.cleanupPendingCallKitDecline(reason: "decline_push reconnect failed")
                 }
             }
             return
         }
 
-        Logger.log.i(message: "TxClient:: SocketDelegate onSocketDisconnected()")
+        Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate onSocketDisconnected()")
         cleanupPendingCallKitDecline(reason: "socket disconnected before decline_push login completed")
         self.socket = nil
         self.sessionId = nil
@@ -2309,12 +2378,12 @@ extension TxClient : SocketDelegate {
     }
 
     func onSocketError(error: Error) {
-        Logger.log.i(message: "TxClient:: SocketDelegate onSocketError()")
+        Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate onSocketError()")
         if pendingCallDecline && !isReconnectPendingForCallKitDecline {
             cleanupPendingCallKitDecline(reason: "socket error before decline_push login completed")
         }
         self.delegate?.onSocketDisconnected()
-        Logger.log.e(message:"TxClient:: Socket Error" +  error.localizedDescription)
+        Logger.log.scoped(self).e(message:"TxClient:: Socket Error" +  error.localizedDescription)
     }
 
     /**
@@ -2322,7 +2391,7 @@ extension TxClient : SocketDelegate {
      Here we are checking the mesaging
      */
     func onMessageReceived(message: String) {
-        Logger.log.i(message: "TxClient:: SocketDelegate onMessageReceived() message: \(message)")
+        Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate onMessageReceived() message: \(message)")
         
         // Post notification for websocket message capture
         NotificationCenter.default.post(name: .telnyxWebSocketMessageReceived, object: nil, userInfo: ["message": message])
@@ -2343,12 +2412,13 @@ extension TxClient : SocketDelegate {
 
         //Check if server is sending an error code
         if let error = vertoMessage.serverError {
+            if v2AttachRequestId == vertoMessage.id { reportPushAttachTerminal("push_attach_failed", reason: "server_rejected") }
             if attachCallId == vertoMessage.id {
                 stopInviteTimeout()
                 // Call failed from remote end
               if let callId = pushMetaData?["call_id"] as? String,
                 let callUUID = UUID(uuidString: callId) {
-                  Logger.log.i(message: "TxClient:: Attach Call ID \(String(describing: callId))")
+                  Logger.log.scoped(self).i(message: "TxClient:: Attach Call ID \(String(describing: callId))")
                   FileLogger.shared.log("Error Recieved, Remote Call Ended Line 764")
                   // Create a termination reason for the error
                   let terminationReason = CallTerminationReason(cause: "REMOTE_ERROR")
@@ -2374,19 +2444,21 @@ extension TxClient : SocketDelegate {
             if let params = result["params"] as? [String: Any],
                let state = params["state"] as? String,
                let gatewayState = GatewayStates(rawValue: state) {
-                Logger.log.i(message: "GATEWAY_STATE RESULT HERE: \(state)")
+                Logger.log.scoped(self).i(message: "GATEWAY_STATE RESULT HERE: \(state)")
                 self.voiceSdkId = vertoMessage.voiceSdkId
-                Logger.log.i(message: "VDK \(String(describing: vertoMessage.voiceSdkId))")
+                self.callReportV2.context(voiceSdkId: self.voiceSdkId, sessionId: nil)
+                Logger.log.scoped(self).i(message: "VDK \(String(describing: vertoMessage.voiceSdkId))")
                 
                 // Capture call_report_id and voice_sdk_id for SDK call reporting
                 if let callReportId = params["call_report_id"] as? String {
                     self.socket?.callReportId = callReportId
-                    Logger.log.i(message: "TelnyxCallReportCollector: Captured call_report_id from REGED: \(callReportId)")
+                    Logger.log.scoped(self).i(message: "TelnyxCallReportCollector: Captured call_report_id from REGED: \(callReportId)")
                 } else {
-                    Logger.log.w(message: "TelnyxCallReportCollector: No call_report_id found in REGED params: \(params.keys.joined(separator: ", "))")
+                    Logger.log.scoped(self).w(message: "TelnyxCallReportCollector: No call_report_id found in REGED params: \(params.keys.joined(separator: ", "))")
                 }
                 self.socket?.voiceSdkId = vertoMessage.voiceSdkId
                 
+                self.callReportV2.gatewayCheckResult(gatewayState, id: vertoMessage.id)
                 self.updateGatewayState(newState: gatewayState)
               
             }
@@ -2395,7 +2467,7 @@ extension TxClient : SocketDelegate {
             if let disablePushResult = vertoMessage.result {
                 if let message = disablePushResult["message"] as? String {
                     if(vertoMessage.method == .DISABLE_PUSH){
-                        Logger.log.i(message: "DisablePushMessage.DISABLE_PUSH_SUCCESS_MESSAGE")
+                        Logger.log.scoped(self).i(message: "DisablePushMessage.DISABLE_PUSH_SUCCESS_MESSAGE")
                         self.delegate?.onPushDisabled(success: true, message: message)
                     }
                 }
@@ -2415,6 +2487,7 @@ extension TxClient : SocketDelegate {
             guard let sessionId = result["sessid"] as? String else { return }
             //keep the sessionId
             self.sessionId = sessionId
+            self.callReportV2.context(voiceSdkId: self.voiceSdkId, sessionId: sessionId)
             self.delegate?.onSessionUpdated(sessionId: sessionId)
             
         } else {
@@ -2427,7 +2500,7 @@ extension TxClient : SocketDelegate {
             }
             
 
-            Logger.log.i(message: "VDK \(String(describing: vertoMessage.voiceSdkId))")
+            Logger.log.scoped(self).i(message: "VDK \(String(describing: vertoMessage.voiceSdkId))")
 
             //Parse incoming Verto message
             switch vertoMessage.method {
@@ -2455,14 +2528,16 @@ extension TxClient : SocketDelegate {
                         // Only a usable INVITE resolves the pending push flow.
                         // Malformed messages must leave the watchdog armed.
                         if isCallFromPush {
+                            reportPushAttachTerminal("push_attach_succeeded")
                             pushCallState = .inviteReceived
                         }
                         if isWaitingForInviteAfterPush {
-                            Logger.log.i(message: "TxClient:: INVITE received - stopping timeout timer for VoIP push call")
+                            Logger.log.scoped(self).i(message: "TxClient:: INVITE received - stopping timeout timer for VoIP push call")
                             stopInviteTimeout()
                         }
                         
                         self.voiceSdkId = vertoMessage.voiceSdkId
+                        self.callReportV2.context(voiceSdkId: self.voiceSdkId, sessionId: nil)
 
                         let callerName = params["caller_id_name"] as? String ?? ""
                         let callerNumber = params["caller_id_number"] as? String ?? ""
@@ -2470,10 +2545,10 @@ extension TxClient : SocketDelegate {
                         let telnyxLegId = params["telnyx_leg_id"] as? String ?? ""
                         
                         if telnyxSessionId.isEmpty {
-                            Logger.log.w(message: "TxClient:: Telnyx Session ID unavailable on INVITE message")
+                            Logger.log.scoped(self).w(message: "TxClient:: Telnyx Session ID unavailable on INVITE message")
                         }
                         if telnyxLegId.isEmpty {
-                            Logger.log.w(message: "TxClient:: Telnyx Leg ID unavailable on INVITE message")
+                            Logger.log.scoped(self).w(message: "TxClient:: Telnyx Leg ID unavailable on INVITE message")
                         }
                         
                         var customHeaders = [String:String]()
@@ -2484,7 +2559,7 @@ extension TxClient : SocketDelegate {
                                     customHeaders[xHeader.name] = xHeader.value
                                 }
                             } catch {
-                                Logger.log.e(message: "Custom header decoding error: \(error)")
+                                Logger.log.scoped(self).e(message: "Custom header decoding error: \(error)")
                             }
                         }
                         self.createIncomingCall(callerName: callerName,
@@ -2504,7 +2579,7 @@ extension TxClient : SocketDelegate {
 
                     break;
             case .ATTACH:
-                Logger.log.i(message: "Attach Received")
+                Logger.log.scoped(self).i(message: "Attach Received")
                 if let params = vertoMessage.params {
                     guard let sdp = params["sdp"] as? String,
                           let callId = params["callID"] as? String,
@@ -2527,6 +2602,7 @@ extension TxClient : SocketDelegate {
                     stopInviteTimeout()
                     
                     self.voiceSdkId = vertoMessage.voiceSdkId
+                    self.callReportV2.context(voiceSdkId: self.voiceSdkId, sessionId: nil)
 
                     let callerName = params["caller_id_name"] as? String ?? ""
                     let callerNumber = params["caller_id_number"] as? String ?? ""
@@ -2534,10 +2610,10 @@ extension TxClient : SocketDelegate {
                     let telnyxLegId = params["telnyx_leg_id"] as? String ?? ""
                     
                     if telnyxSessionId.isEmpty {
-                        Logger.log.w(message: "TxClient:: Telnyx Session ID unavailable on INVITE message")
+                        Logger.log.scoped(self).w(message: "TxClient:: Telnyx Session ID unavailable on INVITE message")
                     }
                     if telnyxLegId.isEmpty {
-                        Logger.log.w(message: "TxClient:: Telnyx Leg ID unavailable on INVITE message")
+                        Logger.log.scoped(self).w(message: "TxClient:: Telnyx Leg ID unavailable on INVITE message")
                     }
                     
                     var customHeaders = [String:String]()
@@ -2548,11 +2624,11 @@ extension TxClient : SocketDelegate {
                                 customHeaders[xHeader.name] = xHeader.value
                             }
                         } catch {
-                            Logger.log.e(message: "Custom header decoding error: \(error)")
+                            Logger.log.scoped(self).e(message: "Custom header decoding error: \(error)")
                         }
                     }
 
-                    Logger.log.i(message: "isAudioEnabled : \(self.isAudioDeviceEnabled)")
+                    Logger.log.scoped(self).i(message: "isAudioEnabled : \(self.isAudioDeviceEnabled)")
                     self.createIncomingCall(callerName: callerName,
                                             callerNumber: callerNumber,
                                             callId: uuid,
@@ -2576,11 +2652,11 @@ extension TxClient : SocketDelegate {
                 if self.gatewayState == .REGED {
                     self.socket?.sendMessage(message: message)
                 } else {
-                    Logger.log.i(message: "TxClient:: Ignoring PING - not yet authenticated (gateway: \(self.gatewayState))")
+                    Logger.log.scoped(self).i(message: "TxClient:: Ignoring PING - not yet authenticated (gateway: \(self.gatewayState))")
                 }
                 break;
                 default:
-                    Logger.log.i(message: "TxClient:: SocketDelegate Default method")
+                    Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate Default method")
                     break
             }
         }
@@ -2614,7 +2690,7 @@ extension TxClient {
                 options: [.mixWithOthers]
             )
         } catch {
-            Logger.log.e(message: "Failed to set audio session category: \(error)")
+            Logger.log.scoped(self).e(message: "Failed to set audio session category: \(error)")
         }
     }
 
@@ -2636,7 +2712,7 @@ extension TxClient {
         do {
             try rtcAudioSession.setConfiguration(configuration)
         } catch {
-            Logger.log.e(message: "Failed to set RTC audio session configuration: \(error)")
+            Logger.log.scoped(self).e(message: "Failed to set RTC audio session configuration: \(error)")
         }
         
         rtcAudioSession.unlockForConfiguration()
@@ -2652,7 +2728,7 @@ extension TxClient {
             rtcAudioSession.isAudioEnabled = active
             succeeded = true
         } catch {
-            Logger.log.e(message: "Failed to set audio session active: \(error)")
+            Logger.log.scoped(self).e(message: "Failed to set audio session active: \(error)")
         }
         rtcAudioSession.unlockForConfiguration()
         return succeeded

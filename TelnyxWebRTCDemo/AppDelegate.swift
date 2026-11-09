@@ -182,6 +182,10 @@ extension AppDelegate: PKPushRegistryDelegate {
     }
 
     func handleVoIPPushNotification(payload: PKPushPayload) {
+        if let metadata = payload.dictionaryPayload["metadata"] as? [String: Any],
+           let callId = metadata["call_id"] as? String, let uuid = UUID(uuidString: callId) {
+            telnyxClient?.reportVoIPPushReceived(callId: uuid)
+        }
         // Check if this notification should dismiss an existing CallKit call.
         if let aps = payload.dictionaryPayload["aps"] as? [String: Any],
            let alert = aps["alert"] as? String,

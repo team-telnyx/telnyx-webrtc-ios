@@ -1303,3 +1303,37 @@ Questions? Comments? Building something rad? <a href="https://joinslack.telnyx.c
 ## License
 
 [`MIT Licence`](https://github.com/team-telnyx/telnyx-webrtc-ios/blob/main/LICENSE) © [Telnyx](https://github.com/team-telnyx)
+
+
+### Call Report V2 local development
+
+The Android-mirrored iOS V2 adapter is currently a local candidate, not a published SDK feature.
+Link `LocalArtifacts/TelnyxSharedModule.xcframework` using `TELNYX_KMP_LOCAL=1` during
+SwiftPM resolution or CocoaPods installation. The Xcode target includes the Swift adapter;
+direct builds must also link the candidate framework and define `TELNYX_CALL_REPORT_V2`.
+V2 requires iOS 13+; existing iOS 12 and ordinary package builds retain V1 behavior.
+
+```swift
+var config = TxConfig(sipUser: "your-user", password: "your-password")
+config.enableCallReportsV2 = true
+// Development-only local capture; false permits the real telemetry sender.
+config.captureCallReportsV2Only = true
+try client.connect(txConfig: config)
+```
+
+Record actual APNs receipt at the app's PushKit callback, before SDK processing:
+
+```swift
+client.reportVoIPPushReceived(callId: callUUID)
+try client.processVoIPNotification(txConfig: config,
+    serverConfiguration: serverConfig, pushMetaData: metadata)
+```
+
+Only pass the UUID, not the raw push payload, to the receipt hook. Receipt is buffered
+until matching metadata selects the account; this hook does not prove APNs delivery
+when invoked by a test. Initialize the client before calling it. The demo invokes it
+from its real PushKit path. Existing CallKit Answer/End and audio-session integration
+methods produce their own native facts; applications must not synthesize those from call state.
+
+See [implementation, event parity and acceptance boundaries](docs-markdown/call-reports/call-report-v2-ios-android-mirror-2026-11-09.md)
+and [local build/probe instructions](scripts/call-report-v2/README.md).

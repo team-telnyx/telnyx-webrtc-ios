@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        F2CA11010000000000000001 /* CallReportV2.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2CA11020000000000000001 /* CallReportV2.swift */; };
 		14B87E69A3388057D732D5EF /* Pods_TelnyxRTC.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 80349220CA4C22F67427BF9A /* Pods_TelnyxRTC.framework */; };
 		329920ADEE062848FEB12464 /* Pods_TelnyxWebRTCDemo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 86027677A7D2417967A1DD1A /* Pods_TelnyxWebRTCDemo.framework */; };
 		3B0F56CB2C7F15830011A48A /* StatsMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B0F56CA2C7F15830011A48A /* StatsMessage.swift */; };
@@ -242,6 +243,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+        F2CA11020000000000000001 /* CallReportV2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Observability/CallReportV2.swift; sourceTree = "<group>"; };
 		04DF7DC293381F134DD2B457 /* Pods-TelnyxWebRTCDemo.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-TelnyxWebRTCDemo.release.xcconfig"; path = "Target Support Files/Pods-TelnyxWebRTCDemo/Pods-TelnyxWebRTCDemo.release.xcconfig"; sourceTree = "<group>"; };
 		095B627B36C455D921694757 /* Pods-TelnyxRTC-TelnyxRTCTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-TelnyxRTC-TelnyxRTCTests.release.xcconfig"; path = "Target Support Files/Pods-TelnyxRTC-TelnyxRTCTests/Pods-TelnyxRTC-TelnyxRTCTests.release.xcconfig"; sourceTree = "<group>"; };
 		1DFC6708A0B342C3BF91953C /* AnonymousLoginMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnonymousLoginMessage.swift; sourceTree = "<group>"; };
@@ -811,6 +813,7 @@
 				B309D1D425F020A300A2AADF /* Verto */,
 				B3AF248925EE7C0D0062EDA9 /* Services */,
 				020E964F3C1F4B612F677321 /* Security */,
+				F2CA11020000000000000001 /* CallReportV2.swift */,
 				B368BEE025EDDC7D0032AE52 /* TxClient.swift */,
 				B3AF247F25EE7B1F0062EDA9 /* TxClientDelegate.swift */,
 				B3AF248325EE7B6A0062EDA9 /* InternalConfig.swift */,
@@ -1269,6 +1272,7 @@
 				99B6E0012CF547680010CA96 /* DebugReportDataMessage.swift in Sources */,
 				99B6DFF82CF522140010CA96 /* WebRTCStatsEvent.swift in Sources */,
 				B32AE8B326CD4F9200C7C6F4 /* TxServerConfiguration.swift in Sources */,
+				F2CA11010000000000000001 /* CallReportV2.swift in Sources */,
 				B368BEE125EDDC7D0032AE52 /* TxClient.swift in Sources */,
 				D10100000000000000000001 /* SignalingHealthMonitor.swift in Sources */,
 				9925169E2EB00952007B0085 /* SdpUtils.swift in Sources */,

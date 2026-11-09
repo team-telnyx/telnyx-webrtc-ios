@@ -1,0 +1,1080 @@
+import Foundation
+import UIKit
+import Network
+import WebRTC
+#if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+import TelnyxSharedModule
+#endif
+
+/// Thin native ownership adapter. The shared runtime owns schema, capture, metrics and transport.
+/// Absent the explicitly linked local shared artifact (or on iOS 12), V1 remains the only reporter.
+internal enum NativeV2LogCategory { case connection, call, media }
+private struct NativeV2BufferedLog {
+    let level: LogLevel
+    let message: String
+    let category: NativeV2LogCategory
+    let timestamp: String
+}
+
+internal final class CallReportV2 {
+    let sdkInstanceId = UUID().uuidString.lowercased()
+    private let ownerLock = NSRecursiveLock()
+    private var nativeOwner: AnyObject?
+    private var pendingLogs: [NativeV2BufferedLog] = []
+    private var pendingFacts: [(String, [String: Any], String)] = []
+    private var pendingPushReceipts: [(String, String)] = []
+    private var owner: AnyObject? {
+        get { ownerLock.lock(); defer { ownerLock.unlock() }; return nativeOwner }
+        set {
+            ownerLock.lock(); defer { ownerLock.unlock() }
+            nativeOwner = newValue
+            #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+            if #available(iOS 13.0, *), let owner = newValue as? NativeV2Owner {
+                let facts = pendingLogs; pendingLogs.removeAll()
+                for fact in facts { owner.recordLog(fact) }
+                let nativeFacts = pendingFacts; pendingFacts.removeAll()
+                for (fact, fields, timestamp) in nativeFacts { owner.nativeFact(fact, fields: fields, timestamp: timestamp) }
+            }
+            #endif
+        }
+    }
+    func recordLog(level: LogLevel, message: String, category: NativeV2LogCategory) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            guard message.utf8.count <= 64 * 1024 else { return }
+            let fact = NativeV2BufferedLog(level: level, message: message,
+                category: category, timestamp: NativeV2Owner.timestamp())
+            ownerLock.lock(); defer { ownerLock.unlock() }
+            guard telemetryAllowed else { return }
+            if let owner = nativeOwner as? NativeV2Owner { owner.recordLog(fact) }
+            else if pendingLogs.count < 256 { pendingLogs.append(fact) }
+        }
+        #endif
+    }
+    private let sequence = NativeV2Sequence()
+    private var telemetryAllowed = true
+    private var serverDisabled = false
+    private var ownerGeneration = UUID()
+    private var creationDurationMs: Double?
+    private var emittedCreation = false
+    private var emittedCreationStarted = false
+    func created(durationMs: Double) { creationDurationMs = max(0, durationMs) }
+    private func emitCreatedIfNeeded() {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), !emittedCreation, let duration = creationDurationMs,
+           let owner = owner as? NativeV2Owner {
+            emittedCreation = true
+            owner.created(durationMs: duration, sdkId: sdkInstanceId)
+        }
+        #endif
+    }
+    var isEnabled: Bool { owner != nil }
+    var canUpload: Bool {
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let owner = nativeOwner as? NativeV2Owner {
+            return telemetryAllowed && !serverDisabled && !owner.captureOnly
+        }
+        #endif
+        return false
+    }
+    private func disableFromServer(generation: UUID) {
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        guard ownerGeneration == generation else { return }
+        serverDisabled = true; telemetryAllowed = false; pendingLogs.removeAll(); pendingFacts.removeAll(); pendingPushReceipts.removeAll()
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (nativeOwner as? NativeV2Owner)?.stop() }
+        #endif
+        nativeOwner = nil
+    }
+    func pushReceived(callId: String, timestamp: String) {
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        guard telemetryAllowed else { return }
+        if pendingPushReceipts.count == 64 { pendingPushReceipts.removeFirst() }
+        pendingPushReceipts.append((callId, timestamp))
+    }
+    func emitPushReceipts(callId: String, originId: String) {
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        let receipts = pendingPushReceipts.filter { $0.0 == callId }
+        pendingPushReceipts.removeAll { $0.0 == callId }
+        for (_, timestamp) in receipts {
+            nativeFact("push_received", fields: ["call_id": callId, "origin_id": originId, "provider": "apns"], timestamp: timestamp)
+        }
+    }
+    func nativeFact(_ fact: String, fields: [String: Any] = [:], timestamp: String? = nil) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            ownerLock.lock(); defer { ownerLock.unlock() }
+            guard telemetryAllowed else { return }
+            let observedAt = timestamp ?? NativeV2Owner.timestamp()
+            if let owner = nativeOwner as? NativeV2Owner { owner.nativeFact(fact, fields: fields, timestamp: observedAt) }
+            else if pendingFacts.count < 256 { pendingFacts.append((fact, fields, observedAt)) }
+        }
+        #endif
+    }
+
+    func configure(_ config: TxConfig, environment: String) {
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        telemetryAllowed = config.enableCallReportsV2 && !serverDisabled
+        if !telemetryAllowed { pendingLogs.removeAll(); pendingFacts.removeAll(); pendingPushReceipts.removeAll() }
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            if !telemetryAllowed {
+                if let owner = owner as? NativeV2Owner { owner.stop() }
+                owner = nil; return
+            }
+            if let existing = owner as? NativeV2Owner,
+               existing.environment != environment || existing.captureOnly != config.captureCallReportsV2Only || existing.endpointUrl != config.callReportsV2Endpoint || !existing.matchesCredentials(config) {
+                existing.stop(); owner = nil
+            }
+            if owner == nil {
+                ownerGeneration = UUID()
+                let generation = ownerGeneration
+                owner = NativeV2Owner(id: sdkInstanceId, config: config, environment: environment, sequence: sequence,
+                    onDisabled: { [weak self] in self?.disableFromServer(generation: generation) })
+            }
+            if !emittedCreationStarted, let owner = owner as? NativeV2Owner {
+                emittedCreationStarted = true; owner.creationStarted(config)
+            }
+            emitCreatedIfNeeded()
+            (owner as? NativeV2Owner)?.configure(config)
+        }
+        #endif
+    }
+    func capturedFrames(_ completion: @escaping ([String]) -> Void) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let owner = owner as? NativeV2Owner {
+            owner.enqueue { done in owner.runtime.capturedFrames { frames, _ in completion(frames ?? []); done() } }
+            return
+        }
+        #endif
+        completion([])
+    }
+    func signaling(_ text: String, outbound: Bool) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.signaling(text, outbound: outbound) }
+        #endif
+    }
+    func context(voiceSdkId: String?, sessionId: String?) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.context(voiceSdkId: voiceSdkId, sessionId: sessionId) }
+        #endif
+    }
+    func gateway(_ state: GatewayStates) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.gateway(state) }
+        #endif
+    }
+    func gatewayCheckStarted(id: String) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.gatewayCheckStarted(id: id) }
+        #endif
+    }
+    func gatewayCheckResult(_ state: GatewayStates, id: String) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.gatewayCheckResult(state, id: id) }
+        #endif
+    }
+    func inputDevice(id: String, label: String) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.inputDevice(id: id, label: label) }
+        #endif
+    }
+    func network(_ state: NetworkMonitor.NetworkState) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.network(state) }
+        #endif
+    }
+    func outputDevice(id: String, label: String) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.outputDevice(id: id, label: label) }
+        #endif
+    }
+    func ready() {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.clientReady() }
+        #endif
+    }
+    func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String? = nil, sessionId: String? = nil) -> CallReportV2Call {
+        let call = CallReportV2Call()
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let owner = owner as? NativeV2Owner {
+            call.native = owner.begin(id: id, outbound: outbound, reattach: reattach, trickleIce: trickleIce, forceRelay: forceRelay, iceServerCount: iceServerCount, legId: legId, sessionId: sessionId)
+        }
+        #endif
+        return call
+    }
+    func anonymous(environment: String) {
+        guard telemetryAllowed else { return }
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            ownerGeneration = UUID()
+            (owner as? NativeV2Owner)?.stop()
+            owner = NativeV2Owner(id: sdkInstanceId, config: TxConfig(sipUser: "", password: ""),
+                                  environment: environment, sequence: sequence, anonymous: true)
+            emitCreatedIfNeeded()
+        }
+        #endif
+    }
+    func socketStarted(url: URL) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.socketStarted(url: url.absoluteString) }
+        #endif
+    }
+    func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool = false) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            (owner as? NativeV2Owner)?.socketClosed(code: code, local: local, reconnect: reconnect, failed: failed)
+        }
+        #endif
+    }
+    func opened() {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.opened() }
+        #endif
+    }
+    func suspend() {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.suspend() }
+        #endif
+    }
+}
+
+private final class NativeV2Sequence {
+    private let lock = NSLock()
+    private var value: Int64 = 0
+    func next() -> Int64 {
+        lock.lock(); defer { lock.unlock() }
+        value += 1
+        return value
+    }
+}
+
+internal final class CallReportV2Call {
+    fileprivate var native: AnyObject?
+    var isEnabled: Bool { native != nil }
+    func recordLog(level: LogLevel, message: String, media: Bool = false) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let call = native as? NativeV2Call {
+            guard message.utf8.count <= 64 * 1024 else { return }
+            call.owner.recordLog(NativeV2BufferedLog(level: level, message: message,
+                category: media ? .media : .call, timestamp: NativeV2Owner.timestamp()), call: call)
+        }
+        #endif
+    }
+    func nativeFact(_ fact: String, fields: [String: Any]) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let call = native as? NativeV2Call { call.owner.nativeFact(fact, fields: fields, call: call) }
+        #endif
+    }
+    func bind(legId: String?, sessionId: String?) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let call = native as? NativeV2Call {
+            call.owner.enqueue { done in
+                if let legId = legId { call.legId = legId }
+                if let sessionId = sessionId { call.sessionId = sessionId }
+                done()
+            }
+        }
+        #endif
+    }
+    func milestone(_ milestone: CallTimingMilestone, elapsed: Double) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.milestone(milestone, elapsed: elapsed) }
+        #endif
+    }
+    func candidate(_ candidate: RTCIceCandidate, remote: Bool = false) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.candidate(candidate, remote: remote) }
+        #endif
+    }
+    func warning(code: Double, name: String) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let call = native as? NativeV2Call {
+            let timestamp = NativeV2Owner.timestamp()
+            call.owner.enqueue { done in
+                call.owner.observe(EventPayload.CallWarning(value: CallWarningPayload(code: code, name: name, metric: nil, value: nil, threshold: nil, extra: nil)),
+                    call: call, timestamp: timestamp, done: done)
+            }
+        }
+        #endif
+    }
+    func iceState(_ state: RTCIceConnectionState) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.iceState(state) }
+        #endif
+    }
+    func state(_ state: CallState) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.state(state) }
+        #endif
+    }
+    func start(peer: RTCPeerConnection?) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.start(peer) }
+        #endif
+    }
+    /// Final statistics are requested before disposal. A 500ms bound keeps teardown nonblocking.
+    func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool = false, completion: @escaping () -> Void) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let native = native as? NativeV2Call {
+            native.finish(peer: peer, reason: reason, local: local, completion: completion)
+            return
+        }
+        #endif
+        completion()
+    }
+}
+
+internal enum NativeV2MediaSnapshot {
+    static func fields(_ rows: [String: [String: Any]]) -> [String: Any] {
+        func audio(_ row: [String: Any]) -> Bool { (row["kind"] as? String ?? row["mediaType"] as? String) == "audio" }
+        let inbound = rows.values.first { $0["type"] as? String == "inbound-rtp" && audio($0) }
+        let outbound = rows.values.first { $0["type"] as? String == "outbound-rtp" && audio($0) }
+        let transport = rows.values.first { $0["type"] as? String == "transport" }
+        let pair = (transport?["selectedCandidatePairId"] as? String).flatMap { rows[$0] }
+        var result: [String: Any] = [:]
+        for (name, stream) in [("codec_in", inbound), ("codec_out", outbound)] {
+            guard let id = stream?["codecId"] as? String, let row = rows[id], let mime = row["mimeType"] as? String,
+                  let clock = row["clockRate"] as? NSNumber, let channels = row["channels"] as? NSNumber,
+                  let pt = row["payloadType"] as? NSNumber else { continue }
+            var codec: [String: Any] = ["mime_type": mime, "clock_rate": clock, "channels": channels, "payload_type": pt]
+            codec["sdp_fmtp_line"] = row["sdpFmtpLine"] as? String
+            result[name] = codec
+        }
+        for (name, key) in [("local_candidate", "localCandidateId"), ("remote_candidate", "remoteCandidateId")] {
+            guard let id = pair?[key] as? String, let row = rows[id],
+                  let type = row["candidateType"] as? String, ["host", "srflx", "prflx", "relay"].contains(type),
+                  let proto = row["protocol"] as? String, ["udp", "tcp"].contains(proto.lowercased()) else { continue }
+            var candidate: [String: Any] = ["candidate_type": type, "protocol": proto.lowercased()]
+            for field in ["address", "port", "priority", "foundation", "url"] { candidate[field] = row[field] }
+            result[name] = candidate
+        }
+        if let state = transport?["dtlsState"] as? String, ["new", "connecting", "connected", "closed", "failed"].contains(state) { result["dtls_state"] = state }
+        result["srtp_cipher"] = transport?["srtpCipher"] as? String
+        result["dtls_version"] = transport?["dtlsVersion"] as? String
+        result["sending"] = outbound?["active"] as? Bool
+        return result
+    }
+}
+
+#if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+@available(iOS 13.0, *)
+private final class NativeV2Owner {
+    let runtime: V2Runtime
+    let environment: String
+    let captureOnly: Bool
+    let endpointUrl: String?
+    private let credentialIdentity: [String: String]
+    func matchesCredentials(_ config: TxConfig) -> Bool { credentialIdentity == Self.credentials(config) }
+    private static func credentials(_ config: TxConfig) -> [String: String] {
+        if let token = config.token { return ["token": token] }
+        return ["login": config.sipUser ?? "", "password": config.password ?? ""]
+    }
+    private let queue = DispatchQueue(label: "com.telnyx.v2.native-owner")
+    private var pending: [(@escaping () -> Void) -> Void] = []
+    private var busy = false
+    private let ingressLock = NSLock()
+    private var ingressDrops: Int64 = 0
+    private var stopped = false
+    private var loginType: LoginType
+    private var generation: Int64 = 0
+    private var voiceSdkId: String?
+    private var sessionId: String?
+    private var socketUrl = ""
+    private var socketStartedAt = ProcessInfo.processInfo.systemUptime
+    private var socketOpenedAt: Double?
+    private var socketAttempt = 0.0
+    private var loginMethod: LoginMethod?
+    private var loginStartedAt = ProcessInfo.processInfo.systemUptime
+    private var ready = false
+    private var loginAttempt = 0.0
+    private var previousGateway: GatewayState?
+    private var sawNetwork = false
+    private let pathMonitor = NWPathMonitor()
+    private var lastOutputId: String?
+    private var lastInputId: String?
+    private var lastInputInventory: [String: String]?
+    private var gatewayCheckId: String?
+    private var gatewayCheckAt = ProcessInfo.processInfo.systemUptime
+    private var gatewayCheckNumber = 0.0
+    private var loginSucceeded = false
+    private var loginSucceededAt: Double?
+    private var pendingPush: (callId: String, origin: String, requestId: String?)?
+    private var lastPermission: AVAudioSession.RecordPermission?
+    private var loginRequestId: String?
+    private var appState: AppState?
+    private var appObservers: [NSObjectProtocol] = []
+
+    init?(id: String, config: TxConfig, environment: String, sequence: NativeV2Sequence, anonymous: Bool = false, onDisabled: (() -> Void)? = nil) {
+        self.environment = environment
+        self.credentialIdentity = Self.credentials(config)
+        self.endpointUrl = config.callReportsV2Endpoint
+        self.captureOnly = anonymous || config.captureCallReportsV2Only
+        loginType = anonymous ? .anonymous : (config.token == nil ? ((config.sipUser ?? "").hasPrefix("gencred") ? .gencred : .sipCredentials) : .token)
+        let client = ClientInfo(environment: environment == "production" ? .production : .development,
+            sdk: .ios, sdk_version: Message.SDK_VERSION, os: .ios,
+            os_version: ProcessInfo.processInfo.operatingSystemVersionString,
+            user_agent: Message.USER_AGENT, browser: nil)
+        guard let runtime = try? AppleV2RuntimeFactory.shared.createWithServerGate(sdkInstanceId: id, client: client,
+            loginType: loginType, captureOnly: anonymous || config.captureCallReportsV2Only,
+            enabled: config.enableCallReportsV2, onFrame: { print($0) },
+            sequenceProvider: { KotlinLong(longLong: sequence.next()) }, endpointUrl: config.callReportsV2Endpoint, onDisabledByServer: onDisabled) else { return nil }
+        self.runtime = runtime
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self = self else { return }
+            let type: NetworkChangedPayloadNetworkType
+            if path.status != .satisfied { type = .none }
+            else if path.usesInterfaceType(.wifi) { type = .wifi }
+            else if path.usesInterfaceType(.cellular) { type = .cellular }
+            else if path.usesInterfaceType(.wiredEthernet) { type = .ethernet }
+            else { type = .unknown }
+            self.network(type: type, online: path.status == .satisfied)
+        }
+        pathMonitor.start(queue: queue)
+        for (name, state) in [(UIApplication.didEnterBackgroundNotification, AppState.background),
+                              (UIApplication.willEnterForegroundNotification, AppState.foreground)] {
+            appObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                guard let self = self else { return }
+                let timestamp = Self.timestamp()
+                self.enqueue { done in
+                    if state == .foreground { self.samplePermission() }
+                    let previous = self.appState; self.appState = state
+                    self.observe(EventPayload.AppStateChanged(value: AppStateChangedPayload(state: state,
+                        previous_state: previous, extra: nil)), timestamp: timestamp, done: done)
+                }
+            })
+        }
+    }
+    var isCollecting: Bool { ingressLock.lock(); defer { ingressLock.unlock() }; return !stopped }
+    func nativeFact(_ fact: String, fields: [String: Any], call: NativeV2Call? = nil, timestamp: String? = nil) {
+        var details = fields
+        details["fact"] = fact; details["fact_version"] = 1; details["source"] = "ios_sdk"
+        details["scope"] = call == nil ? "app" : "call"
+        guard let data = try? JSONSerialization.data(withJSONObject: details),
+              let json = String(data: data, encoding: .utf8),
+              let payload = try? AppleV2Values.shared.nativeFact(json: json) else { return }
+        let timestamp = timestamp ?? Self.timestamp()
+        enqueue { done in self.observe(payload, call: call, timestamp: timestamp, done: done) }
+    }
+    private func samplePermission() {
+        sampleDevices()
+        let permission = AVAudioSession.sharedInstance().recordPermission
+        guard lastPermission != permission else { return }
+        lastPermission = permission
+        let status: String
+        switch permission { case .granted: status = "granted"; case .denied: status = "denied"; default: status = "undetermined" }
+        var fields: [String: Any] = ["status": status]
+        if permission != .undetermined { fields["granted"] = permission == .granted }
+        nativeFact("microphone_permission_observed", fields: fields)
+    }
+    private func sampleDevices() {
+        guard let inputs = AVAudioSession.sharedInstance().availableInputs else { return }
+        let inventory = Dictionary(inputs.map { ($0.uid, $0.portName) }, uniquingKeysWith: { first, _ in first })
+        guard inventory != lastInputInventory else { return }
+        let previous = lastInputInventory ?? [:]; lastInputInventory = inventory
+        let listed: (String, String) -> ListedDevice = { ListedDevice(id: $0, label: $1, kind: .audioinput) }
+        let devices = inventory.keys.sorted().map { listed($0, inventory[$0]!) }
+        let added = inventory.keys.sorted().filter { previous[$0] == nil }.map { listed($0, inventory[$0]!) }
+        let removed = previous.keys.sorted().filter { inventory[$0] == nil }.map { listed($0, previous[$0]!) }
+        let timestamp = Self.timestamp()
+        enqueue { done in self.observe(EventPayload.DeviceListChanged(value: DeviceListChangedPayload(devices: devices,
+            added: added, removed: removed, extra: nil)), timestamp: timestamp, done: done) }
+    }
+    /// Preserve host callback order without unbounded tasks. This is not a delivery/retry queue.
+    func enqueue(_ operation: @escaping (@escaping () -> Void) -> Void) {
+        ingressLock.lock()
+        guard !stopped else { ingressLock.unlock(); return }
+        guard pending.count < 256 else {
+            ingressDrops += 1
+            stopped = true
+            pending.removeAll()
+            ingressLock.unlock()
+            // Dropping an account-change fact must never leave the old authenticated sender live.
+            pathMonitor.cancel()
+            appObservers.forEach { NotificationCenter.default.removeObserver($0) }
+            runtime.shutdown { _ in }
+            print("[CR2 telemetry] native ingress overflow; reporting stopped")
+            return
+        }
+        pending.append(operation)
+        let shouldStart = !busy
+        busy = true
+        ingressLock.unlock()
+        if shouldStart { queue.async { self.drain() } }
+    }
+    private func drain() {
+        ingressLock.lock()
+        guard !pending.isEmpty else { busy = false; ingressLock.unlock(); return }
+        let next = pending.removeFirst()
+        ingressLock.unlock()
+        next { self.queue.async { self.drain() } }
+    }
+    func stop() {
+        pathMonitor.cancel()
+        ingressLock.lock(); stopped = true; pending.removeAll(); ingressLock.unlock()
+        appObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        runtime.shutdown { _ in }
+    }
+    func recordLog(_ fact: NativeV2BufferedLog, call: NativeV2Call? = nil) {
+        let level: LogEntryLevel
+        switch fact.level {
+        case .error: level = .error
+        case .warning: level = .warn
+        case .stats, .verto: level = .debug
+        case .none: return
+        default: level = .info
+        }
+        let category: LogCategory
+        switch fact.category { case .connection: category = .connection; case .call: category = .call; case .media: category = .media }
+        enqueue { done in
+            if fact.level == .error {
+                let error = ErrorInfo(name: "NativeSDKError", message: fact.message, code: nil, server_code: nil, server_message: nil, stack: nil)
+                self.observe(EventPayload.Error(value: ErrorPayload.Sdk(error: error, is_fatal: false, details: nil, extra: nil)),
+                    call: call, timestamp: fact.timestamp) {
+                    self.observe(EventPayload.Logs(value: TelnyxSharedModule.LogEntry(level: level, category: category,
+                        message: fact.message, details: nil, extra: nil)), call: call, timestamp: fact.timestamp, done: done)
+                }
+                return
+            }
+            self.observe(EventPayload.Logs(value: TelnyxSharedModule.LogEntry(level: level, category: category,
+                message: fact.message, details: nil, extra: nil)), call: call, timestamp: fact.timestamp, done: done)
+        }
+    }
+    func creationStarted(_ config: TxConfig) {
+        let type: SdkOptionsLoginType = config.token != nil ? .token : ((config.sipUser ?? "").hasPrefix("gencred") ? .gencred : .sipCredentials)
+        let options = SdkOptions(login: config.sipUser, debug: config.debug, login_type: type,
+            explicit_rtc_provided: false, use_canary: nil, skip_trailing: false, region: nil,
+            keep_connection_alive_on_socket_close: nil, hangup_on_before_unload: nil,
+            trickle_ice: config.useTrickleIce, prefetch_ice_candidates: nil,
+            force_relay_candidate: KotlinBoolean(bool: config.forceRelayCandidate), muted_mic_on_start: nil,
+            push_when_active: KotlinBoolean(bool: config.pushWhenActive), early_sdp_answer: nil,
+            media_permissions_recovery: nil, ice_servers: [], custom_ice_servers: false,
+            push_provider: config.pushNotificationConfig == nil ? .none : .apns, log_level: .info,
+            telemetry_enabled: !captureOnly)
+        let timestamp = Self.timestamp()
+        enqueue { done in self.observe(EventPayload.SdkCreationStarted(value: SdkCreationStartedPayload(
+            options: options, raw_client_options: [:], extra: nil)), timestamp: timestamp, done: done) }
+    }
+    func created(durationMs: Double, sdkId: String) {
+        let timestamp = Self.timestamp()
+        enqueue { done in self.observe(EventPayload.SdkCreated(value: SdkCreatedPayload(
+            creation_duration_ms: durationMs, sdk_instances: [sdkId], extra: nil)), timestamp: timestamp, done: done) }
+    }
+    func gateway(_ state: GatewayStates) {
+        let mapped: GatewayState
+        switch state {
+        case .UNREGED: mapped = .unreged
+        case .TRYING: mapped = .trying
+        case .REGISTER: mapped = .register_
+        case .REGED: mapped = .reged
+        case .UNREGISTER: mapped = .unregister
+        case .FAILED: mapped = .failed
+        case .FAIL_WAIT: mapped = .failWait
+        case .EXPIRED: mapped = .expired
+        case .NOREG: mapped = .noreg
+        }
+        let timestamp = Self.timestamp()
+        enqueue { done in
+            let previous = self.previousGateway; self.previousGateway = mapped
+            self.observe(EventPayload.GatewayState(value: GatewayStatePayload(state: mapped,
+                raw_state: state.rawValue, previous_state: previous, extra: nil)), timestamp: timestamp, done: done)
+        }
+    }
+    private static func gatewayState(_ state: GatewayStates) -> GatewayState {
+        switch state {
+        case .UNREGED: return .unreged
+        case .TRYING: return .trying
+        case .REGISTER: return .register_
+        case .REGED: return .reged
+        case .UNREGISTER: return .unregister
+        case .FAILED: return .failed
+        case .FAIL_WAIT: return .failWait
+        case .EXPIRED: return .expired
+        case .NOREG: return .noreg
+        }
+    }
+    func gatewayCheckStarted(id: String) {
+        let timestamp = Self.timestamp(); let observedAt = ProcessInfo.processInfo.systemUptime
+        enqueue { done in
+            self.gatewayCheckId = id; self.gatewayCheckAt = observedAt; self.gatewayCheckNumber += 1
+            self.observe(EventPayload.GatewayCheckStarted(value: GatewayCheckStartedPayload(
+                check_number: self.gatewayCheckNumber, extra: nil)), timestamp: timestamp, done: done)
+        }
+    }
+    func gatewayCheckResult(_ state: GatewayStates, id: String) {
+        let timestamp = Self.timestamp(); let observedAt = ProcessInfo.processInfo.systemUptime
+        enqueue { done in
+            guard self.gatewayCheckId == id else { done(); return }
+            self.gatewayCheckId = nil
+            self.observe(EventPayload.GatewayCheckSucceeded(value: GatewayCheckSucceededPayload(
+                check_number: self.gatewayCheckNumber, state: Self.gatewayState(state), raw_state: state.rawValue,
+                response_time_ms: max(0, observedAt - self.gatewayCheckAt) * 1000, extra: nil)), timestamp: timestamp, done: done)
+        }
+    }
+    func inputDevice(id: String, label: String) {
+        let timestamp = Self.timestamp()
+        enqueue { done in
+            guard self.lastInputId != id else { done(); return }; self.lastInputId = id
+            self.observe(EventPayload.InputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
+                device_count: nil, extra: nil)), timestamp: timestamp, done: done)
+        }
+    }
+    func network(_ state: NetworkMonitor.NetworkState) {
+        let mapped: NetworkChangedPayloadNetworkType
+        switch state {
+        case .wifi: mapped = .wifi
+        case .cellular: mapped = .cellular
+        case .vpn: mapped = .vpn
+        case .noConnection: mapped = .none
+        }
+        network(type: mapped, online: state != .noConnection)
+    }
+    private func network(type: NetworkChangedPayloadNetworkType, online: Bool) {
+        let timestamp = Self.timestamp()
+        enqueue { done in
+            let initial = !self.sawNetwork; self.sawNetwork = true
+            self.observe(EventPayload.NetworkChanged(value: NetworkChangedPayload(initial: initial,
+                network_type: type, online: online, effective_type: nil,
+                downlink_mbps: nil, extra: nil)), timestamp: timestamp, done: done)
+        }
+    }
+    func outputDevice(id: String, label: String) {
+        let timestamp = Self.timestamp()
+        enqueue { done in
+            self.sampleDevices()
+            guard self.lastOutputId != id else { done(); return }
+            self.lastOutputId = id
+            self.observe(EventPayload.OutputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
+                device_count: nil, extra: nil)), timestamp: timestamp, done: done)
+        }
+    }
+    func socketStarted(url: String) {
+        let timestamp = Self.timestamp()
+        let observedAt = ProcessInfo.processInfo.systemUptime
+        enqueue { done in
+            self.socketUrl = url; self.socketStartedAt = observedAt; self.socketOpenedAt = nil
+            self.socketAttempt += 1; self.ready = false
+            self.observe(EventPayload.SocketConnectStarted(value: SocketConnectStartedPayload(
+                url: url, final_url: url, region: nil, rtc_ip: nil, rtc_port: nil,
+                use_canary_server: false, skip_last_voice_sdk_id: false, skip_trailing: false,
+                resume_voice_sdk_id: nil, is_reconnect: self.socketAttempt > 1, extra: nil)), timestamp: timestamp, done: done)
+        }
+    }
+    func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool) {
+        let timestamp = Self.timestamp()
+        let observedAt = ProcessInfo.processInfo.systemUptime
+        enqueue { done in
+            if failed {
+                self.observe(EventPayload.SocketFailed(value: SocketFailedPayload(
+                    error: CodedErrorInfo(name: "WebSocketError", message: "Signaling socket failed", code: "socket_error",
+                        server_code: nil, server_message: nil, stack: nil),
+                    close_code: code.map { KotlinDouble(double: Double($0)) }, attempt: self.socketAttempt,
+                    will_retry: reconnect, extra: nil)), timestamp: timestamp, done: done)
+            } else {
+                self.observe(EventPayload.SocketClosed(value: SocketClosedPayload(
+                    close_code: code.map { KotlinDouble(double: Double($0)) }, reason: nil,
+                    closed_by: local ? .client : .server,
+                    open_duration_ms: self.socketOpenedAt.map { max(0, observedAt - $0) * 1000 } ?? 0,
+                    will_reconnect: KotlinBoolean(bool: reconnect), extra: nil)), timestamp: timestamp, done: done)
+            }
+        }
+    }
+    func opened() {
+        let timestamp = Self.timestamp()
+        let observedAt = ProcessInfo.processInfo.systemUptime
+        enqueue { done in
+            self.generation += 1
+            self.sessionId = nil
+            self.runtime.updateSignalingContext(generation: KotlinLong(longLong: self.generation),
+                voiceSdkId: self.voiceSdkId, serverSessionId: nil, loginType: self.loginType) { _ in
+                    self.socketOpenedAt = observedAt
+                    self.observe(EventPayload.SocketConnected(value: SocketConnectedPayload(
+                        url: self.socketUrl, final_url: self.socketUrl, region: nil, rtc_ip: nil, rtc_port: nil,
+                        use_canary_server: false, skip_last_voice_sdk_id: false, skip_trailing: false,
+                        resume_voice_sdk_id: nil, connect_duration_ms: max(0, observedAt - self.socketStartedAt) * 1000,
+                        extra: nil)), timestamp: timestamp, done: done)
+                }
+        }
+    }
+    func configure(_ config: TxConfig) {
+        enqueue { done in
+            self.samplePermission()
+            self.loginType = config.token == nil ? ((config.sipUser ?? "").hasPrefix("gencred") ? .gencred : .sipCredentials) : .token
+            let credentials: [String: Any]
+            if let token = config.token { credentials = ["login_token": token] }
+            else { credentials = ["login": config.sipUser ?? "", "passwd": config.password ?? ""] }
+            guard config.enableCallReportsV2,
+                  let bytes = try? JSONSerialization.data(withJSONObject: credentials),
+                  let text = String(data: bytes, encoding: .utf8) else {
+                self.runtime.configure(credentials: nil) { _ in done() }; return
+            }
+            self.runtime.updateSignalingContext(generation: self.generation > 0 ? KotlinLong(longLong: self.generation) : nil,
+                voiceSdkId: self.voiceSdkId, serverSessionId: self.sessionId, loginType: self.loginType) { _ in
+                AppleV2Values.shared.configureCredentials(runtime: self.runtime, json: text) { _ in
+                    self.runtime.resumeTelemetry { _ in done() }
+                }
+            }
+        }
+    }
+    func context(voiceSdkId: String?, sessionId: String?) {
+        enqueue { done in
+            if let voiceSdkId = voiceSdkId { self.voiceSdkId = voiceSdkId }
+            if let sessionId = sessionId { self.sessionId = sessionId }
+            self.runtime.updateSignalingContext(generation: self.generation > 0 ? KotlinLong(longLong: self.generation) : nil,
+                voiceSdkId: self.voiceSdkId, serverSessionId: self.sessionId, loginType: self.loginType) { _ in done() }
+        }
+    }
+    func observe(_ payload: EventPayload, call: NativeV2Call? = nil, timestamp: String? = nil, done: @escaping () -> Void) {
+        runtime.observe(payload: payload, timestamp: timestamp, lease: call?.lease, noActiveCall: call == nil,
+            telnyxLegId: call?.legId, telnyxSessionId: call?.sessionId) { _ in done() }
+    }
+    func signaling(_ text: String, outbound: Bool) {
+        // Construct JsonElement entirely in Kotlin: nested JsonObject values bridge to
+        // NSDictionary through generic Swift maps and cannot safely cast back to JsonElement.
+        guard let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = try? AppleV2Values.shared.signalingMessage(json: text, outbound: outbound) else { return }
+        let timestamp = Self.timestamp()
+        if outbound, let method = object["method"] as? String,
+           ["login", "anonymous_login", "telnyx_rtc.login", "telnyx_rtc.anonymous_login"].contains(method),
+           let params = object["params"] as? [String: Any] {
+            let observedAt = ProcessInfo.processInfo.systemUptime
+            let login: LoginMethod
+            if method == "anonymous_login" || method == "telnyx_rtc.anonymous_login" {
+                login = LoginMethod.Anonymous(target_type: params["target_type"] as? String ?? "", target_id: params["target_id"] as? String ?? "")
+            } else if params["login_token"] != nil { login = LoginMethod.Token() }
+            else {
+                let username = params["login"] as? String ?? ""
+                login = username.hasPrefix("gencred") ? LoginMethod.Gencred(username: username) : LoginMethod.SipCredentials(username: username)
+            }
+            enqueue { done in
+                self.loginSucceeded = false; self.loginSucceededAt = nil
+                self.loginMethod = login; self.loginRequestId = object["id"] as? String
+                self.loginStartedAt = observedAt; self.loginAttempt += 1; self.ready = false
+                self.observe(EventPayload.LoginStarted(value: LoginStartedPayload(method: login,
+                    is_reconnect: self.generation > 1, resume_session_id: nil, extra: nil)), timestamp: timestamp, done: done)
+            }
+        }
+        if !outbound, let result = object["result"] as? [String: Any], result["sessid"] is String,
+           let id = object["id"] as? String {
+            let observedAt = ProcessInfo.processInfo.systemUptime
+            enqueue { done in
+                guard id == self.loginRequestId, !self.loginSucceeded, let method = self.loginMethod else { done(); return }
+                self.loginSucceeded = true; self.loginSucceededAt = observedAt; self.loginRequestId = nil
+                self.observe(EventPayload.LoginSucceeded(value: LoginSucceededPayload(method: method,
+                    is_reconnect: self.generation > 1, login_duration_ms: max(0, observedAt - self.loginStartedAt) * 1000,
+                    extra: nil)), timestamp: timestamp, done: done)
+            }
+        }
+        if !outbound, let error = object["error"] as? [String: Any], let id = object["id"] as? String {
+            let code = error["code"].map { String(describing: $0) } ?? "unknown"
+            let message = error["message"] as? String ?? "Signaling request rejected"
+            enqueue { done in
+                if id == self.loginRequestId, let method = self.loginMethod {
+                    self.loginRequestId = nil
+                    self.observe(EventPayload.LoginFailed(value: LoginFailedPayload(method: method,
+                        is_reconnect: self.generation > 1,
+                        error: CodedErrorInfo(name: "LoginError", message: message, code: code, server_code: code,
+                            server_message: nil, stack: nil), will_retry: false, extra: nil)), timestamp: timestamp, done: done)
+                } else if id == self.gatewayCheckId {
+                    self.gatewayCheckId = nil
+                    self.observe(EventPayload.GatewayCheckFailed(value: GatewayCheckFailedPayload(check_number: self.gatewayCheckNumber,
+                        error: ErrorInfo(name: "GatewayError", message: message, code: code, server_code: code,
+                            server_message: nil, stack: nil), will_retry: false, extra: nil)), timestamp: timestamp, done: done)
+                } else { done() }
+            }
+        }
+        enqueue { done in
+            self.observe(payload, timestamp: timestamp, done: done)
+        }
+    }
+    func clientReady() {
+        let timestamp = Self.timestamp()
+        let observedAt = ProcessInfo.processInfo.systemUptime
+        enqueue { done in
+            guard !self.ready, self.loginSucceeded else { done(); return }
+            self.ready = true
+            self.observe(EventPayload.ClientReady(value: ClientReadyPayload(is_reconnect: self.generation > 1,
+                    remote_element_provided: nil, mic_id_provided: false, speaker_id_provided: nil,
+                    reattached_call_ids: [], extra: nil)), timestamp: timestamp) {
+                    self.observe(EventPayload.SessionTimings(value: SessionTimingsPayload(is_reconnect: self.generation > 1,
+                        time_to_ready_ms: max(0, observedAt - self.socketStartedAt) * 1000,
+                        connect_to_ready_ms: max(0, observedAt - self.socketStartedAt) * 1000,
+                        app_wait_ms: nil, socket_connect_ms: self.socketOpenedAt.map { KotlinDouble(double: max(0, $0 - self.socketStartedAt) * 1000) },
+                        login_ms: self.loginSucceededAt.map { KotlinDouble(double: max(0, $0 - self.loginStartedAt) * 1000) },
+                        login_to_ready_ms: self.loginSucceededAt.map { KotlinDouble(double: max(0, observedAt - $0) * 1000) },
+                        socket_attempts: self.socketAttempt, login_attempts: self.loginAttempt,
+                        started_by_push: nil, push_to_ready_ms: nil, extra: nil)), timestamp: timestamp, done: done)
+            }
+        }
+    }
+    func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String?, sessionId: String?) -> NativeV2Call {
+        let call = NativeV2Call(owner: self)
+        call.legId = legId; call.sessionId = sessionId
+        let timestamp = Self.timestamp()
+        enqueue { done in
+            self.runtime.beginCall(callId: id) { lease, _ in
+                call.lease = lease
+                guard lease != nil else { done(); return }
+                let options = CallOptions(direction: outbound ? .outbound : .inbound,
+                    caller_number: nil, caller_name: nil, destination_number: nil,
+                    audio: BooleanOrConstraints.Enabled(value: true), video: BooleanOrConstraints.Enabled(value: false),
+                    trickle_ice: trickleIce, force_relay_candidate: KotlinBoolean(bool: forceRelay), prefetch_ice_candidates: nil,
+                    keep_connection_alive_on_socket_close: nil, custom_ice_servers: false, ice_servers_count: Double(iceServerCount),
+                    use_stereo: nil, use_sdp_as_bandwidth: nil, sdp_as_bandwidth_kbps: nil, preferred_codecs: nil,
+                    custom_header_names: nil, remote_element_provided: nil, local_element_provided: nil,
+                    mic_id_provided: false, speaker_id_provided: nil, camera_id_provided: nil, is_reattach: reattach)
+                self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: options,
+                    raw_call_options: [:], extra: nil)), call: call, timestamp: timestamp, done: done)
+            }
+        }
+        return call
+    }
+    static func timestamp() -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: Date())
+    }
+    func suspend() { enqueue { done in self.runtime.suspendTelemetry { _ in done() } } }
+    deinit {
+        pathMonitor.cancel()
+        appObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        runtime.shutdown { _ in }
+    }
+}
+
+@available(iOS 13.0, *)
+private final class NativeV2Call {
+    let owner: NativeV2Owner
+    var lease: V2CallLease?
+    var legId: String?
+    var sessionId: String?
+    private var previous: TelnyxSharedModule.CallState?
+    private var timing: [CallTimingMilestone: KotlinDouble] = [:]
+    private var timingComplete = false
+    private var iceGeneration = 0.0
+    private let startTime = ProcessInfo.processInfo.systemUptime
+    private var answeredAt: Double?
+    private var lastSampleAt = ProcessInfo.processInfo.systemUptime
+    private var samples = 0.0
+    private var timer: DispatchSourceTimer?
+    private let sampleQueue = DispatchQueue(label: "com.telnyx.v2.stats")
+    private var sampling = false
+    private var previousMedia: [String: Any] = [:]
+    private var finished = false
+    private weak var latestPeer: RTCPeerConnection?
+    init(owner: NativeV2Owner) { self.owner = owner }
+    func candidate(_ candidate: RTCIceCandidate, remote: Bool = false) {
+        let fields = candidate.sdp.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard fields.count >= 8, fields[6] == "typ",
+              let priority = Double(fields[3]), priority.isFinite,
+              let port = Double(fields[5]), port.isFinite else { return }
+        let type: IceCandidateCandidateType
+        switch fields[7] {
+        case "host": type = .host
+        case "srflx": type = .srflx
+        case "prflx": type = .prflx
+        case "relay": type = .relay
+        default: return
+        }
+        let proto: IceCandidateProtocol
+        switch fields[2].lowercased() {
+        case "udp": proto = .udp
+        case "tcp": proto = .tcp
+        default: return
+        }
+        let component: IceCandidatePayloadComponent
+        switch fields[1] { case "1": component = .rtp; case "2": component = .rtcp; default: return }
+        let timestamp = NativeV2Owner.timestamp()
+        owner.enqueue { done in
+            self.owner.observe(EventPayload.IceCandidate(value: IceCandidatePayload(candidate_type: type, protocol: proto,
+                relay_protocol: nil, network_type: nil, foundation: fields[0].replacingOccurrences(of: "candidate:", with: ""),
+                priority: KotlinDouble(double: priority), tcp_type: nil, address: fields[4], port: KotlinDouble(double: port),
+                url: nil, side: remote ? .remote : .local, ice_generation: self.iceGeneration, component: component,
+                since_gathering_started_ms: nil, signaled: nil, extra: nil)), call: self, timestamp: timestamp, done: done)
+        }
+    }
+    func iceState(_ state: RTCIceConnectionState) {
+        let mapped: CallMediaChangedPayloadIceState
+        switch state {
+        case .new: mapped = .theNew
+        case .checking: mapped = .checking
+        case .connected: mapped = .connected
+        case .completed: mapped = .completed
+        case .disconnected: mapped = .disconnected
+        case .failed: mapped = .failed
+        case .closed: mapped = .closed
+        case .count: return
+        @unknown default: return
+        }
+        let timestamp = NativeV2Owner.timestamp()
+        owner.enqueue { done in
+            self.owner.observe(EventPayload.CallMediaChanged(value: CallMediaChangedPayload(changed: [.iceState],
+                codec_in: nil, codec_out: nil, target_bitrate_bps: nil, local_candidate: nil, remote_candidate: nil,
+                previous_local_candidate: nil, previous_remote_candidate: nil, pair_changes: nil, ice_state: mapped,
+                dtls_state: nil, srtp_cipher: nil, dtls_version: nil, sending: nil, input_device: nil,
+                output_device_label: nil, input_device_count: nil, output_device_count: nil,
+                echo_return_loss_db: nil, echo_return_loss_enhancement_db: nil, extra: nil)), call: self,
+                timestamp: timestamp, done: done)
+        }
+    }
+    func milestone(_ milestone: CallTimingMilestone, elapsed: Double) {
+        guard elapsed.isFinite, elapsed >= 0 else { return }
+        let timestamp = NativeV2Owner.timestamp()
+        owner.enqueue { done in
+            self.timing[milestone] = KotlinDouble(double: elapsed)
+            if !self.timingComplete, self.timing[.callActive] != nil, self.timing[.dtlsConnected] != nil {
+                self.timingComplete = true
+                self.emitTimings(complete: true, timestamp: timestamp, done: done)
+            } else { done() }
+        }
+    }
+    private func emitTimings(complete: Bool, timestamp: String, done: @escaping () -> Void) {
+        let t = timing
+        owner.observe(EventPayload.CallTimings(value: CallTimingsPayload(complete: complete,
+            answer_called_ms: t[.answerInitiated], peer_created_ms: t[.peerCreated],
+            media_devices_acquired_ms: t[.mediaDevicesAcquired], peer_setup_complete_ms: t[.peerSetupComplete],
+            sdp_negotiation_started_ms: t[.sdpNegotiationStarted], sdp_local_created_ms: t[.localSdpCreated],
+            local_description_applied_ms: t[.localSdpSet], ice_gathering_started_ms: t[.iceGatheringStarted],
+            sdp_sent_ms: t[.inviteSent] ?? t[.answerSent], first_ice_candidate_ms: t[.firstIceCandidate],
+            first_srflx_or_relay_candidate_ms: t[.firstSrflxRelayCandidate], all_ice_candidates_gathered_ms: t[.iceGatheringComplete],
+            remote_ringing_ms: t[.remoteRinging], early_media_ms: t[.earlyMedia], remote_answered_ms: t[.callAnsweredByRemote],
+            first_remote_track_ms: nil, remote_description_applied_ms: t[.remoteSdpSet], call_active_ms: t[.callActive],
+            ice_connected_ms: t[.iceConnected], dtls_connected_ms: t[.dtlsConnected], first_packet_received_ms: nil,
+            extra: nil)), call: self, timestamp: timestamp, done: done)
+    }
+    func state(_ state: CallState) {
+        let timestamp = NativeV2Owner.timestamp()
+        let observedAt = ProcessInfo.processInfo.systemUptime
+        owner.enqueue { done in
+            let mapped: TelnyxSharedModule.CallState
+            switch state {
+            case .NEW: mapped = .theNew
+            case .CONNECTING: mapped = .requesting
+            case .RINGING: mapped = .ringing
+            case .ACTIVE: mapped = .active; if self.answeredAt == nil { self.answeredAt = observedAt }
+            case .HELD: mapped = .held
+            case .RECONNECTING: mapped = .recovering
+            case .DONE, .DROPPED: mapped = .hangup
+            }
+            let previous = self.previous
+            self.previous = mapped
+            self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: mapped,
+                previous_state: previous, extra: nil)), call: self, timestamp: timestamp, done: done)
+        }
+    }
+    func start(_ peer: RTCPeerConnection?) {
+        sampleQueue.async {
+            guard !self.finished, self.owner.isCollecting, let peer = peer else { return }
+            if let old = self.latestPeer, old !== peer {
+                self.previousMedia = [:]
+                self.owner.enqueue { done in
+                    guard let lease = self.lease else { done(); return }
+                    self.iceGeneration += 1
+                    self.owner.runtime.peerReplaced(lease: lease) { _ in done() }
+                }
+            }
+            self.latestPeer = peer
+            guard self.timer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: self.sampleQueue)
+            timer.schedule(deadline: .now(), repeating: 1)
+            timer.setEventHandler { [weak self] in
+                guard let self = self else { return }
+                guard self.owner.isCollecting else { self.timer?.cancel(); self.timer = nil; return }
+                guard let peer = self.latestPeer, !self.sampling, !self.finished else { return }
+                self.sampling = true
+                peer.statistics { report in self.sampleQueue.async { self.sampling = false; if !self.finished { self.sample(report) } } }
+            }
+            self.timer = timer
+            timer.resume()
+        }
+    }
+    private func sample(_ report: RTCStatisticsReport) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let interval = max(1, (now - lastSampleAt) * 1000)
+        lastSampleAt = now
+        let rows = report.statistics.values
+        let audio = { (stat: RTCStatistics) in (stat.values["kind"] as? String ?? stat.values["mediaType"] as? String) == "audio" }
+        let inbound = rows.first { $0.type == "inbound-rtp" && audio($0) }
+        let outbound = rows.first { $0.type == "outbound-rtp" && audio($0) }
+        let remoteIn = rows.first { $0.type == "remote-inbound-rtp" && audio($0) }
+        let remoteOut = rows.first { $0.type == "remote-outbound-rtp" && audio($0) }
+        let transport = rows.first { $0.type == "transport" }
+        let pairId = transport?.values["selectedCandidatePairId"] as? String
+        let pair = pairId.flatMap { report.statistics[$0] }
+        var numbers: [String: KotlinDouble] = [:]
+        for (prefix, stat) in [("in", inbound), ("out", outbound), ("rin", remoteIn), ("rout", remoteOut), ("pair", pair)] {
+            stat?.values.forEach { key, value in if let value = value as? NSNumber, value.doubleValue.isFinite {
+                numbers[prefix + "." + key] = KotlinDouble(double: value.doubleValue)
+            } }
+        }
+        let timestamp = NativeV2Owner.timestamp()
+        let media = NativeV2MediaSnapshot.fields(report.statistics.mapValues { $0.values.mapValues { $0 as Any } .merging(["type": $0.type], uniquingKeysWith: { _, new in new }) })
+        var changed: [String] = []
+        for (key, change) in [("codec_in", "codec"), ("codec_out", "codec"), ("local_candidate", "candidate_pair"),
+                              ("remote_candidate", "candidate_pair"), ("dtls_state", "dtls_state"), ("srtp_cipher", "dtls_state"), ("dtls_version", "dtls_state"), ("sending", "sending")] {
+            if let value = media[key], !NSDictionary(dictionary: [key: value]).isEqual(to: previousMedia[key].map { [key: $0] } ?? [:]), !changed.contains(change) { changed.append(change) }
+        }
+        if !media.isEmpty && !changed.isEmpty {
+            var payload = media; payload["changed"] = previousMedia.isEmpty ? ["initial"] + changed : changed
+            previousMedia.merge(media, uniquingKeysWith: { _, new in new })
+            if let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8),
+               let event = try? AppleV2Values.shared.mediaChanged(json: json) {
+                owner.enqueue { done in self.owner.observe(event, call: self, timestamp: timestamp, done: done) }
+            }
+        }
+        let snapshot = V2StatsSnapshot(numbers: numbers, pairId: pairId, reportedPairChanges: nil)
+        owner.enqueue { done in
+            guard let lease = self.lease else { done(); return }
+            self.owner.runtime.sampleStatsRecordedAt(lease: lease, snapshot: snapshot, intervalMs: interval, timestamp: timestamp) { recorded, error in
+                if error == nil && recorded?.boolValue == true { self.samples += 1 }; done()
+            }
+        }
+    }
+    func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool = false, completion: @escaping () -> Void) {
+        let endedAt = ProcessInfo.processInfo.systemUptime
+        let timestamp = NativeV2Owner.timestamp()
+        sampleQueue.async {
+            guard !self.finished else { return }
+            self.finished = true
+            self.timer?.cancel(); self.timer = nil
+            var completed = false
+            let finish: (RTCStatisticsReport?) -> Void = { report in
+                self.sampleQueue.async {
+                    guard !completed else { return }; completed = true
+                    if let report = report { self.sample(report) }
+                    self.owner.enqueue { done in
+                        guard let lease = self.lease else { done(); return }
+                        self.owner.runtime.callTotals(lease: lease) { totals, _ in
+                            let zero = CallTotals(in_packets: 0, in_bytes: 0, in_lost: 0, in_discarded: 0,
+                                in_samples: nil, in_concealed_samples: nil, in_concealment_events: nil,
+                                out_packets: 0, out_bytes: 0, out_retransmitted_packets: nil, out_nacks: nil,
+                                remote_lost: nil, rtt_avg_ms: nil, rtt_max_ms: nil, rtcp_rtt_avg_ms: nil, pair_changes: 0)
+                            let now = endedAt
+                            let payload = CallEndedPayload(end_reason: local ? .localHangup : .remoteHangup, cause: reason?.cause,
+                                cause_code: reason?.causeCode.map { KotlinDouble(double: Double($0)) },
+                                sip_code: reason?.sipCode.map { KotlinDouble(double: Double($0)) }, sip_reason: reason?.sipReason,
+                                last_state: self.previous ?? .theNew, answered: self.answeredAt != nil,
+                                duration_ms: (now - self.startTime) * 1000,
+                                talk_ms: self.answeredAt.map { KotlinDouble(double: (now - $0) * 1000) },
+                                metrics_samples: self.samples, totals: totals?.toCallTotals() ?? zero, extra: totals?.toCallEndedExtra())
+                            if !self.timingComplete {
+                                self.emitTimings(complete: false, timestamp: timestamp) {
+                                    self.owner.observe(EventPayload.CallEnded(value: payload), call: self, timestamp: timestamp, done: done)
+                                }
+                            } else {
+                                self.owner.observe(EventPayload.CallEnded(value: payload), call: self, timestamp: timestamp, done: done)
+                            }
+                        }
+                    }
+                    DispatchQueue.main.async(execute: completion)
+                }
+            }
+            if let peer = peer { peer.statistics { finish($0) } } else { finish(nil) }
+            self.sampleQueue.asyncAfter(deadline: .now() + 0.5) { finish(nil) }
+        }
+    }
+    deinit { timer?.cancel() }
+}
+#endif

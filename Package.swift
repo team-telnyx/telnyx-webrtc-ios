@@ -2,6 +2,14 @@
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 
 import PackageDescription
+import Foundation
+
+// Development-only artifact; no package release is required to exercise the integration.
+let localV2 = ProcessInfo.processInfo.environment["TELNYX_KMP_LOCAL"] == "1"
+let localTargets: [Target] = localV2 ? [
+    .binaryTarget(name: "TelnyxSharedModule", path: "LocalArtifacts/TelnyxSharedModule.xcframework")
+] : []
+let localDependencies: [Target.Dependency] = localV2 ? [.target(name: "TelnyxSharedModule")] : []
 
 let package = Package(
     name: "telnyx-webrtc-ios",
@@ -20,10 +28,11 @@ let package = Package(
             dependencies: [
                 .product(name: "Starscream", package: "Starscream"),
                 .product(name: "WebRTC", package: "WebRTC")
-            ],
+            ] + localDependencies,
             path: "TelnyxRTC",
-            resources: [.copy("PrivacyInfo.xcprivacy")]
+            resources: [.copy("PrivacyInfo.xcprivacy")],
+            swiftSettings: localV2 ? [.define("TELNYX_CALL_REPORT_V2")] : []
         )
-    ],
+    ] + localTargets,
     swiftLanguageVersions: [.v5]
 )

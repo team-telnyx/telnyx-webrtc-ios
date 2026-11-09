@@ -9,9 +9,13 @@
 import Foundation
 import Starscream
 
-class Socket {
+class Socket: ScopedSDKLogSource {
+    func recordSDKLog(level: LogLevel, message: String) {
+        callReportV2?.recordLog(level: level, message: message, category: .connection)
+    }
     
     weak var delegate: SocketDelegate?
+    weak var callReportV2: CallReportV2?
     var isConnected : Bool = false
     private var socket : WebSocket?
     private var reconnect : Bool = false
@@ -39,7 +43,7 @@ class Socket {
     var voiceSdkId: String?
 
     func connect(signalingServer: URL) {
-        Logger.log.i(message: "Socket:: connect()")
+        Logger.log.scoped(self).i(message: "Socket:: connect()")
         
         // Cancel any existing timeout timer
         cancelConnectionTimeout()
@@ -60,6 +64,7 @@ class Socket {
         #endif
 
         self.signalingServer = signalingServer
+        callReportV2?.socketStarted(url: signalingServer)
         
         self.socket = WebSocket(request: request, certPinner: pinner)
         self.socket?.delegate = self
@@ -73,7 +78,7 @@ class Socket {
     }
     
     func disconnect(reconnect:Bool) {
-        Logger.log.i(message: "Socket:: disconnect()")
+        Logger.log.scoped(self).i(message: "Socket:: disconnect()")
         self.reconnect  = reconnect
         
         // Cancel timeout timer since we're explicitly disconnecting
@@ -82,17 +87,34 @@ class Socket {
         self.socket?.disconnect()
     }
     
+    internal func telemetrySignalingMessage(_ message: String) -> String {
+        guard let reporter = callReportV2,
+              let data = message.data(using: .utf8),
+              var frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let method = frame["method"] as? String,
+              ["login", "anonymous_login", "telnyx_rtc.login", "telnyx_rtc.anonymous_login"].contains(method),
+              var params = frame["params"] as? [String: Any] else { return message }
+        params["sdk_instance_id"] = reporter.sdkInstanceId
+        params["telemetry_enabled"] = !method.contains("anonymous_login") && reporter.canUpload
+        frame["params"] = params
+        guard let encoded = try? JSONSerialization.data(withJSONObject: frame),
+              let text = String(data: encoded, encoding: .utf8) else { return message }
+        return text
+    }
+
     func sendMessage(message: String?) {
         if self.isConnected == false {
-            Logger.log.e(message: "Socket:: not connected...")
+            Logger.log.scoped(self).e(message: "Socket:: not connected...")
             return
         }
         if let message = message,
            let socket = self.socket {
-            socket.write(string: message)
-            Logger.log.verto(message: "Socket:: sendMessage() message: \(message)", direction: .outbound)
+            let transmitted = telemetrySignalingMessage(message)
+            callReportV2?.signaling(transmitted, outbound: true)
+            socket.write(string: transmitted)
+            Logger.log.scoped(self).verto(message: "Socket:: sendMessage() message: \(message)", direction: .outbound)
         } else {
-            Logger.log.e(message: "Socket:: sendMessage() Error sending message...")
+            Logger.log.scoped(self).e(message: "Socket:: sendMessage() Error sending message...")
         }
     }
     
@@ -132,59 +154,65 @@ extension Socket : WebSocketDelegate {
             // Connection successful - cancel timeout timer
             cancelConnectionTimeout()
             isConnected = true
+            callReportV2?.opened()
             self.delegate?.onSocketConnected()
-            Logger.log.i(message: "Socket:: websocket is connected: \(headers)")
+            Logger.log.scoped(self).i(message: "Socket:: websocket is connected: \(headers)")
             break;
             
         case .disconnected(let reason, let code):
             //This are server side disconnections
             cancelConnectionTimeout()
             isConnected = false
+            callReportV2?.socketClosed(code: Int(code), local: false, reconnect: reconnect)
             if suppressDisconnectCallbackAfterConnectionTimeout {
                 suppressDisconnectCallbackAfterConnectionTimeout = false
-                Logger.log.i(message: "Socket:: websocket disconnected after connection timeout: \(reason) with code: \(code)")
+                Logger.log.scoped(self).i(message: "Socket:: websocket disconnected after connection timeout: \(reason) with code: \(code)")
                 break
             }
             self.delegate?.onSocketDisconnected(reconnect: self.reconnect,region: nil)
-            Logger.log.i(message: "Socket:: websocket is disconnected: \(reason) with code: \(code)")
+            Logger.log.scoped(self).i(message: "Socket:: websocket is disconnected: \(reason) with code: \(code)")
             break;
             
         case .text(let message):
-            Logger.log.verto(message: "\(message)", direction: .inbound)
+            callReportV2?.signaling(message, outbound: false)
+            Logger.log.scoped(self).verto(message: "\(message)", direction: .inbound)
             self.delegate?.onMessageReceived(message: message)
             break;
 
         case .cancelled:
+            callReportV2?.socketClosed(code: nil, local: true, reconnect: reconnect)
             cancelConnectionTimeout()
             isConnected = false
             if suppressDisconnectCallbackAfterConnectionTimeout {
                 suppressDisconnectCallbackAfterConnectionTimeout = false
-                Logger.log.i(message: "Socket:: WebSocketDelegate .cancelled after connection timeout")
+                Logger.log.scoped(self).i(message: "Socket:: WebSocketDelegate .cancelled after connection timeout")
                 break
             }
             self.delegate?.onSocketDisconnected(reconnect: self.reconnect,region: nil)
             self.reconnect = false
-            Logger.log.i(message: "Socket:: WebSocketDelegate .cancelled")
+            Logger.log.scoped(self).i(message: "Socket:: WebSocketDelegate .cancelled")
             break
             
         case .error(let error):
+            callReportV2?.socketClosed(code: nil, local: false,
+                reconnect: shouldFallbackToAuto(signalingServer: signalingServer), failed: true)
             cancelConnectionTimeout()
             isConnected = false
             if suppressDisconnectCallbackAfterConnectionTimeout {
                 suppressDisconnectCallbackAfterConnectionTimeout = false
-                Logger.log.i(message: "Socket:: WebSocketDelegate .error after connection timeout")
+                Logger.log.scoped(self).i(message: "Socket:: WebSocketDelegate .error after connection timeout")
                 break
             }
             guard let error = error else {
-                Logger.log.e(message: "Socket:: WebSocketDelegate .error UNKNOWN")
+                Logger.log.scoped(self).e(message: "Socket:: WebSocketDelegate .error UNKNOWN")
                 return
             }
             if(shouldFallbackToAuto(signalingServer: self.signalingServer)) {
-                Logger.log.i(message: "Socket:: Triggering fallback to auto region due to error: \(error)")
+                Logger.log.scoped(self).i(message: "Socket:: Triggering fallback to auto region due to error: \(error)")
                 self.delegate?.onSocketDisconnected(reconnect: true,region: .auto)
             }
             self.delegate?.onSocketError(error: error)
-            Logger.log.e(message: "Socket:: WebSocketDelegate .error \(error)")
+            Logger.log.scoped(self).e(message: "Socket:: WebSocketDelegate .error \(error)")
             break;
             
         case .binary(let data):
@@ -237,7 +265,7 @@ extension Socket : WebSocketDelegate {
     
     /// Handles connection timeout by triggering the reconnect mechanism.
     internal func handleConnectionTimeout() {
-        Logger.log.e(message: "Socket:: Connection timeout after \(connectionTimeout) seconds")
+        Logger.log.scoped(self).e(message: "Socket:: Connection timeout after \(connectionTimeout) seconds")
         cancelConnectionTimeout()
         
         // Mark as not connected and disconnect socket
@@ -250,7 +278,7 @@ extension Socket : WebSocketDelegate {
         }
         
         let reconnectRegion = connectionTimeoutReconnectRegion(signalingServer: signalingServer)
-        Logger.log.i(message: "Socket:: Triggering reconnect due to timeout with region: \(String(describing: reconnectRegion))")
+        Logger.log.scoped(self).i(message: "Socket:: Triggering reconnect due to timeout with region: \(String(describing: reconnectRegion))")
         delegate?.onSocketDisconnected(reconnect: true, region: reconnectRegion)
     }
 
