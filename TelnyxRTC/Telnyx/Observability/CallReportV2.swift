@@ -843,7 +843,7 @@ private final class NativeV2Owner {
         }
     }
     func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String?, sessionId: String?) -> NativeV2Call {
-        let call = NativeV2Call(owner: self)
+        let call = NativeV2Call(owner: self, outbound: outbound)
         call.legId = legId; call.sessionId = sessionId
         let timestamp = Self.timestamp()
         enqueue { done in
@@ -877,9 +877,32 @@ private final class NativeV2Owner {
     }
 }
 
+/// Classify only facts available at the native termination boundary. A missing server
+/// cause is not evidence that a remote party deliberately hung up.
+@available(iOS 13.0, *)
+internal enum NativeV2Termination {
+    static func classify(reason: CallTerminationReason?, local: Bool, outbound: Bool, answered: Bool) -> CallEndReason {
+        if local { return answered ? .localHangup : (outbound ? .cancelled : .rejected) }
+        let cause = reason?.cause?.uppercased()
+        let code = reason?.causeCode
+        let sip = reason?.sipCode
+        if cause == "USER_BUSY" || code == 17 || sip == 486 || sip == 600 { return .busy }
+        if cause == "CALL_REJECTED" || code == 21 || sip == 603 { return .rejected }
+        if ["NO_USER_RESPONSE", "NO_ANSWER"].contains(cause ?? "") || code == 18 || code == 19 { return .noAnswer }
+        if cause == "ORIGINATOR_CANCEL" || code == 487 || sip == 487 { return .cancelled }
+        if cause == "NORMAL_CLEARING" || code == 16 { return .remoteHangup }
+        // A server failure is not automatically local network loss. Preserve the
+        // original cause/SIP fields for authoritative backend attribution.
+        if let sip = sip, sip >= 400 { return .failed }
+        if let code = code, [1, 2, 3, 6, 27, 28, 34, 38, 41, 42, 44, 47, 50, 57, 58, 63, 65, 79, 88, 95, 96, 97, 98, 99, 100, 101, 102, 111, 127].contains(code) { return .failed }
+        return .unknown
+    }
+}
+
 @available(iOS 13.0, *)
 private final class NativeV2Call {
     let owner: NativeV2Owner
+    private let outbound: Bool
     var lease: V2CallLease?
     var legId: String?
     var sessionId: String?
@@ -897,7 +920,7 @@ private final class NativeV2Call {
     private var previousMedia: [String: Any] = [:]
     private var finished = false
     private weak var latestPeer: RTCPeerConnection?
-    init(owner: NativeV2Owner) { self.owner = owner }
+    init(owner: NativeV2Owner, outbound: Bool) { self.owner = owner; self.outbound = outbound }
     func candidate(_ candidate: RTCIceCandidate, remote: Bool = false) {
         let fields = candidate.sdp.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         guard fields.count >= 8, fields[6] == "typ",
@@ -1075,7 +1098,9 @@ private final class NativeV2Call {
                                 out_packets: 0, out_bytes: 0, out_retransmitted_packets: nil, out_nacks: nil,
                                 remote_lost: nil, rtt_avg_ms: nil, rtt_max_ms: nil, rtcp_rtt_avg_ms: nil, pair_changes: 0)
                             let now = endedAt
-                            let payload = CallEndedPayload(end_reason: local ? .localHangup : .remoteHangup, cause: reason?.cause,
+                            let endReason = NativeV2Termination.classify(reason: reason, local: local,
+                                outbound: self.outbound, answered: self.answeredAt != nil)
+                            let payload = CallEndedPayload(end_reason: endReason, cause: reason?.cause,
                                 cause_code: reason?.causeCode.map { KotlinDouble(double: Double($0)) },
                                 sip_code: reason?.sipCode.map { KotlinDouble(double: Double($0)) }, sip_reason: reason?.sipReason,
                                 last_state: self.previous ?? .theNew, answered: self.answeredAt != nil,

@@ -450,6 +450,7 @@ public class Call: ScopedSDKLogSource {
          ringbackTone: String? = nil,
          iceServers: [RTCIceServer],
          isAttach: Bool = false,
+         isOutbound: Bool = false,
          debug: Bool = false,
          forceRelayCandidate: Bool = false,
          enableQualityMetrics: Bool = false,
@@ -465,6 +466,8 @@ public class Call: ScopedSDKLogSource {
     ) {
         if isAttach {
             self.direction = CallDirection.ATTACH
+        } else if isOutbound {
+            self.direction = CallDirection.OUTBOUND
         } else {
             self.direction = CallDirection.INBOUND
         }
@@ -480,7 +483,7 @@ public class Call: ScopedSDKLogSource {
         self.callInfo = TxCallInfo(callId: callId)
         self.signalingCallId = signalingCallId ?? callId
         self.callReportV2Call = socket.callReportV2?.begin(id: self.signalingCallId.uuidString.lowercased(),
-            outbound: false, reattach: self.direction == .ATTACH, trickleIce: useTrickleIce,
+            outbound: self.direction == .OUTBOUND, reattach: self.direction == .ATTACH, trickleIce: useTrickleIce,
             forceRelay: forceRelayCandidate, iceServerCount: iceServers.count,
             legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased())
         self.delegate = delegate
