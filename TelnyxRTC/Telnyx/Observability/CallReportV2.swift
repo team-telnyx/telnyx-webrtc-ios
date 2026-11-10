@@ -327,11 +327,37 @@ internal final class CallReportV2Call {
 }
 
 internal enum NativeV2MediaSnapshot {
+    /// Preserve measured zero, but never turn unavailable/boolean/nonfinite values into metrics.
+    static func numbers(_ rows: [String: [String: Any]]) -> [String: Double] {
+        func audio(_ row: [String: Any]) -> Bool { (row["kind"] as? String ?? row["mediaType"] as? String) == "audio" }
+        let transport = rows.values.first { $0["type"] as? String == "transport" && $0["selectedCandidatePairId"] != nil }
+            ?? rows.values.first { $0["type"] as? String == "transport" }
+        let pair = (transport?["selectedCandidatePairId"] as? String).flatMap { rows[$0] }
+        var result: [String: Double] = [:]
+        for (prefix, type) in [("in", "inbound-rtp"), ("out", "outbound-rtp"), ("rin", "remote-inbound-rtp"),
+                               ("rout", "remote-outbound-rtp"), ("src", "media-source"), ("play", "media-playout")] {
+            let row = rows.values.first { $0["type"] as? String == type && audio($0) }
+            copyNumbers(row, prefix: prefix, into: &result)
+        }
+        copyNumbers(pair, prefix: "pair", into: &result)
+        copyNumbers(transport, prefix: "tr", into: &result)
+        return result
+    }
+    private static func copyNumbers(_ row: [String: Any]?, prefix: String, into result: inout [String: Double]) {
+        row?.forEach { key, value in
+            if let number = finiteNumber(value) { result[prefix + "." + key] = number }
+        }
+    }
+    private static func finiteNumber(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return nil }
+        return number.doubleValue
+    }
     static func fields(_ rows: [String: [String: Any]]) -> [String: Any] {
         func audio(_ row: [String: Any]) -> Bool { (row["kind"] as? String ?? row["mediaType"] as? String) == "audio" }
         let inbound = rows.values.first { $0["type"] as? String == "inbound-rtp" && audio($0) }
         let outbound = rows.values.first { $0["type"] as? String == "outbound-rtp" && audio($0) }
-        let transport = rows.values.first { $0["type"] as? String == "transport" }
+        let transport = rows.values.first { $0["type"] as? String == "transport" && $0["selectedCandidatePairId"] != nil }
+            ?? rows.values.first { $0["type"] as? String == "transport" }
         let pair = (transport?["selectedCandidatePairId"] as? String).flatMap { rows[$0] }
         var result: [String: Any] = [:]
         for (name, stream) in [("codec_in", inbound), ("codec_out", outbound)] {
@@ -348,11 +374,18 @@ internal enum NativeV2MediaSnapshot {
                   let proto = row["protocol"] as? String, ["udp", "tcp"].contains(proto.lowercased()) else { continue }
             var candidate: [String: Any] = ["candidate_type": type, "protocol": proto.lowercased()]
             for field in ["address", "port", "priority", "foundation", "url"] { candidate[field] = row[field] }
+            if let relay = row["relayProtocol"] as? String, ["udp", "tcp", "tls"].contains(relay.lowercased()) { candidate["relay_protocol"] = relay.lowercased() }
+            if let network = row["networkType"] as? String, ["ethernet", "wifi", "cellular", "vpn", "unknown"].contains(network.lowercased()) { candidate["network_type"] = network.lowercased() }
             result[name] = candidate
         }
         if let state = transport?["dtlsState"] as? String, ["new", "connecting", "connected", "closed", "failed"].contains(state) { result["dtls_state"] = state }
         result["srtp_cipher"] = transport?["srtpCipher"] as? String
-        result["dtls_version"] = transport?["dtlsVersion"] as? String
+        result["dtls_version"] = transport?["tlsVersion"] as? String ?? transport?["dtlsVersion"] as? String
+        result["target_bitrate_bps"] = finiteNumber(outbound?["targetBitrate"])
+        result["pair_changes"] = finiteNumber(transport?["selectedCandidatePairChanges"])
+        let source = rows.values.first { $0["type"] as? String == "media-source" && audio($0) }
+        result["echo_return_loss_db"] = finiteNumber(source?["echoReturnLoss"])
+        result["echo_return_loss_enhancement_db"] = finiteNumber(source?["echoReturnLossEnhancement"])
         result["sending"] = outbound?["active"] as? Bool
         return result
     }
@@ -994,25 +1027,13 @@ private final class NativeV2Call {
         let now = ProcessInfo.processInfo.systemUptime
         let interval = max(1, (now - lastSampleAt) * 1000)
         lastSampleAt = now
-        let rows = report.statistics.values
-        let audio = { (stat: RTCStatistics) in (stat.values["kind"] as? String ?? stat.values["mediaType"] as? String) == "audio" }
-        let inbound = rows.first { $0.type == "inbound-rtp" && audio($0) }
-        let outbound = rows.first { $0.type == "outbound-rtp" && audio($0) }
-        let remoteIn = rows.first { $0.type == "remote-inbound-rtp" && audio($0) }
-        let remoteOut = rows.first { $0.type == "remote-outbound-rtp" && audio($0) }
-        let transport = rows.first { $0.type == "transport" }
-        let pairId = transport?.values["selectedCandidatePairId"] as? String
-        let pair = pairId.flatMap { report.statistics[$0] }
-        var numbers: [String: KotlinDouble] = [:]
-        for (prefix, stat) in [("in", inbound), ("out", outbound), ("rin", remoteIn), ("rout", remoteOut), ("pair", pair)] {
-            stat?.values.forEach { key, value in if let value = value as? NSNumber, value.doubleValue.isFinite {
-                numbers[prefix + "." + key] = KotlinDouble(double: value.doubleValue)
-            } }
-        }
+        let rows = report.statistics.mapValues { $0.values.mapValues { $0 as Any }.merging(["type": $0.type], uniquingKeysWith: { _, new in new }) }
+        let numbers = NativeV2MediaSnapshot.numbers(rows).mapValues { KotlinDouble(double: $0) }
         let timestamp = NativeV2Owner.timestamp()
-        let media = NativeV2MediaSnapshot.fields(report.statistics.mapValues { $0.values.mapValues { $0 as Any } .merging(["type": $0.type], uniquingKeysWith: { _, new in new }) })
+        let media = NativeV2MediaSnapshot.fields(rows)
         var changed: [String] = []
-        for (key, change) in [("codec_in", "codec"), ("codec_out", "codec"), ("local_candidate", "candidate_pair"),
+        for (key, change) in [("codec_in", "codec"), ("codec_out", "codec"), ("target_bitrate_bps", "codec"),
+                              ("pair_changes", "candidate_pair"), ("echo_return_loss_db", "echo"), ("echo_return_loss_enhancement_db", "echo"), ("local_candidate", "candidate_pair"),
                               ("remote_candidate", "candidate_pair"), ("dtls_state", "dtls_state"), ("srtp_cipher", "dtls_state"), ("dtls_version", "dtls_state"), ("sending", "sending")] {
             if let value = media[key], !NSDictionary(dictionary: [key: value]).isEqual(to: previousMedia[key].map { [key: $0] } ?? [:]), !changed.contains(change) { changed.append(change) }
         }
@@ -1024,7 +1045,9 @@ private final class NativeV2Call {
                 owner.enqueue { done in self.owner.observe(event, call: self, timestamp: timestamp, done: done) }
             }
         }
-        let snapshot = V2StatsSnapshot(numbers: numbers, pairId: pairId, reportedPairChanges: nil)
+        let pairId = rows.values.first { $0["type"] as? String == "transport" && $0["selectedCandidatePairId"] != nil }?["selectedCandidatePairId"] as? String
+        let snapshot = V2StatsSnapshot(numbers: numbers, pairId: pairId,
+            reportedPairChanges: numbers["tr.selectedCandidatePairChanges"])
         owner.enqueue { done in
             guard let lease = self.lease else { done(); return }
             self.owner.runtime.sampleStatsRecordedAt(lease: lease, snapshot: snapshot, intervalMs: interval, timestamp: timestamp) { recorded, error in
@@ -1058,13 +1081,14 @@ private final class NativeV2Call {
                                 last_state: self.previous ?? .theNew, answered: self.answeredAt != nil,
                                 duration_ms: (now - self.startTime) * 1000,
                                 talk_ms: self.answeredAt.map { KotlinDouble(double: (now - $0) * 1000) },
-                                metrics_samples: self.samples, totals: totals?.toCallTotals() ?? zero, extra: totals?.toCallEndedExtra())
+                                metrics_samples: self.samples, totals: zero, extra: nil)
+                            let event = AppleV2Values.shared.callEnded(payload: payload, totals: totals)
                             if !self.timingComplete {
                                 self.emitTimings(complete: false, timestamp: timestamp) {
-                                    self.owner.observe(EventPayload.CallEnded(value: payload), call: self, timestamp: timestamp, done: done)
+                                    self.owner.observe(event, call: self, timestamp: timestamp, done: done)
                                 }
                             } else {
-                                self.owner.observe(EventPayload.CallEnded(value: payload), call: self, timestamp: timestamp, done: done)
+                                self.owner.observe(event, call: self, timestamp: timestamp, done: done)
                             }
                         }
                     }

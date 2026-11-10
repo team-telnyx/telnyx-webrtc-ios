@@ -138,4 +138,27 @@ final class CallReportV2WireTests: XCTestCase {
         XCTAssertNil(fields["dtls_state"])
         XCTAssertNil(fields["sending"])
     }
+    func testNativeV2SourcePlayoutAndTransportNumbersPreserveAvailability() {
+        let rows: [String: [String: Any]] = [
+            "source": ["type": "media-source", "kind": "audio", "audioLevel": 0, "echoReturnLoss": 20],
+            "play": ["type": "media-playout", "kind": "audio", "totalSamplesCount": 0, "synthesizedSamplesDuration": 0.25],
+            "out": ["type": "outbound-rtp", "kind": "audio", "active": true, "targetBitrate": 32000],
+            "tr": ["type": "transport", "tlsVersion": "FEFD", "selectedCandidatePairChanges": 2]
+        ]
+        let numbers = NativeV2MediaSnapshot.numbers(rows)
+        XCTAssertEqual(numbers["src.audioLevel"], 0)
+        XCTAssertEqual(numbers["play.totalSamplesCount"], 0)
+        XCTAssertEqual(numbers["play.synthesizedSamplesDuration"], 0.25)
+        XCTAssertEqual(numbers["tr.selectedCandidatePairChanges"], 2)
+        XCTAssertNil(numbers["out.active"])
+        XCTAssertNil(numbers["in.packetsReceived"])
+        let fields = NativeV2MediaSnapshot.fields(rows)
+        XCTAssertEqual(fields["dtls_version"] as? String, "FEFD")
+        XCTAssertEqual(fields["target_bitrate_bps"] as? Double, 32000)
+        XCTAssertEqual(fields["echo_return_loss_db"] as? Double, 20)
+        XCTAssertNil(NativeV2MediaSnapshot.numbers([
+            "source": ["type": "media-source", "kind": "audio", "audioLevel": Double.nan]
+        ])["src.audioLevel"])
+    }
+
 }
