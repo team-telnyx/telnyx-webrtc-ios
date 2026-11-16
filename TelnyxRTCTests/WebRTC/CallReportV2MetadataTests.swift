@@ -218,44 +218,48 @@ final class CallReportV2MetadataTests: XCTestCase {
 
     // MARK: - Route fact retention through full media snapshots
 
-    private let retainedInputDevice: [String: Any] = [
-        "label": "Headset Microphone", "enabled": false, "muted": true, "ready_state": "live",
-    ]
-
-    func testRetainedRouteFactsSurviveLaterSnapshots() {
+    /// The structured `input_device` object is never emitted on iOS: its required
+    /// `muted` field is an OS/browser-mute the SDK cannot measure and the contract
+    /// requires all InputDevice fields together. The measured count and the
+    /// selected-output label remain, and `input_device_changed` events still carry the
+    /// selected input's id/label from the owner path (gated, verified in a later phase).
+    func testInputDeviceObjectIsOmittedAndMeasuredFactsSurviveLaterSnapshots() {
         let first = NativeV2MediaSnapshot.mediaWithRetainedFacts([:],
-            inputDeviceCount: 2, outputLabel: "Built-in Receiver", inputDevice: retainedInputDevice)
+            inputDeviceCount: 2, outputLabel: "Built-in Receiver")
         XCTAssertEqual(first["input_device_count"] as? Double, 2)
         XCTAssertEqual(first["output_device_label"] as? String, "Built-in Receiver")
-        XCTAssertEqual((first["input_device"] as? [String: Any])?["muted"] as? Bool, true)
+        XCTAssertFalse(first.keys.contains("input_device"), "input_device is omitted, never fabricated")
+        XCTAssertFalse(first.keys.contains("ready_state"))
+        XCTAssertFalse(first.keys.contains("muted"))
         let later = NativeV2MediaSnapshot.mediaWithRetainedFacts([:],
-            inputDeviceCount: 2, outputLabel: "Built-in Receiver", inputDevice: retainedInputDevice)
+            inputDeviceCount: 2, outputLabel: "Built-in Receiver")
         XCTAssertEqual(later["input_device_count"] as? Double, 2)
         XCTAssertEqual(later["output_device_label"] as? String, "Built-in Receiver")
-        XCTAssertEqual((later["input_device"] as? [String: Any])?["label"] as? String, "Headset Microphone")
+        XCTAssertFalse(later.keys.contains("input_device"), "omission holds through every later snapshot")
     }
 
     func testMeasuredEmptyInventoryIsZeroNotUnknown() {
         let measured = NativeV2MediaSnapshot.mediaWithRetainedFacts([:],
-            inputDeviceCount: 0, outputLabel: nil, inputDevice: nil)
+            inputDeviceCount: 0, outputLabel: nil)
         XCTAssertEqual(measured["input_device_count"] as? Double, 0, "a measured inventory, even empty, reports 0")
         XCTAssertFalse(measured.keys.contains("output_device_label"))
+        XCTAssertFalse(measured.keys.contains("input_device"))
         let unknown = NativeV2MediaSnapshot.mediaWithRetainedFacts([:],
-            inputDeviceCount: nil, outputLabel: nil, inputDevice: nil)
+            inputDeviceCount: nil, outputLabel: nil)
         XCTAssertFalse(unknown.keys.contains("input_device_count"), "nil means unknown: omitted, never 0")
     }
 
     func testStatisticsReportFactsWinOverCache() {
         let merged = NativeV2MediaSnapshot.mediaWithRetainedFacts(
             ["input_device_count": 5.0, "output_device_label": "Reported"],
-            inputDeviceCount: 2, outputLabel: "Cached", inputDevice: nil)
+            inputDeviceCount: 2, outputLabel: "Cached")
         XCTAssertEqual(merged["input_device_count"] as? Double, 5)
         XCTAssertEqual(merged["output_device_label"] as? String, "Reported")
     }
 
     func testOutputDeviceCountIsNeverSynthesized() {
         let merged = NativeV2MediaSnapshot.mediaWithRetainedFacts([:],
-            inputDeviceCount: 3, outputLabel: "Speaker", inputDevice: nil)
+            inputDeviceCount: 3, outputLabel: "Speaker")
         XCTAssertFalse(merged.keys.contains("output_device_count"),
                        "currentRoute.outputs is a selection, not an inventory: no count is invented")
     }
@@ -264,9 +268,9 @@ final class CallReportV2MetadataTests: XCTestCase {
         let count = Double(4)
         let label = "Built-in Speaker"
         let callOne = NativeV2MediaSnapshot.mediaWithRetainedFacts([:],
-            inputDeviceCount: count, outputLabel: label, inputDevice: nil)
+            inputDeviceCount: count, outputLabel: label)
         let callTwo = NativeV2MediaSnapshot.mediaWithRetainedFacts([:],
-            inputDeviceCount: count, outputLabel: label, inputDevice: nil)
+            inputDeviceCount: count, outputLabel: label)
         XCTAssertEqual(callOne["input_device_count"] as? Double, callTwo["input_device_count"] as? Double)
         XCTAssertEqual(callOne["output_device_label"] as? String, callTwo["output_device_label"] as? String)
     }
@@ -335,9 +339,9 @@ final class CallReportV2MetadataTests: XCTestCase {
         let observation = NativeV2PlayoutDiagnostic.observe([
             "p": playrow("audio", ["totalSamplesCount": 0, "synthesizedSamplesDuration": 0.25]),
         ])
-        let media = NativeV2MediaSnapshot.mediaWithRetainedFacts([:], inputDeviceCount: 1,
-            outputLabel: "Receiver",
-            inputDevice: ["label": "iPhone Microphone", "enabled": true, "muted": false, "ready_state": "live"])
+        let media = NativeV2MediaSnapshot.mediaWithRetainedFacts([:],
+            inputDeviceCount: 1, outputLabel: "Receiver")
+        XCTAssertFalse(media.keys.contains("input_device"))
         for payload in [facts, observation, media] {
             XCTAssertTrue(JSONSerialization.isValidJSONObject(payload),
                           "dict -> JSON text must always succeed before the Kotlin-owned decode")

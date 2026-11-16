@@ -267,11 +267,6 @@ internal final class CallReportV2Call {
         if #available(iOS 13.0, *), let call = native as? NativeV2Call { call.owner.nativeFact(fact, fields: fields, call: call) }
         #endif
     }
-    func micMute(muted: Bool) {
-        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
-        if #available(iOS 13.0, *), let call = native as? NativeV2Call { call.micMute(muted: muted) }
-        #endif
-    }
     func bind(legId: String?, sessionId: String?) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *), let call = native as? NativeV2Call {
@@ -572,19 +567,18 @@ internal enum NativeV2MediaSnapshot {
     /// report itself measured always win; the cache only fills what the report does not
     /// carry. `output_device_count` is never synthesized: iOS has no all-available-output
     /// inventory to measure it from (currentRoute.outputs is a selection, not a list).
+    /// The structured `input_device` object is never emitted here either: its required
+    /// `muted` field is an OS/browser-mute iOS cannot measure, and the contract requires
+    /// all InputDevice fields together, so honest omission wins over fabricated fields.
     static func mediaWithRetainedFacts(_ media: [String: Any],
                                        inputDeviceCount: Double?,
-                                       outputLabel: String?,
-                                       inputDevice: [String: Any]?) -> [String: Any] {
+                                       outputLabel: String?) -> [String: Any] {
         var merged = media
         if merged["input_device_count"] == nil, let inputDeviceCount = inputDeviceCount {
             merged["input_device_count"] = inputDeviceCount
         }
         if merged["output_device_label"] == nil, let outputLabel = outputLabel, !outputLabel.isEmpty {
             merged["output_device_label"] = outputLabel
-        }
-        if merged["input_device"] == nil, let inputDevice = inputDevice {
-            merged["input_device"] = inputDevice
         }
         return merged
     }
@@ -1231,27 +1225,7 @@ private final class NativeV2Call {
     private var finished = false
     private weak var latestPeer: RTCPeerConnection?
     private let playoutTracker = NativeV2PlayoutTracker()
-    // SDK-owned microphone facts for the media snapshot's input_device object. The SDK
-    // creates the mic track unmuted; muteAudio()/unmuteAudio() update the SDK state. No
-    // OS mute, processing booleans, or unavailable track facts are invented.
-    private let muteLock = NSLock()
-    private var sdkMuted = false
-    private var micLive = false
     init(owner: NativeV2Owner, outbound: Bool) { self.owner = owner; self.outbound = outbound }
-
-    private var isMuted: Bool {
-        muteLock.lock(); defer { muteLock.unlock() }
-        return sdkMuted
-    }
-
-    private func setMuted(_ muted: Bool) {
-        muteLock.lock(); sdkMuted = muted; muteLock.unlock()
-    }
-
-    func micMute(muted: Bool) {
-        setMuted(muted)
-        nativeFact("microphone_mute_set", fields: ["muted": muted])
-    }
 
     func nativeFact(_ fact: String, fields: [String: Any]) {
         // Direct delegation: NativeV2Owner.nativeFact owns the enqueue and its done; an
@@ -1364,7 +1338,6 @@ private final class NativeV2Call {
     func start(_ peer: RTCPeerConnection?) {
         sampleQueue.async {
             guard !self.finished, self.owner.isCollecting, let peer = peer else { return }
-            self.micLive = true
             if let old = self.latestPeer, old !== peer {
                 self.previousMedia = [:]
                 // A reconnected peer starts a fresh playout observation; the emission cap
@@ -1415,22 +1388,18 @@ private final class NativeV2Call {
         var media = NativeV2MediaSnapshot.fields(rows)
         // Every full snapshot keeps the latest measured route facts: the statistics report
         // is authoritative when it carries a fact itself, otherwise the owner cache fills
-        // it. Facts stay absent when unknown; nothing is synthesized.
+        // it. Facts stay absent when unknown; nothing is synthesized. The structured
+        // input_device object stays omitted on iOS: its required muted field is an
+        // OS/browser-mute the SDK cannot measure, and the contract requires all fields
+        // together. The measured input_device_count and selected-output label remain.
         let facts = owner.cachedRouteFacts()
-        if micLive, let inputLabel = facts.inputLabel, !inputLabel.isEmpty {
-            media = NativeV2MediaSnapshot.mediaWithRetainedFacts(media,
-                inputDeviceCount: facts.inputDeviceCount,
-                outputLabel: facts.outputLabel,
-                inputDevice: ["label": inputLabel, "enabled": !isMuted, "muted": isMuted, "ready_state": "live"])
-        } else {
-            media = NativeV2MediaSnapshot.mediaWithRetainedFacts(media,
-                inputDeviceCount: facts.inputDeviceCount, outputLabel: facts.outputLabel, inputDevice: nil)
-        }
+        media = NativeV2MediaSnapshot.mediaWithRetainedFacts(media,
+            inputDeviceCount: facts.inputDeviceCount, outputLabel: facts.outputLabel)
         var changed: [String] = []
         for (key, change) in [("codec_in", "codec"), ("codec_out", "codec"), ("target_bitrate_bps", "codec"),
                               ("pair_changes", "candidate_pair"), ("echo_return_loss_db", "echo"), ("echo_return_loss_enhancement_db", "echo"), ("local_candidate", "candidate_pair"),
                               ("remote_candidate", "candidate_pair"), ("dtls_state", "dtls_state"), ("srtp_cipher", "dtls_state"), ("dtls_version", "dtls_state"), ("sending", "sending"),
-                              ("input_device", "input_device"), ("input_device_count", "input_device"),
+                              ("input_device_count", "input_device"),
                               ("output_device_label", "output_device"), ("output_device_count", "output_device")] {
             if let value = media[key], !NSDictionary(dictionary: [key: value]).isEqual(to: previousMedia[key].map { [key: $0] } ?? [:]), !changed.contains(change) { changed.append(change) }
         }
@@ -1464,7 +1433,6 @@ private final class NativeV2Call {
                 self.sampleQueue.async {
                     guard !completed else { return }; completed = true
                     if let report = report { self.sample(report, final: true) }
-                    self.micLive = false
                     self.owner.enqueue { done in
                         guard let lease = self.lease else { done(); return }
                         self.owner.runtime.callTotals(lease: lease) { totals, _ in
