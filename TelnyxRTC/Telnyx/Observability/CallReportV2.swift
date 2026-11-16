@@ -1254,8 +1254,11 @@ private final class NativeV2Call {
     }
 
     func nativeFact(_ fact: String, fields: [String: Any]) {
+        // Direct delegation: NativeV2Owner.nativeFact owns the enqueue and its done; an
+        // outer enqueue here would drop that done and permanently stall the drain.
+        // The observation timestamp is captured synchronously at the fact occurrence.
         let timestamp = NativeV2Owner.timestamp()
-        owner.enqueue { done in self.owner.nativeFact(fact, fields: fields, call: self, timestamp: timestamp) }
+        owner.nativeFact(fact, fields: fields, call: self, timestamp: timestamp)
     }
 
     func candidate(_ candidate: RTCIceCandidate, remote: Bool = false) {
