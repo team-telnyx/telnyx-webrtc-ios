@@ -40,18 +40,18 @@ final class CallReportV2MetadataTests: XCTestCase {
 
     func testStartupFactsAllowlistOnly() throws {
         let json = makeFacts(machine: "iPhone15,3").toJson()
-        XCTAssertEqual(Set(json.keys), ["startup"], "only the startup namespace is emitted")
+        XCTAssertEqual(Set(json.keys), Set(["startup"]), "only the startup namespace is emitted")
         let startup = try XCTUnwrap(json["startup"] as? [String: Any])
-        XCTAssertEqual(Set(startup.keys), ["device", "os", "app", "sdk"])
+        XCTAssertEqual(Set(startup.keys), Set(["device", "os", "app", "sdk"]))
         let device = try XCTUnwrap(startup["device"] as? [String: Any])
         XCTAssertEqual(device["manufacturer"] as? String, "Apple")
         XCTAssertEqual(device["model"] as? String, "iPhone15,3")
         let os = try XCTUnwrap(startup["os"] as? [String: Any])
-        XCTAssertEqual(Set(os.keys), ["version"])
+        XCTAssertEqual(Set(os.keys), Set(["version"]))
         let app = try XCTUnwrap(startup["app"] as? [String: Any])
-        XCTAssertEqual(Set(app.keys), ["version_name", "version_build"])
+        XCTAssertEqual(Set(app.keys), Set(["version_name", "version_build"]))
         let sdk = try XCTUnwrap(startup["sdk"] as? [String: Any])
-        XCTAssertEqual(Set(sdk.keys), ["version", "build_debug"])
+        XCTAssertEqual(Set(sdk.keys), Set(["version", "build_debug"]))
         XCTAssertFalse(startup.keys.contains("serial"), "no device serial is emitted")
         XCTAssertFalse(startup.keys.contains("udid"), "no UDID is emitted")
         XCTAssertFalse(startup.keys.contains("user_device_name"), "no user device name is emitted")
@@ -104,7 +104,7 @@ final class CallReportV2MetadataTests: XCTestCase {
         let startup = try XCTUnwrap(json["startup"] as? [String: Any])
         XCTAssertFalse(startup.keys.contains("app"), "unknown app facts are omitted, never guessed")
         let device = try XCTUnwrap(startup["device"] as? [String: Any])
-        XCTAssertEqual(Set(device.keys), ["manufacturer"], "omitted facts never appear with placeholder values")
+        XCTAssertEqual(Set(device.keys), Set(["manufacturer"]), "omitted facts never appear with placeholder values")
     }
 
     func testStartupFactsJsonIsPropertyListSerializable() throws {
