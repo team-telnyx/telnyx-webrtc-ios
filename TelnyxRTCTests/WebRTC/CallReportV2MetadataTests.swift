@@ -146,10 +146,14 @@ final class CallReportV2MetadataTests: XCTestCase {
         }
     }
 
+    /// The representative is the first row in stable row-dictionary-key order ("p1" < "p2");
+    /// neither row qualifies as audio (kind is "video"/absent), so the fixture asserts the
+    /// representative p1's own fields only — no synthesizedSamplesDuration is borrowed from p2.
+    /// Counts stay truthful: rows = 2 total, none qualified.
     func testPlayoutObservationKindGated() throws {
         let rows: [String: [String: Any]] = [
             "p1": playrow("video", ["totalSamplesCount": 5]),
-            "p2": playrow(nil, ["synthesizedSamplesDuration": 1]),
+            "p2": playrow(nil, ["totalSamplesCount": 7]),
         ]
         let mediaPlayout = try XCTUnwrap(
             NativeV2PlayoutDiagnostic.observe(rows)["media_playout"] as? [String: Any])
@@ -164,9 +168,61 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertNil(mediaType["type"])
         let fields = try XCTUnwrap(mediaPlayout["fields"] as? [String: String])
         XCTAssertEqual(fields["totalSamplesCount"], "number")
-        XCTAssertEqual(fields["synthesizedSamplesDuration"], "number")
+        XCTAssertEqual(fields["synthesizedSamplesDuration"], "absent")
         XCTAssertEqual(fields["totalPlayoutDelay"], "absent")
         XCTAssertEqual(fields["synthesizedSamplesEvents"], "absent")
+    }
+
+    /// The observation must not depend on the insertion order of the native row dictionary:
+    /// identical content under different insertion orders produces the identical
+    /// observation, and the row dictionary keys/IDs never appear in the output.
+    func testPlayoutObservationIsInsertionOrderIndependent() throws {
+        var one: [String: [String: Any]] = [:]
+        one["r1"] = playrow("video")
+        one["r2"] = playrow("audio", ["totalSamplesCount": 1])
+        one["r3"] = playrow(nil)
+        var two: [String: [String: Any]] = [:]
+        two["r3"] = playrow(nil)
+        two["r1"] = playrow("video")
+        two["r2"] = playrow("audio", ["totalSamplesCount": 1])
+        let first = try XCTUnwrap(
+            JSONSerialization.data(withJSONObject: NativeV2PlayoutDiagnostic.observe(one),
+                                   options: [.sortedKeys]))
+        let second = try XCTUnwrap(
+            JSONSerialization.data(withJSONObject: NativeV2PlayoutDiagnostic.observe(two),
+                                   options: [.sortedKeys]))
+        let text = String(data: first, encoding: .utf8) ?? ""
+        XCTAssertEqual(text, String(data: second, encoding: .utf8))
+        for key in ["r1", "r2", "r3"] {
+            XCTAssertFalse(text.contains(key), "row dictionary keys/IDs are never emitted")
+        }
+    }
+
+    /// Beyond the sampling bound, counts stay truthful while the representative inspection
+    /// stays bounded: the four sorted-prefix rows are unqualified, so no field/type fact is
+    /// borrowed from the three qualified rows beyond the cap. No metric values are asserted.
+    func testPlayoutObservationBeyondCapBoundsInspection() throws {
+        var rows: [String: [String: Any]] = [:]
+        for index in 0..<4 {
+            rows["u\(index)"] = playrow("video", ["totalPlayoutDelay": "stale"])
+        }
+        for index in 0..<3 {
+            rows["z\(index)"] = playrow("audio", ["totalSamplesCount": 9])
+        }
+        let mediaPlayout = try XCTUnwrap(
+            NativeV2PlayoutDiagnostic.observe(rows)["media_playout"] as? [String: Any])
+        XCTAssertEqual(mediaPlayout["rows"] as? Int, 7)
+        XCTAssertEqual(mediaPlayout["audio_qualified_rows"] as? Int, 3)
+        XCTAssertEqual(mediaPlayout["rows_capped"] as? Bool, true)
+        let fields = try XCTUnwrap(mediaPlayout["fields"] as? [String: String])
+        XCTAssertEqual(fields["totalPlayoutDelay"], "string")
+        XCTAssertEqual(fields["totalSamplesCount"], "absent")
+        XCTAssertEqual(fields["synthesizedSamplesDuration"], "absent")
+        XCTAssertEqual(fields["synthesizedSamplesEvents"], "absent")
+        let qualifier = try XCTUnwrap(mediaPlayout["qualifier"] as? [String: Any])
+        let kind = try XCTUnwrap(qualifier["kind"] as? [String: Any])
+        XCTAssertEqual(kind["present"] as? Bool, true)
+        XCTAssertEqual(kind["type"] as? String, "string")
     }
 
     func testPlayoutObservationValueTypes() throws {
@@ -187,6 +243,9 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertEqual(memberFields["synthesizedSamplesEvents"], "boolean")
     }
 
+    /// Truthful totals: `rows` reports all actual media-playout rows (6), and
+    /// `audio_qualified_rows` counts over all of them; the cap bounds only the
+    /// representative inspection, flagged by `rows_capped`.
     func testPlayoutObservationRowCap() throws {
         var rows: [String: [String: Any]] = [:]
         for index in 0..<6 {
@@ -194,15 +253,17 @@ final class CallReportV2MetadataTests: XCTestCase {
         }
         let mediaPlayout = try XCTUnwrap(
             NativeV2PlayoutDiagnostic.observe(rows)["media_playout"] as? [String: Any])
-        XCTAssertEqual(mediaPlayout["rows"] as? Int, NativeV2PlayoutDiagnostic.maxRowsObserved)
+        XCTAssertEqual(mediaPlayout["rows"] as? Int, 6)
         XCTAssertEqual(mediaPlayout["rows_capped"] as? Bool, true)
-        XCTAssertEqual(mediaPlayout["audio_qualified_rows"] as? Int, NativeV2PlayoutDiagnostic.maxRowsObserved)
+        XCTAssertEqual(mediaPlayout["audio_qualified_rows"] as? Int, 6)
     }
 
     func testPlayoutFlipFlopIsCappedPerCall() {
         let tracker = NativeV2PlayoutTracker()
+        // Presence/type facts only: the two fixtures differ in the qualified-row count
+        // (1 vs 0), not in any metric value, so the observation legitimately alternates.
         let a = NativeV2PlayoutDiagnostic.observe(["p": playrow("audio", ["totalSamplesCount": 1])])
-        let b = NativeV2PlayoutDiagnostic.observe(["p": playrow("audio", ["totalSamplesCount": 2])])
+        let b = NativeV2PlayoutDiagnostic.observe(["p": playrow("video", ["totalSamplesCount": 2])])
         for _ in 0..<(NativeV2PlayoutTracker.emissionCap / 2) {
             guard case .observation = tracker.ingest(a) else { return XCTFail("expected observation") }
             guard case .observation = tracker.ingest(b) else { return XCTFail("expected observation") }

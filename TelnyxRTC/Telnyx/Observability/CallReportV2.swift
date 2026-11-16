@@ -422,18 +422,28 @@ internal enum NativeV2PlayoutDiagnostic {
 
     static let maxRowsObserved = 4
 
+    /// Truthful counts: `rows` is the total number of native media-playout rows and
+    /// `audio_qualified_rows` counts all of them. Only the representative's
+    /// qualifier/field inspection is bounded to the first `maxRowsObserved` rows, taken
+    /// in stable row-dictionary-key order so dictionary iteration cannot change the
+    /// representative (flagged by `rows_capped` when the total exceeds the bound).
+    /// Row dictionary keys/IDs never appear in the observation and no metric values are
+    /// ever reported — presence and type only.
     static func observe(_ rows: [String: [String: Any]]) -> [String: Any] {
         let rowValues = rows.values
         var families: [String: Bool] = [:]
         for family in NativeV2PlayoutDiagnostic.families { families[family] = rowValues.contains { $0["type"] as? String == family } }
-        let playoutRows = rowValues.filter { $0["type"] as? String == "media-playout" }
-        let observed = Array(playoutRows.prefix(maxRowsObserved))
+        let playoutRows = rows
+            .filter { $0.value["type"] as? String == "media-playout" }
+            .sorted { $0.key < $1.key }
+            .map { $0.value }
         var mediaPlayout: [String: Any] = [
             "rows": playoutRows.count,
-            "audio_qualified_rows": observed.filter { isAudioQualified($0) }.count,
+            "audio_qualified_rows": playoutRows.filter { isAudioQualified($0) }.count,
         ]
         if playoutRows.count > maxRowsObserved { mediaPlayout["rows_capped"] = true }
-        if let representative = observed.first(where: isAudioQualified) ?? observed.first {
+        let sampled = Array(playoutRows.prefix(maxRowsObserved))
+        if let representative = sampled.first(where: isAudioQualified) ?? sampled.first {
             mediaPlayout["qualifier"] = [
                 "kind": qualifier(representative.keys.contains("kind"), representative["kind"]),
                 "media_type": qualifier(representative.keys.contains("mediaType"), representative["mediaType"]),
