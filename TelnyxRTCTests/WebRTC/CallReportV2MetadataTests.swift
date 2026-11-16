@@ -445,8 +445,10 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertEqual(options["login_type"] as? String, "gencred")
         XCTAssertEqual(options["push_provider"] as? String, "none")
         XCTAssertEqual(options["log_level"] as? String, "info")
-        XCTAssertEqual(options["ice_servers"] as? [Any] ?? [], [])
-        XCTAssertTrue((payload["raw_client_options"] as? [String: Any] ?? [:]).isEmpty)
+        let iceServers = try XCTUnwrap(options["ice_servers"] as? [Any])
+        XCTAssertTrue(iceServers.isEmpty)
+        let rawClientOptions = try XCTUnwrap(payload["raw_client_options"] as? [String: Any])
+        XCTAssertTrue(rawClientOptions.isEmpty)
         let extra = try XCTUnwrap(payload["extra"] as? [String: Any])
         XCTAssertEqual(Set(extra.keys), Set(facts.keys), "extra is the facts dict itself, single startup nesting")
         XCTAssertNotNil(extra["startup"])
@@ -464,12 +466,15 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertNotNil(extra["startup"])
     }
 
-    /// Login semantics are preserved through the producer: a known login value passes
-    /// through as a string; token logins carry no login (explicit null); the produced
-    /// login_type strings are the wire names the Kotlin enum accepts.
+    /// Login semantics are preserved through the producer: any provided login value
+    /// passes through as a string regardless of login_type (the owner maps token logins
+    /// to `login = config.sipUser`, which is nil unless the app set one, so the
+    /// token-without-login fixture stays an explicit null); the produced login_type
+    /// strings are the wire names the Kotlin enum accepts.
     func testCreationStartedPayloadMapsLoginVariants() throws {
         let facts = startupFactsJSON()
         for (loginType, login) in [("token", Optional<String>.none),
+                                   ("token", Optional("synthetic-token-login")),
                                    ("sip_credentials", Optional("fixture-user")),
                                    ("gencred", Optional("gencred-fixture"))] {
             let payload = NativeV2StartupPayloads.creationStarted(
