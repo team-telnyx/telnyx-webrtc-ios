@@ -393,6 +393,119 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertEqual(development.webRTCIceServers.count, InternalConfig.default.devWebRTCIceServers.count)
     }
 
+    // MARK: - Startup payload producers (B4)
+
+    private func startupFactsJSON() -> [String: Any] {
+        NativeV2StartupFacts(
+            manufacturer: "Apple",
+            model: "iPhone15,3",
+            simulator: false,
+            osVersion: "17.5.1",
+            appPackage: "com.example.app",
+            appVersionName: "1.2.3",
+            appVersionBuild: "42",
+            sdkVersion: "4.2.3",
+            sdkBuildDebug: false).toJson()
+    }
+
+    /// The sdk_creation_started producer payload: all 21 SdkOptions keys with wire-format
+    /// enum strings, unknown nullable options as NSNull, an empty raw_client_options, and
+    /// the measured facts as `extra` with single `startup` nesting. The Kotlin-owned
+    /// decode (AppleV2Values.sdkCreationStarted) runs at runtime against the matching
+    /// framework; these sources pin the Swift-side producer shape only.
+    func testCreationStartedPayloadCarriesAllTwentyOneOptionsAndStartupExtra() throws {
+        let facts = startupFactsJSON()
+        let payload = NativeV2StartupPayloads.creationStarted(
+            login: nil, debug: false, loginType: "gencred", trickleIce: true,
+            forceRelayCandidate: false, pushWhenActive: true, pushProvider: "none",
+            telemetryEnabled: true, facts: facts)
+        let options = try XCTUnwrap(payload["options"] as? [String: Any])
+        XCTAssertEqual(options.count, 21)
+        XCTAssertEqual(Set(options.keys), Set([
+            "login", "debug", "login_type", "explicit_rtc_provided", "use_canary",
+            "skip_trailing", "region", "keep_connection_alive_on_socket_close",
+            "hangup_on_before_unload", "trickle_ice", "prefetch_ice_candidates",
+            "force_relay_candidate", "muted_mic_on_start", "push_when_active",
+            "early_sdp_answer", "media_permissions_recovery", "ice_servers",
+            "custom_ice_servers", "push_provider", "log_level", "telemetry_enabled",
+        ]))
+        for unknownKey in ["login", "use_canary", "region", "keep_connection_alive_on_socket_close",
+                           "hangup_on_before_unload", "prefetch_ice_candidates", "muted_mic_on_start",
+                           "early_sdp_answer", "media_permissions_recovery"] {
+            XCTAssertTrue(options[unknownKey] is NSNull, "\(unknownKey) is an explicit null, never a fabricated value")
+        }
+        XCTAssertEqual(options["debug"] as? Bool, false)
+        XCTAssertEqual(options["explicit_rtc_provided"] as? Bool, false)
+        XCTAssertEqual(options["skip_trailing"] as? Bool, false)
+        XCTAssertEqual(options["trickle_ice"] as? Bool, true)
+        XCTAssertEqual(options["force_relay_candidate"] as? Bool, false)
+        XCTAssertEqual(options["push_when_active"] as? Bool, true)
+        XCTAssertEqual(options["custom_ice_servers"] as? Bool, false)
+        XCTAssertEqual(options["telemetry_enabled"] as? Bool, true)
+        XCTAssertEqual(options["login_type"] as? String, "gencred")
+        XCTAssertEqual(options["push_provider"] as? String, "none")
+        XCTAssertEqual(options["log_level"] as? String, "info")
+        XCTAssertEqual(options["ice_servers"] as? [Any] ?? [], [])
+        XCTAssertTrue((payload["raw_client_options"] as? [String: Any] ?? [:]).isEmpty)
+        let extra = try XCTUnwrap(payload["extra"] as? [String: Any])
+        XCTAssertEqual(Set(extra.keys), Set(facts.keys), "extra is the facts dict itself, single startup nesting")
+        XCTAssertNotNil(extra["startup"])
+    }
+
+    /// The sdk_created producer payload carries the exact creation duration, the SDK
+    /// instance id, and the same measured facts as `extra` (single nesting).
+    func testCreatedPayloadCarriesDurationInstanceAndStartupExtra() throws {
+        let facts = startupFactsJSON()
+        let payload = NativeV2StartupPayloads.created(durationMs: 42.0, sdkInstanceId: "instance-id", facts: facts)
+        XCTAssertEqual(payload["creation_duration_ms"] as? Double, 42.0)
+        XCTAssertEqual(payload["sdk_instances"] as? [String], ["instance-id"])
+        let extra = try XCTUnwrap(payload["extra"] as? [String: Any])
+        XCTAssertEqual(Set(extra.keys), Set(facts.keys))
+        XCTAssertNotNil(extra["startup"])
+    }
+
+    /// Login semantics are preserved through the producer: a known login value passes
+    /// through as a string; token logins carry no login (explicit null); the produced
+    /// login_type strings are the wire names the Kotlin enum accepts.
+    func testCreationStartedPayloadMapsLoginVariants() throws {
+        let facts = startupFactsJSON()
+        for (loginType, login) in [("token", Optional<String>.none),
+                                   ("sip_credentials", Optional("fixture-user")),
+                                   ("gencred", Optional("gencred-fixture"))] {
+            let payload = NativeV2StartupPayloads.creationStarted(
+                login: login, debug: false, loginType: loginType, trickleIce: false,
+                forceRelayCandidate: false, pushWhenActive: false, pushProvider: "apns",
+                telemetryEnabled: true, facts: facts)
+            let options = try XCTUnwrap(payload["options"] as? [String: Any])
+            if let expected = login {
+                XCTAssertEqual(options["login"] as? String, expected)
+            } else {
+                XCTAssertTrue(options["login"] is NSNull)
+            }
+            XCTAssertEqual(options["login_type"] as? String, loginType)
+            XCTAssertEqual(options["push_provider"] as? String, "apns")
+        }
+    }
+
+    /// Both producer payloads serialize to JSON text well under the Kotlin factory's
+    /// 16 KiB byte bound and round-trip with their key sets intact.
+    func testStartupPayloadsSerialiseWithinFactoryBound() throws {
+        let facts = startupFactsJSON()
+        for payload in [
+            NativeV2StartupPayloads.creationStarted(
+                login: "fixture-user", debug: false, loginType: "sip_credentials", trickleIce: true,
+                forceRelayCandidate: true, pushWhenActive: false, pushProvider: "none",
+                telemetryEnabled: false, facts: facts),
+            NativeV2StartupPayloads.created(durationMs: 0.0, sdkInstanceId: "instance-id", facts: facts),
+        ] {
+            XCTAssertTrue(JSONSerialization.isValidJSONObject(payload))
+            let data = try XCTUnwrap(try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]))
+            XCTAssertLessThanOrEqual(data.count, 16 * 1024)
+            let roundTrip = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(Set(roundTrip.keys), Set(payload.keys))
+        }
+    }
+
     // MARK: - Safe JSON bridging
 
     func testAllNativeMetadataDictionariesSerializeSafely() throws {

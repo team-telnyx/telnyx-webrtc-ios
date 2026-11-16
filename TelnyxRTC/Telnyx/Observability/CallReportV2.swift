@@ -528,6 +528,61 @@ internal final class NativeV2PlayoutTracker {
     }
 }
 
+/// The startup payload dictionaries exactly as the Kotlin-owned typed factories decode them
+/// (`AppleV2Values.shared.sdkCreationStarted(json:)` / `sdkCreated(json:)`): all 21 SdkOptions
+/// keys with wire-format enum strings, unknown nullable options as NSNull, an empty
+/// `raw_client_options`, and the measured `NativeV2StartupFacts` as `extra` (single
+/// `startup` nesting). Pure so the test sources can pin the producer shape; no Kotlin JSON
+/// maps, enums, or boxed objects ever cross Foundation.
+internal enum NativeV2StartupPayloads {
+    static func creationStarted(login: String?, debug: Bool, loginType: String, trickleIce: Bool,
+                                forceRelayCandidate: Bool, pushWhenActive: Bool, pushProvider: String,
+                                telemetryEnabled: Bool, facts: [String: Any]) -> [String: Any] {
+        let options: [String: Any] = [
+            "login": login ?? NSNull(),
+            "debug": debug,
+            "login_type": loginType,
+            "explicit_rtc_provided": false,
+            "use_canary": NSNull(),
+            "skip_trailing": false,
+            "region": NSNull(),
+            "keep_connection_alive_on_socket_close": NSNull(),
+            "hangup_on_before_unload": NSNull(),
+            "trickle_ice": trickleIce,
+            "prefetch_ice_candidates": NSNull(),
+            "force_relay_candidate": forceRelayCandidate,
+            "muted_mic_on_start": NSNull(),
+            "push_when_active": pushWhenActive,
+            "early_sdp_answer": NSNull(),
+            "media_permissions_recovery": NSNull(),
+            "ice_servers": [Any](),
+            "custom_ice_servers": false,
+            "push_provider": pushProvider,
+            "log_level": "info",
+            "telemetry_enabled": telemetryEnabled,
+        ]
+        return startupPayload(options: options, facts: facts)
+    }
+
+    static func created(durationMs: Double, sdkInstanceId: String, facts: [String: Any]) -> [String: Any] {
+        let payload: [String: Any] = [
+            "creation_duration_ms": durationMs,
+            "sdk_instances": [sdkInstanceId],
+        ]
+        return withExtra(payload, facts: facts)
+    }
+
+    private static func startupPayload(options: [String: Any], facts: [String: Any]) -> [String: Any] {
+        withExtra(["options": options, "raw_client_options": [String: Any]()], facts: facts)
+    }
+
+    private static func withExtra(_ payload: [String: Any], facts: [String: Any]) -> [String: Any] {
+        var payload = payload
+        if !facts.isEmpty { payload["extra"] = facts }
+        return payload
+    }
+}
+
 internal enum NativeV2MediaSnapshot {
     /// Parsed RTCIceCandidate SDP facts. Only facts the candidate line carries are
     /// reported; everything else stays absent, never defaulted.
@@ -699,6 +754,9 @@ private final class NativeV2Owner {
     // all-available-output inventory, so only the input count and the selected-port
     // labels are cached; unknown values stay nil, never zero.
     private let factsLock = NSLock()
+    // Measured once per owner from existing SDK/system context only; reused by both
+    // startup events so neither invents or re-measures facts.
+    private var startupFacts: NativeV2StartupFacts?
     private var cachedInputDeviceCount: Double?
     private var cachedInputLabel: String?
     private var cachedOutputLabel: String?
@@ -871,25 +929,77 @@ private final class NativeV2Owner {
                 message: fact.message, details: nil, extra: nil)), call: call, timestamp: fact.timestamp, done: done)
         }
     }
+    /// The measured startup facts for this owner, read once from existing SDK context
+    /// (Message.SDK_VERSION, Bundle.main identity/versions, OS version) and the approved
+    /// `hw.machine` sysctl; blanks and unknowns are omitted by NativeV2StartupFacts.
+    private func startupFactsJSON() -> [String: Any] {
+        factsLock.lock(); defer { factsLock.unlock() }
+        let facts: NativeV2StartupFacts
+        if let cached = startupFacts {
+            facts = cached
+        } else {
+            let simulator: Bool
+            #if targetEnvironment(simulator)
+            simulator = true
+            #else
+            simulator = false
+            #endif
+            let debugBuild: Bool
+            #if DEBUG
+            debugBuild = true
+            #else
+            debugBuild = false
+            #endif
+            facts = NativeV2StartupFacts.read(debugBuild: debugBuild, simulator: simulator,
+                                              machine: NativeV2Owner.machineIdentifier())
+            startupFacts = facts
+        }
+        return facts.toJson()
+    }
+
+    private static func machineIdentifier() -> String {
+        var size = 0
+        sysctlbyname("hw.machine", nil, &size, nil, 0)
+        guard size > 1 else { return "" }
+        var value = [CChar](repeating: 0, count: size)
+        sysctlbyname("hw.machine", &value, &size, nil, 0)
+        return String(cString: value)
+    }
+
     func creationStarted(_ config: TxConfig) {
-        let type: SdkOptionsLoginType = config.token != nil ? .token : ((config.sipUser ?? "").hasPrefix("gencred") ? .gencred : .sipCredentials)
-        let options = SdkOptions(login: config.sipUser, debug: config.debug, login_type: type,
-            explicit_rtc_provided: false, use_canary: nil, skip_trailing: false, region: nil,
-            keep_connection_alive_on_socket_close: nil, hangup_on_before_unload: nil,
-            trickle_ice: config.useTrickleIce, prefetch_ice_candidates: nil,
-            force_relay_candidate: KotlinBoolean(bool: config.forceRelayCandidate), muted_mic_on_start: nil,
-            push_when_active: KotlinBoolean(bool: config.pushWhenActive), early_sdp_answer: nil,
-            media_permissions_recovery: nil, ice_servers: [], custom_ice_servers: false,
-            push_provider: config.pushNotificationConfig == nil ? .none : .apns, log_level: .info,
-            telemetry_enabled: !captureOnly)
+        // Facts and timestamp are captured synchronously at the observation point, before
+        // the async enqueue; the Kotlin-owned typed decode runs once and any failure is
+        // content-free (the event is skipped, never substituted, and the queue is intact).
+        let facts = startupFactsJSON()
         let timestamp = Self.timestamp()
-        enqueue { done in self.observe(EventPayload.SdkCreationStarted(value: SdkCreationStartedPayload(
-            options: options, raw_client_options: [:], extra: nil)), timestamp: timestamp, done: done) }
+        let payload = NativeV2StartupPayloads.creationStarted(
+            login: config.sipUser, debug: config.debug,
+            loginType: config.token != nil ? "token" : ((config.sipUser ?? "").hasPrefix("gencred") ? "gencred" : "sip_credentials"),
+            trickleIce: config.useTrickleIce,
+            forceRelayCandidate: config.forceRelayCandidate,
+            pushWhenActive: config.pushWhenActive,
+            pushProvider: config.pushNotificationConfig == nil ? "none" : "apns",
+            telemetryEnabled: !captureOnly, facts: facts)
+        guard let event = NativeV2Owner.startupEvent(payload, factory: { try AppleV2Values.shared.sdkCreationStarted(json: $0) }) else { return }
+        enqueue { done in self.observe(event, timestamp: timestamp, done: done) }
     }
     func created(durationMs: Double, sdkId: String) {
+        let facts = startupFactsJSON()
         let timestamp = Self.timestamp()
-        enqueue { done in self.observe(EventPayload.SdkCreated(value: SdkCreatedPayload(
-            creation_duration_ms: durationMs, sdk_instances: [sdkId], extra: nil)), timestamp: timestamp, done: done) }
+        let payload = NativeV2StartupPayloads.created(durationMs: durationMs, sdkInstanceId: sdkId, facts: facts)
+        guard let event = NativeV2Owner.startupEvent(payload, factory: { try AppleV2Values.shared.sdkCreated(json: $0) }) else { return }
+        enqueue { done in self.observe(event, timestamp: timestamp, done: done) }
+    }
+
+    /// Serializes the plain payload dictionary to JSON text (sorted keys, well under the
+    /// factory's 16 KiB byte bound) and hands it to the Kotlin-owned typed factory. A
+    /// serialization or decode failure yields nil: the event is skipped without a
+    /// substitute and without enqueueing anything, so the owner queue never stalls.
+    private static func startupEvent(_ payload: [String: Any], factory: (String) throws -> EventPayload) -> EventPayload? {
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return try? factory(json)
     }
     func gateway(_ state: GatewayStates) {
         let mapped: GatewayState
