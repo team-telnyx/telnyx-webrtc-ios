@@ -1060,7 +1060,7 @@ private final class NativeV2Owner {
             self.cacheRoute(inputDeviceCount: nil, inputLabel: label, outputLabel: nil)
             guard self.lastInputId != id else { done(); return }; self.lastInputId = id
             self.observe(EventPayload.InputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
-                device_count: self.cachedRouteFacts().inputDeviceCount, extra: nil)), timestamp: timestamp, done: done)
+                device_count: self.cachedRouteFacts().inputDeviceCount.map { KotlinDouble(double: $0) }, extra: nil)), timestamp: timestamp, done: done)
         }
     }
     func network(_ state: NetworkMonitor.NetworkState) {
