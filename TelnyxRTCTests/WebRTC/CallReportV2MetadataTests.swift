@@ -9,6 +9,28 @@ import XCTest
 import WebRTC
 @testable import TelnyxRTC
 
+/// Tiny deterministic Bundle fixture: `NativeV2StartupFacts.read(bundle:...)` consults
+/// only `infoDictionary` and `bundleIdentifier`, so a Bundle subclass carrying the
+/// fixture dictionary (nil stays nil; an explicit empty dictionary stays non-nil) and a
+/// nil identifier is fully self-contained, with no file-system or app-bundle dependence.
+private final class StartupFixtureBundle: Bundle {
+    private let fixtureDictionary: [String: String]?
+
+    init(fixtureDictionary: [String: String]?) {
+        self.fixtureDictionary = fixtureDictionary
+        super.init()
+    }
+
+    override var infoDictionary: [String: Any]? {
+        get {
+            guard let fixtureDictionary = fixtureDictionary else { return nil }
+            return fixtureDictionary as [String: Any]
+        }
+    }
+
+    override var bundleIdentifier: String? { nil }
+}
+
 /// Focused regressions for the t031 bounded metadata parity slice:
 /// startup provenance allowlist/omission semantics, the bounded call-owned playout
 /// observation (change-dedup plus a hard cap that survives peer replacement),
@@ -24,12 +46,7 @@ final class CallReportV2MetadataTests: XCTestCase {
                                                       "CFBundleVersion": "42"],
                            simulator: Bool = false,
                            machine: String) -> NativeV2StartupFacts {
-        let bundle: Bundle
-        if let info = info {
-            bundle = Bundle(infoDictionary: info) ?? Bundle()
-        } else {
-            bundle = Bundle()
-        }
+        let bundle = StartupFixtureBundle(fixtureDictionary: info)
         return NativeV2StartupFacts.read(
             bundle: bundle,
             sdkVersion: "4.2.3",
@@ -111,8 +128,8 @@ final class CallReportV2MetadataTests: XCTestCase {
         let facts = makeFacts(machine: "iPhone15,3").toJson()
         XCTAssertTrue(JSONSerialization.isValidJSONObject(facts))
         let data = try JSONSerialization.data(withJSONObject: facts, options: [.sortedKeys])
-        let roundTrip = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        XCTAssertEqual(Set(roundTrip?.keys ?? []), Set(facts.keys))
+        let roundTrip = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(roundTrip.keys), Set(facts.keys))
     }
 
     // MARK: - Playout observation
