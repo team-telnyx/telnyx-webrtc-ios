@@ -267,6 +267,11 @@ internal final class CallReportV2Call {
         if #available(iOS 13.0, *), let call = native as? NativeV2Call { call.owner.nativeFact(fact, fields: fields, call: call) }
         #endif
     }
+    func micMute(muted: Bool) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let call = native as? NativeV2Call { call.micMute(muted: muted) }
+        #endif
+    }
     func bind(legId: String?, sessionId: String?) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *), let call = native as? NativeV2Call {
@@ -326,7 +331,264 @@ internal final class CallReportV2Call {
     }
 }
 
+/// Startup provenance facts for the sdk_creation_started / sdk_created `extra`
+/// (contract `extra` is stored whole and is never parsed by the report). Only facts
+/// this client can actually read: the Apple manufacturer, a genuine hardware product
+/// identifier when one exists, the OS version, the host app's own bundle identity and
+/// versions, and the SDK's own provenance. Anything unavailable, blank, or a simulator
+/// pseudo-identifier is omitted, never guessed. No device name, serial, UDID,
+/// identifierForVendor, advertising ID, MAC address, or bundle secrets.
+internal struct NativeV2StartupFacts: Equatable {
+    let manufacturer: String?
+    let model: String?
+    let simulator: Bool
+    let osVersion: String?
+    let appPackage: String?
+    let appVersionName: String?
+    let appVersionBuild: String?
+    let sdkVersion: String?
+    let sdkBuildDebug: Bool?
+
+    func toJson() -> [String: Any] {
+        var startup: [String: Any] = [:]
+        var device: [String: Any] = [:]
+        if let manufacturer = manufacturer { device["manufacturer"] = manufacturer }
+        if let model = model { device["model"] = model }
+        if simulator { device["simulator"] = true }
+        if !device.isEmpty { startup["device"] = device }
+        if let osVersion = osVersion { startup["os"] = ["version": osVersion] }
+        var app: [String: Any] = [:]
+        if let appPackage = appPackage { app["package"] = appPackage }
+        if let appVersionName = appVersionName { app["version_name"] = appVersionName }
+        // iOS CFBundleVersion is a string (Android's integer code does not exist here).
+        if let appVersionBuild = appVersionBuild { app["version_build"] = appVersionBuild }
+        if !app.isEmpty { startup["app"] = app }
+        var sdk: [String: Any] = [:]
+        if let sdkVersion = sdkVersion { sdk["version"] = sdkVersion }
+        if let sdkBuildDebug = sdkBuildDebug { sdk["build_debug"] = sdkBuildDebug }
+        if !sdk.isEmpty { startup["sdk"] = sdk }
+        return ["startup": startup]
+    }
+
+    /// Reads the live facts from the host environment; every failure means omission.
+    static func read(bundle: Bundle = .main,
+                     sdkVersion: String = Message.SDK_VERSION,
+                     debugBuild: Bool,
+                     simulator: Bool,
+                     machine: String) -> NativeV2StartupFacts {
+        let model = simulator ? nil : Self.genuineAppleModel(machine)
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let osVersion = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        let info = bundle.infoDictionary
+        return NativeV2StartupFacts(
+            manufacturer: "Apple",
+            model: model,
+            simulator: simulator,
+            osVersion: osVersion,
+            appPackage: trimmed(bundle.bundleIdentifier),
+            appVersionName: trimmed(info?["CFBundleShortVersionString"] as? String),
+            appVersionBuild: trimmed(info?["CFBundleVersion"] as? String),
+            sdkVersion: trimmed(sdkVersion),
+            sdkBuildDebug: debugBuild)
+    }
+
+    /// A simulator's `hw.machine` (arm64/x86_64) is not a device identifier and never
+    /// becomes one; only genuine Apple hardware product identifiers are reported.
+    private static func genuineAppleModel(_ machine: String) -> String? {
+        let prefixes = ["iPhone", "iPad", "iPod", "Mac", "AppleTV", "Watch", "AudioAccessory", "iBridge"]
+        return prefixes.first(where: { machine.hasPrefix($0) }).map { _ in machine }
+    }
+
+    private static func trimmed(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
+    }
+}
+
+/// Bounded, change-deduped observation of the native RTCStatisticsReport playout
+/// surface. Reports only allowlisted stat-family presence and the presence/type (never
+/// values) of media-playout members, especially the kind/mediaType qualification. A
+/// consumer can distinguish: no native media-playout row, a row that never qualifies as
+/// audio, or a qualified row whose numeric playout members are absent/non-numeric. It is
+/// an observation only: it never claims a capability is unsupported, and a later
+/// availability change is reported as a new observation, bounded by per-call
+/// change-dedup. No raw stat dump, no identifiers, addresses, SDP, or credentials.
+internal enum NativeV2PlayoutDiagnostic {
+    /// Stat families whose mere presence may be reported (booleans only).
+    static let families = ["media-playout", "media-source", "inbound-rtp", "outbound-rtp", "transport"]
+
+    /// media-playout members whose presence/type may be reported. Values are never reported.
+    static let playoutFields = [
+        "totalSamplesCount",
+        "synthesizedSamplesDuration",
+        "totalPlayoutDelay",
+        "synthesizedSamplesEvents",
+    ]
+
+    static let maxRowsObserved = 4
+
+    static func observe(_ rows: [String: [String: Any]]) -> [String: Any] {
+        let rowValues = rows.values
+        var families: [String: Bool] = [:]
+        for family in NativeV2PlayoutDiagnostic.families { families[family] = rowValues.contains { $0["type"] as? String == family } }
+        let playoutRows = rowValues.filter { $0["type"] as? String == "media-playout" }
+        let observed = Array(playoutRows.prefix(maxRowsObserved))
+        var mediaPlayout: [String: Any] = [
+            "rows": playoutRows.count,
+            "audio_qualified_rows": observed.filter { isAudioQualified($0) }.count,
+        ]
+        if playoutRows.count > maxRowsObserved { mediaPlayout["rows_capped"] = true }
+        if let representative = observed.first(where: isAudioQualified) ?? observed.first {
+            mediaPlayout["qualifier"] = [
+                "kind": qualifier(representative.keys.contains("kind"), representative["kind"]),
+                "media_type": qualifier(representative.keys.contains("mediaType"), representative["mediaType"]),
+            ]
+            var fields: [String: String] = [:]
+            for field in playoutFields {
+                fields[field] = valueType(representative.keys.contains(field), representative[field])
+            }
+            mediaPlayout["fields"] = fields
+        }
+        return ["families": families, "media_playout": mediaPlayout]
+    }
+
+    /// Presence/type only — the kind/mediaType value itself is never reported.
+    private static func qualifier(_ present: Bool, _ value: Any?) -> [String: Any] {
+        var result: [String: Any] = ["present": present]
+        if present, let type = typeName(value) { result["type"] = type }
+        return result
+    }
+
+    private static func valueType(_ present: Bool, _ value: Any?) -> String {
+        guard present else { return "absent" }
+        return typeName(value) ?? "absent"
+    }
+
+    private static func typeName(_ value: Any?) -> String? {
+        switch value {
+        case .none: return nil
+        case is NSNull: return "null"
+        case is String: return "string"
+        case let number as NSNumber:
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return "boolean" }
+            return number.doubleValue.isFinite ? "number" : "non-finite-number"
+        default: return "other"
+        }
+    }
+
+    private static func isAudioQualified(_ row: [String: Any]) -> Bool {
+        (row["kind"] as? String ?? row["mediaType"] as? String) == "audio"
+    }
+}
+
+/// Call-owned playout observation state: change-dedup on the serialized observation plus
+/// a hard per-call emission cap whose counters survive peer replacement. A reset only
+/// clears the dedup baseline so a reconnected peer starts a fresh observation; it never
+/// resets the cap or the already-sent cap notice.
+internal final class NativeV2PlayoutTracker {
+    enum Emission {
+        case observation([String: Any])
+        case capNotice
+        case none
+    }
+
+    static let emissionCap = 6
+
+    private(set) var emitted = 0
+    private(set) var capNoticed = false
+    private var lastObservationText: String?
+
+    func ingest(_ observation: [String: Any]) -> Emission {
+        let text = Self.canonicalJSON(observation)
+        if text == lastObservationText { return .none }
+        lastObservationText = text
+        if emitted >= NativeV2PlayoutTracker.emissionCap {
+            if !capNoticed {
+                capNoticed = true
+                return .capNotice
+            }
+            return .none
+        }
+        emitted += 1
+        return .observation(observation)
+    }
+
+    func resetObservation() { lastObservationText = nil }
+
+    private static func canonicalJSON(_ value: [String: Any]) -> String? {
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+}
+
 internal enum NativeV2MediaSnapshot {
+    /// Parsed RTCIceCandidate SDP facts. Only facts the candidate line carries are
+    /// reported; everything else stays absent, never defaulted.
+    struct ParsedIceCandidate: Equatable {
+        let candidateType: String
+        let transportProtocol: String
+        let component: String
+        let foundation: String
+        let priority: Double
+        let address: String
+        let port: Double
+        let tcpType: String?
+    }
+
+    /// `tcp_type` exists only for TCP candidates ("active"/"passive"/"so"); a UDP line
+    /// never reports one.
+    static func candidate(_ sdp: String) -> ParsedIceCandidate? {
+        let fields = sdp.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard fields.count >= 8, fields[6] == "typ",
+              let priority = Double(fields[3]), priority.isFinite,
+              let port = Double(fields[5]), port.isFinite else { return nil }
+        let type: String
+        switch fields[7] {
+        case "host", "srflx", "prflx", "relay": type = fields[7]
+        default: return nil
+        }
+        let proto: String
+        switch fields[2].lowercased() {
+        case "udp", "tcp": proto = fields[2].lowercased()
+        default: return nil
+        }
+        let component: String
+        switch fields[1] { case "1": component = "rtp"; case "2": component = "rtcp"; default: return nil }
+        let tcpType: String?
+        if proto == "tcp", let keyword = fields.dropFirst(8).firstIndex(of: "tcptype"), fields.index(after: keyword) < fields.endIndex {
+            let value = fields[fields.index(after: keyword)].lowercased()
+            tcpType = ["active", "passive", "so"].contains(value) ? value : nil
+        } else {
+            tcpType = nil
+        }
+        return ParsedIceCandidate(candidateType: type, transportProtocol: proto, component: component,
+            foundation: fields[0].replacingOccurrences(of: "candidate:", with: ""),
+            priority: priority, address: fields[4], port: port, tcpType: tcpType)
+    }
+
+    /// Merges call-retained route facts into a full media snapshot. Facts the statistics
+    /// report itself measured always win; the cache only fills what the report does not
+    /// carry. `output_device_count` is never synthesized: iOS has no all-available-output
+    /// inventory to measure it from (currentRoute.outputs is a selection, not a list).
+    static func mediaWithRetainedFacts(_ media: [String: Any],
+                                       inputDeviceCount: Double?,
+                                       outputLabel: String?,
+                                       inputDevice: [String: Any]?) -> [String: Any] {
+        var merged = media
+        if merged["input_device_count"] == nil, let inputDeviceCount = inputDeviceCount {
+            merged["input_device_count"] = inputDeviceCount
+        }
+        if merged["output_device_label"] == nil, let outputLabel = outputLabel, !outputLabel.isEmpty {
+            merged["output_device_label"] = outputLabel
+        }
+        if merged["input_device"] == nil, let inputDevice = inputDevice {
+            merged["input_device"] = inputDevice
+        }
+        return merged
+    }
+
     /// Preserve measured zero, but never turn unavailable/boolean/nonfinite values into metrics.
     static func numbers(_ rows: [String: [String: Any]]) -> [String: Double] {
         func audio(_ row: [String: Any]) -> Bool { (row["kind"] as? String ?? row["mediaType"] as? String) == "audio" }
@@ -376,6 +638,7 @@ internal enum NativeV2MediaSnapshot {
             for field in ["address", "port", "priority", "foundation", "url"] { candidate[field] = row[field] }
             if let relay = row["relayProtocol"] as? String, ["udp", "tcp", "tls"].contains(relay.lowercased()) { candidate["relay_protocol"] = relay.lowercased() }
             if let network = row["networkType"] as? String, ["ethernet", "wifi", "cellular", "vpn", "unknown"].contains(network.lowercased()) { candidate["network_type"] = network.lowercased() }
+            if proto.lowercased() == "tcp", let tcp = row["tcpType"] as? String, ["active", "passive", "so"].contains(tcp.lowercased()) { candidate["tcp_type"] = tcp.lowercased() }
             result[name] = candidate
         }
         if let state = transport?["dtlsState"] as? String, ["new", "connecting", "connected", "closed", "failed"].contains(state) { result["dtls_state"] = state }
@@ -428,6 +691,33 @@ private final class NativeV2Owner {
     private var lastOutputId: String?
     private var lastInputId: String?
     private var lastInputInventory: [String: String]?
+    // Latest measured route facts shared by every call of this owner. iOS has no
+    // all-available-output inventory, so only the input count and the selected-port
+    // labels are cached; unknown values stay nil, never zero.
+    private let factsLock = NSLock()
+    private var cachedInputDeviceCount: Double?
+    private var cachedInputLabel: String?
+    private var cachedOutputLabel: String?
+
+    struct RouteFacts {
+        let inputDeviceCount: Double?
+        let inputLabel: String?
+        let outputLabel: String?
+    }
+
+    func cachedRouteFacts() -> RouteFacts {
+        factsLock.lock(); defer { factsLock.unlock() }
+        return RouteFacts(inputDeviceCount: cachedInputDeviceCount,
+                          inputLabel: cachedInputLabel,
+                          outputLabel: cachedOutputLabel)
+    }
+
+    private func cacheRoute(inputDeviceCount: Double?, inputLabel: String?, outputLabel: String?) {
+        factsLock.lock(); defer { factsLock.unlock() }
+        if let inputDeviceCount = inputDeviceCount { cachedInputDeviceCount = inputDeviceCount }
+        if let inputLabel = inputLabel { cachedInputLabel = inputLabel }
+        if let outputLabel = outputLabel { cachedOutputLabel = outputLabel }
+    }
     private var gatewayCheckId: String?
     private var gatewayCheckAt = ProcessInfo.processInfo.systemUptime
     private var gatewayCheckNumber = 0.0
@@ -502,8 +792,11 @@ private final class NativeV2Owner {
         nativeFact("microphone_permission_observed", fields: fields)
     }
     private func sampleDevices() {
+        // nil availableInputs means the inventory is unknown, not empty; a measured
+        // inventory (even empty) records the device count for every call snapshot.
         guard let inputs = AVAudioSession.sharedInstance().availableInputs else { return }
         let inventory = Dictionary(inputs.map { ($0.uid, $0.portName) }, uniquingKeysWith: { first, _ in first })
+        cacheRoute(inputDeviceCount: Double(inventory.count), inputLabel: nil, outputLabel: nil)
         guard inventory != lastInputInventory else { return }
         let previous = lastInputInventory ?? [:]; lastInputInventory = inventory
         let listed: (String, String) -> ListedDevice = { ListedDevice(id: $0, label: $1, kind: .audioinput) }
@@ -646,11 +939,14 @@ private final class NativeV2Owner {
         }
     }
     func inputDevice(id: String, label: String) {
+        // Timestamp captured before queueing: the event time is the callback time, not the drain time.
         let timestamp = Self.timestamp()
         enqueue { done in
+            self.sampleDevices()
+            self.cacheRoute(inputDeviceCount: nil, inputLabel: label, outputLabel: nil)
             guard self.lastInputId != id else { done(); return }; self.lastInputId = id
             self.observe(EventPayload.InputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
-                device_count: nil, extra: nil)), timestamp: timestamp, done: done)
+                device_count: self.cachedRouteFacts().inputDeviceCount, extra: nil)), timestamp: timestamp, done: done)
         }
     }
     func network(_ state: NetworkMonitor.NetworkState) {
@@ -676,8 +972,11 @@ private final class NativeV2Owner {
         let timestamp = Self.timestamp()
         enqueue { done in
             self.sampleDevices()
+            self.cacheRoute(inputDeviceCount: nil, inputLabel: nil, outputLabel: label)
             guard self.lastOutputId != id else { done(); return }
             self.lastOutputId = id
+            // device_count stays nil: currentRoute.outputs is the selected output, not an
+            // inventory, and iOS has no public all-available-output inventory to measure.
             self.observe(EventPayload.OutputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
                 device_count: nil, extra: nil)), timestamp: timestamp, done: done)
         }
@@ -733,6 +1032,16 @@ private final class NativeV2Owner {
     func configure(_ config: TxConfig) {
         enqueue { done in
             self.samplePermission()
+            // Initial route facts before any route callback: the selected input/output
+            // and the measured inventory are cached now so calls begun earlier or later
+            // still snapshot from these facts. Reading the route never selects or
+            // activates audio.
+            if let input = AVAudioSession.sharedInstance().currentRoute.inputs.first {
+                self.inputDevice(id: input.uid, label: input.portName)
+            }
+            if let output = AVAudioSession.sharedInstance().currentRoute.outputs.first {
+                self.outputDevice(id: output.uid, label: output.portName)
+            }
             self.loginType = config.token == nil ? ((config.sipUser ?? "").hasPrefix("gencred") ? .gencred : .sipCredentials) : .token
             let credentials: [String: Any]
             if let token = config.token { credentials = ["login_token": token] }
@@ -909,7 +1218,8 @@ private final class NativeV2Call {
     private var previous: TelnyxSharedModule.CallState?
     private var timing: [CallTimingMilestone: KotlinDouble] = [:]
     private var timingComplete = false
-    private var iceGeneration = 0.0
+    // Contract: ice_generation is 1 for the first gathering, +1 per ICE restart.
+    private var iceGeneration = 1.0
     private let startTime = ProcessInfo.processInfo.systemUptime
     private var answeredAt: Double?
     private var lastSampleAt = ProcessInfo.processInfo.systemUptime
@@ -920,35 +1230,63 @@ private final class NativeV2Call {
     private var previousMedia: [String: Any] = [:]
     private var finished = false
     private weak var latestPeer: RTCPeerConnection?
+    private let playoutTracker = NativeV2PlayoutTracker()
+    // SDK-owned microphone facts for the media snapshot's input_device object. The SDK
+    // creates the mic track unmuted; muteAudio()/unmuteAudio() update the SDK state. No
+    // OS mute, processing booleans, or unavailable track facts are invented.
+    private let muteLock = NSLock()
+    private var sdkMuted = false
+    private var micLive = false
     init(owner: NativeV2Owner, outbound: Bool) { self.owner = owner; self.outbound = outbound }
+
+    private var isMuted: Bool {
+        muteLock.lock(); defer { muteLock.unlock() }
+        return sdkMuted
+    }
+
+    private func setMuted(_ muted: Bool) {
+        muteLock.lock(); sdkMuted = muted; muteLock.unlock()
+    }
+
+    func micMute(muted: Bool) {
+        setMuted(muted)
+        nativeFact("microphone_mute_set", fields: ["muted": muted])
+    }
+
+    func nativeFact(_ fact: String, fields: [String: Any]) {
+        let timestamp = NativeV2Owner.timestamp()
+        owner.enqueue { done in self.owner.nativeFact(fact, fields: fields, call: self, timestamp: timestamp) }
+    }
+
     func candidate(_ candidate: RTCIceCandidate, remote: Bool = false) {
-        let fields = candidate.sdp.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        guard fields.count >= 8, fields[6] == "typ",
-              let priority = Double(fields[3]), priority.isFinite,
-              let port = Double(fields[5]), port.isFinite else { return }
-        let type: IceCandidateCandidateType
-        switch fields[7] {
-        case "host": type = .host
-        case "srflx": type = .srflx
-        case "prflx": type = .prflx
-        case "relay": type = .relay
-        default: return
-        }
-        let proto: IceCandidateProtocol
-        switch fields[2].lowercased() {
-        case "udp": proto = .udp
-        case "tcp": proto = .tcp
-        default: return
-        }
-        let component: IceCandidatePayloadComponent
-        switch fields[1] { case "1": component = .rtp; case "2": component = .rtcp; default: return }
+        guard let parsed = NativeV2MediaSnapshot.candidate(candidate.sdp) else { return }
         let timestamp = NativeV2Owner.timestamp()
         owner.enqueue { done in
-            self.owner.observe(EventPayload.IceCandidate(value: IceCandidatePayload(candidate_type: type, protocol: proto,
-                relay_protocol: nil, network_type: nil, foundation: fields[0].replacingOccurrences(of: "candidate:", with: ""),
-                priority: KotlinDouble(double: priority), tcp_type: nil, address: fields[4], port: KotlinDouble(double: port),
-                url: nil, side: remote ? .remote : .local, ice_generation: self.iceGeneration, component: component,
+            self.owner.observe(EventPayload.IceCandidate(value: IceCandidatePayload(candidate_type: Self.candidateType(parsed.candidateType),
+                protocol: parsed.transportProtocol == "udp" ? .udp : .tcp, relay_protocol: nil, network_type: nil,
+                foundation: parsed.foundation, priority: KotlinDouble(double: parsed.priority),
+                tcp_type: Self.tcpType(parsed.tcpType), address: parsed.address,
+                port: KotlinDouble(double: parsed.port), url: nil, side: remote ? .remote : .local,
+                ice_generation: self.iceGeneration, component: parsed.component == "rtp" ? .rtp : .rtcp,
                 since_gathering_started_ms: nil, signaled: nil, extra: nil)), call: self, timestamp: timestamp, done: done)
+        }
+    }
+
+    private static func candidateType(_ value: String) -> IceCandidateCandidateType {
+        switch value {
+        case "srflx": return .srflx
+        case "prflx": return .prflx
+        case "relay": return .relay
+        default: return .host
+        }
+    }
+
+    private static func tcpType(_ value: String?) -> IceCandidateTcpType? {
+        switch value {
+        case "active": return .active
+        case "passive": return .passive
+        case "so": return .so
+        default: return nil
         }
     }
     func iceState(_ state: RTCIceConnectionState) {
@@ -1023,8 +1361,12 @@ private final class NativeV2Call {
     func start(_ peer: RTCPeerConnection?) {
         sampleQueue.async {
             guard !self.finished, self.owner.isCollecting, let peer = peer else { return }
+            self.micLive = true
             if let old = self.latestPeer, old !== peer {
                 self.previousMedia = [:]
+                // A reconnected peer starts a fresh playout observation; the emission cap
+                // and its already-sent notice survive peer replacement.
+                self.playoutTracker.resetObservation()
                 self.owner.enqueue { done in
                     guard let lease = self.lease else { done(); return }
                     self.iceGeneration += 1
@@ -1046,18 +1388,47 @@ private final class NativeV2Call {
             timer.resume()
         }
     }
-    private func sample(_ report: RTCStatisticsReport) {
+    private func sample(_ report: RTCStatisticsReport, final: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         let interval = max(1, (now - lastSampleAt) * 1000)
         lastSampleAt = now
         let rows = report.statistics.mapValues { $0.values.mapValues { $0 as Any }.merging(["type": $0.type], uniquingKeysWith: { _, new in new }) }
         let numbers = NativeV2MediaSnapshot.numbers(rows).mapValues { KotlinDouble(double: $0) }
         let timestamp = NativeV2Owner.timestamp()
-        let media = NativeV2MediaSnapshot.fields(rows)
+        // Bounded playout observation first: family/member presence and type only, deduped
+        // per call and hard-capped for the call's lifetime.
+        if !final {
+            switch playoutTracker.ingest(NativeV2PlayoutDiagnostic.observe(rows)) {
+            case .observation(let observation):
+                nativeFact("playout_stats_observation", fields: observation)
+            case .capNotice:
+                nativeFact("playout_observation_capped", fields: [
+                    "cap": Double(NativeV2PlayoutTracker.emissionCap),
+                    "emitted": Double(playoutTracker.emitted),
+                ])
+            case .none: break
+            }
+        }
+        var media = NativeV2MediaSnapshot.fields(rows)
+        // Every full snapshot keeps the latest measured route facts: the statistics report
+        // is authoritative when it carries a fact itself, otherwise the owner cache fills
+        // it. Facts stay absent when unknown; nothing is synthesized.
+        let facts = owner.cachedRouteFacts()
+        if micLive, let inputLabel = facts.inputLabel, !inputLabel.isEmpty {
+            media = NativeV2MediaSnapshot.mediaWithRetainedFacts(media,
+                inputDeviceCount: facts.inputDeviceCount,
+                outputLabel: facts.outputLabel,
+                inputDevice: ["label": inputLabel, "enabled": !isMuted, "muted": isMuted, "ready_state": "live"])
+        } else {
+            media = NativeV2MediaSnapshot.mediaWithRetainedFacts(media,
+                inputDeviceCount: facts.inputDeviceCount, outputLabel: facts.outputLabel, inputDevice: nil)
+        }
         var changed: [String] = []
         for (key, change) in [("codec_in", "codec"), ("codec_out", "codec"), ("target_bitrate_bps", "codec"),
                               ("pair_changes", "candidate_pair"), ("echo_return_loss_db", "echo"), ("echo_return_loss_enhancement_db", "echo"), ("local_candidate", "candidate_pair"),
-                              ("remote_candidate", "candidate_pair"), ("dtls_state", "dtls_state"), ("srtp_cipher", "dtls_state"), ("dtls_version", "dtls_state"), ("sending", "sending")] {
+                              ("remote_candidate", "candidate_pair"), ("dtls_state", "dtls_state"), ("srtp_cipher", "dtls_state"), ("dtls_version", "dtls_state"), ("sending", "sending"),
+                              ("input_device", "input_device"), ("input_device_count", "input_device"),
+                              ("output_device_label", "output_device"), ("output_device_count", "output_device")] {
             if let value = media[key], !NSDictionary(dictionary: [key: value]).isEqual(to: previousMedia[key].map { [key: $0] } ?? [:]), !changed.contains(change) { changed.append(change) }
         }
         if !media.isEmpty && !changed.isEmpty {
@@ -1089,7 +1460,8 @@ private final class NativeV2Call {
             let finish: (RTCStatisticsReport?) -> Void = { report in
                 self.sampleQueue.async {
                     guard !completed else { return }; completed = true
-                    if let report = report { self.sample(report) }
+                    if let report = report { self.sample(report, final: true) }
+                    self.micLive = false
                     self.owner.enqueue { done in
                         guard let lease = self.lease else { done(); return }
                         self.owner.runtime.callTotals(lease: lease) { totals, _ in

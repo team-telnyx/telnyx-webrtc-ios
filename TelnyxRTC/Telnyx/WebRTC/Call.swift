@@ -1490,7 +1490,7 @@ extension Call {
     ///     call.muteAudio()
     public func muteAudio() {
         Logger.log.scoped(self).i(message: "Call:: muteAudio()")
-        callReportV2Call?.nativeFact("microphone_mute_set", fields: ["muted": true])
+        callReportV2Call?.micMute(muted: true)
         self.peer?.muteUnmuteAudio(mute: true)
     }
 
@@ -1499,7 +1499,7 @@ extension Call {
     ///     call.unmuteAudio()
     public func unmuteAudio() {
         Logger.log.scoped(self).i(message: "Call:: unmuteAudio()")
-        callReportV2Call?.nativeFact("microphone_mute_set", fields: ["muted": false])
+        callReportV2Call?.micMute(muted: false)
         self.peer?.muteUnmuteAudio(mute: false)
     }
     
