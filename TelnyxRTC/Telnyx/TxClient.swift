@@ -174,22 +174,485 @@ public class TxClient: ScopedSDKLogSource {
 
     /// Record the actual PushKit callback, separately from SDK metadata processing.
     /// Call this only from the app's incoming VoIP push callback; do not pass payload contents.
+    /// Both overloads delegate to one shared receipt path, which preserves the accepted
+    /// receipt correlation mechanic and emits exactly one typed
+    /// `push_notification.received` (`os_callback`) per genuine OS callback, at the
+    /// original callback time. Correlation is optional; unknown values are omitted.
     public func reportVoIPPushReceived(callId: UUID, receivedAt: Date = Date()) {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        callReportV2.pushReceived(callId: callId.uuidString.lowercased(), timestamp: formatter.string(from: receivedAt))
+        reportVoIPPushReceipt(callId: callId, pushId: nil, provider: nil,
+                              channel: nil, messageKind: nil, extraJson: nil,
+                              receivedAt: receivedAt)
     }
+
+    /// Reports a genuine PushKit delivery of an incoming VoIP push, with optional
+    /// correlation, as `push_notification.received` with observation_source
+    /// `os_callback`. Call this only from the app's PushKit delegate callback - the SDK
+    /// never owns PushKit and never invents an OS receipt. The accepted receipt fact is
+    /// still emitted when the matching signaling invite arrives. Push correlation is
+    /// reported only when genuinely known; a CallKit UUID is never treated as a
+    /// provider delivery ID. Tokens and payload contents are never recorded.
+    ///
+    /// - Parameters:
+    ///   - callId: The call UUID carried by the push metadata, when present.
+    ///   - pushId: Integration-created correlation for this delivery, when known.
+    ///   - provider: Delivery service, for example `apns` (open domain).
+    ///   - channel: How the payload traveled, for example `apns_voip` (open domain).
+    ///   - messageKind: What the integration believes the push is about, for example
+    ///     `incoming_call` (open domain).
+    ///   - receivedAt: The actual OS callback time; defaults to now.
+    public func reportVoIPPushReceived(callId: UUID, pushId: String? = nil, provider: String? = nil,
+                                       channel: String? = nil, messageKind: String? = nil,
+                                       extraJson: String? = nil, receivedAt: Date = Date()) {
+        reportVoIPPushReceipt(callId: callId, pushId: pushId, provider: provider,
+                              channel: channel, messageKind: messageKind,
+                              extraJson: extraJson, receivedAt: receivedAt)
+    }
+
+    /// The one shared PushKit receipt implementation: records the existing receipt
+    /// correlation and emits exactly one typed `push_notification.received` event for
+    /// the actual OS callback, at the original `receivedAt` time.
+    private func reportVoIPPushReceipt(callId: UUID, pushId: String?, provider: String?,
+                                       channel: String?, messageKind: String?,
+                                       extraJson: String?, receivedAt: Date) {
+        let timestamp = NativeV2PushObservation.isoDate(receivedAt)
+        reportPushReceipt(callId: callId, timestamp: timestamp)
+        callReportV2.nativePushEvent("push_notification", payload: NativeV2PushPayloads.pushNotification(
+            stage: "received", observationSource: "os_callback",
+            push: NativeV2PushObservation.context(pushId: pushId, provider: provider,
+                                                  channel: channel, messageKind: messageKind),
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: timestamp, extraJson: extraJson)
+    }
+
+    private func reportPushReceipt(callId: UUID, timestamp: String) {
+        callReportV2.pushReceived(callId: callId.uuidString.lowercased(), timestamp: timestamp)
+    }
+
+    /// Reports the push credential and registration state the integration observed,
+    /// for example from its PushKit `didUpdate`/`didFail` delegate. An available token
+    /// never implies backend registration or delivery; tokens, hashes, and
+    /// fingerprints are never recorded in any field, and reasons are bounded literals,
+    /// never provider error text.
+    ///
+    /// - Parameters:
+    ///   - state: Observed state, for example `token_available`, `token_unavailable`,
+    ///     `configured`, `disabled`, or `failed` (open domain).
+    ///   - provider: Delivery service, for example `apns` (open domain).
+    ///   - outcome: Optional integration outcome (open domain).
+    ///   - reason: Optional bounded reason literal, for example
+    ///     `integration_observed_no_usable_token`.
+    ///   - errorCode: Optional bounded error code, never a raw provider error.
+    ///   - observationSource: Where the observation came from, for example
+    ///     `os_callback` or `host_reported` (open domain). Defaults to
+    ///     `host_reported`; the SDK's own registration statement keeps `sdk_entry`.
+    ///   - extraJson: Optional safe `extra` JSON object (object-only; nested
+    ///     bools/numbers/nulls and arrays preserved; malformed or non-object input
+    ///     omits `extra`). Never tokens, credentials, raw push payload, or caller PII.
+    ///   - at: The actual observation time; defaults to now.
+    public func reportPushRegistration(state: String, provider: String? = nil, outcome: String? = nil,
+                                       reason: String? = nil, errorCode: String? = nil,
+                                       observationSource: String = "host_reported",
+                                       extraJson: String? = nil, at: Date = Date()) {
+        callReportV2.nativePushEvent("push_registration", payload: NativeV2PushPayloads.registration(
+            state: state, observationSource: observationSource, provider: provider, outcome: outcome,
+            reason: reason, errorCode: errorCode,
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: NativeV2PushObservation.isoDate(at), extraJson: extraJson)
+    }
+
+    /// Declares what the integration will instrument and cover, at app scope. This is a
+    /// capability statement, not proof that a notification exists for one push or call;
+    /// values are declared coverage (`instrumented`, `host_reported`, `unavailable`,
+    /// or `unknown`, open domain), never runtime success.
+    ///
+    /// - Parameters:
+    ///   - receipt: Coverage of the push receipt observation point.
+    ///   - presentation: Coverage of the presentation observation point.
+    ///   - actions: Coverage of the notification action observation point.
+    ///   - dismissal: Coverage of the dismissal observation point.
+    ///   - surface: Where the notification lives, for example `ios_callkit` or
+    ///     `ios_notification` (open domain).
+    ///   - uiOwner: Who owns that surface, for example `host_app` (open domain).
+    ///   - customUi: Set only when the host replaced or kept the SDK notification UI.
+    ///   - observationSource: Where the observation came from, for example
+    ///     `callkit_api`, `notification_api`, or `host_reported` (open domain).
+    ///     Defaults to `host_reported`; never guessed by the SDK.
+    ///   - extraJson: Optional safe `extra` JSON object (object-only; nested
+    ///     bools/numbers/nulls and arrays preserved; malformed or non-object input
+    ///     omits `extra`). Never tokens, credentials, raw push payload, or caller PII.
+    ///   - at: The actual declaration time; defaults to now.
+    public func reportCallNotificationConfigured(receipt: String? = nil, presentation: String? = nil,
+                                                 actions: String? = nil, dismissal: String? = nil,
+                                                 surface: String? = nil, uiOwner: String? = nil,
+                                                 customUi: Bool? = nil,
+                                                 observationSource: String = "host_reported",
+                                                 extraJson: String? = nil, at: Date = Date()) {
+        callReportV2.nativePushEvent("call_notification", payload: NativeV2PushPayloads.callNotification(
+            stage: "configured", observationSource: observationSource,
+            surface: surface, uiOwner: uiOwner, customUi: customUi,
+            instrumentation: NativeV2PushPayloads.instrumentation(receipt: receipt, presentation: presentation,
+                                                                  actions: actions, dismissal: dismissal),
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: NativeV2PushObservation.isoDate(at), extraJson: extraJson)
+    }
+
+    /// Reports that the host asked the platform to present the incoming call. This is
+    /// the request only; API success is not proof that anything was visible or seen.
+    ///
+    /// - Parameters:
+    ///   - surface: For example `ios_callkit` (open domain).
+    ///   - uiOwner: For example `system_callkit` (open domain).
+    ///   - customUi: Set only when the host replaced or kept the SDK notification UI.
+    ///   - pushId/provider/providerMessageId/channel/messageKind: Push correlation,
+    ///     only when genuinely known; never a synthesized provider message ID.
+    ///   - at: The actual request time; defaults to now.
+    public func reportCallNotificationPresentationRequested(surface: String? = nil, uiOwner: String? = nil,
+                                                            customUi: Bool? = nil, pushId: String? = nil,
+                                                            provider: String? = nil,
+                                                            providerMessageId: String? = nil,
+                                                            channel: String? = nil,
+                                                            messageKind: String? = nil,
+                                                            observationSource: String = "host_reported",
+                                                            extraJson: String? = nil, at: Date = Date()) {
+        callReportV2.nativePushEvent("call_notification", payload: NativeV2PushPayloads.callNotification(
+            stage: "presentation_requested", observationSource: observationSource,
+            push: NativeV2PushObservation.context(pushId: pushId, provider: provider,
+                                                  providerMessageId: providerMessageId,
+                                                  channel: channel, messageKind: messageKind),
+            surface: surface, uiOwner: uiOwner, customUi: customUi,
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: NativeV2PushObservation.isoDate(at), extraJson: extraJson)
+    }
+
+    /// Reports that the presentation API call returned. Success here is not proof that
+    /// anything was visible or seen.
+    ///
+    /// - Parameters:
+    ///   - outcome: Integration outcome for the presentation call (open domain).
+    ///   - reason: Optional bounded reason literal, never provider error text.
+    ///   - durationMs: Only when actually measured on comparable clocks; otherwise nil.
+    ///   - surface/uiOwner/customUi: Same meaning as `reportCallNotificationPresentationRequested`.
+    ///   - pushId/provider/providerMessageId/channel/messageKind: Push correlation,
+    ///     only when genuinely known.
+    ///   - at: The actual result time; defaults to now.
+    public func reportCallNotificationPresentationResult(outcome: String? = nil, reason: String? = nil,
+                                                         durationMs: Double? = nil, surface: String? = nil,
+                                                         uiOwner: String? = nil, customUi: Bool? = nil,
+                                                         pushId: String? = nil, provider: String? = nil,
+                                                         providerMessageId: String? = nil,
+                                                         channel: String? = nil,
+                                                         messageKind: String? = nil,
+                                                         observationSource: String = "host_reported",
+                                                         extraJson: String? = nil, at: Date = Date()) {
+        callReportV2.nativePushEvent("call_notification", payload: NativeV2PushPayloads.callNotification(
+            stage: "presentation_result", observationSource: observationSource,
+            push: NativeV2PushObservation.context(pushId: pushId, provider: provider,
+                                                  providerMessageId: providerMessageId,
+                                                  channel: channel, messageKind: messageKind),
+            surface: surface, uiOwner: uiOwner, customUi: customUi, outcome: outcome,
+            reason: reason, durationMs: durationMs,
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: NativeV2PushObservation.isoDate(at), extraJson: extraJson)
+    }
+
+    /// Reports an explicitly observed interaction on the notification surface, for
+    /// example a CallKit action callback. The observation may come from a system
+    /// action callback, so it does not by itself prove a human tap; the actual SDK
+    /// request is reported by the SDK as `call_action`. Ordinary iOS notification
+    /// surfaces use the action identifier from the UNNotification response.
+    ///
+    /// - Parameters:
+    ///   - action: Observed action, for example `open`, `answer`, `decline`, `end`,
+    ///     or `custom` (open domain).
+    ///   - actionId: Bounded, stable action identifier from the observed surface.
+    ///   - surface/uiOwner/customUi: Same meaning as the presentation hooks.
+    ///   - pushId/provider/providerMessageId/channel/messageKind: Push correlation,
+    ///     only when genuinely known.
+    ///   - observationSource: Where the observation came from, for example
+    ///     `callkit_api`, `notification_api`, or `host_reported` (open domain).
+    ///     Defaults to `host_reported`; never guessed by the SDK.
+    ///   - extraJson: Optional safe `extra` JSON object (object-only; nested
+    ///     bools/numbers/nulls and arrays preserved; malformed or non-object input
+    ///     omits `extra`). Never tokens, credentials, raw push payload, or caller PII.
+    ///   - at: The actual interaction time; defaults to now.
+    public func reportCallNotificationAction(action: String, actionId: String? = nil,
+                                             surface: String? = nil, uiOwner: String? = nil,
+                                             customUi: Bool? = nil, pushId: String? = nil,
+                                             provider: String? = nil,
+                                             providerMessageId: String? = nil,
+                                             channel: String? = nil, messageKind: String? = nil,
+                                             observationSource: String = "host_reported",
+                                             extraJson: String? = nil, at: Date = Date()) {
+        callReportV2.nativePushEvent("call_notification", payload: NativeV2PushPayloads.callNotification(
+            stage: "action", observationSource: observationSource,
+            push: NativeV2PushObservation.context(pushId: pushId, provider: provider,
+                                                  providerMessageId: providerMessageId,
+                                                  channel: channel, messageKind: messageKind),
+            surface: surface, uiOwner: uiOwner, customUi: customUi,
+            action: action, actionId: actionId,
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: NativeV2PushObservation.isoDate(at), extraJson: extraJson)
+    }
+
+    /// Reports a genuine user dismissal callback that the integration explicitly wired
+    /// for telemetry. On iOS an ordinary notification exposes a dismissal only when its
+    /// category configures the system dismiss action
+    /// (`UNNotificationDismissActionIdentifier` with `customDismissAction`); an ignored
+    /// or swiped-away banner is not observable, CallKit has no generic dismissal
+    /// callback, and a programmatic removal request is not a confirmed dismissal.
+    /// Passing this method anything but a real dismissal callback misreports the user.
+    ///
+    /// - Parameters:
+    ///   - surface: For example `ios_notification` (open domain).
+    ///   - reason: Optional bounded reason literal.
+    ///   - pushId/provider/providerMessageId/channel/messageKind: Push correlation,
+    ///     only when genuinely known.
+    ///   - observationSource: Where the observation came from, for example
+    ///     `callkit_api`, `notification_api`, or `host_reported` (open domain).
+    ///     Defaults to `host_reported`; never guessed by the SDK.
+    ///   - extraJson: Optional safe `extra` JSON object (object-only; nested
+    ///     bools/numbers/nulls and arrays preserved; malformed or non-object input
+    ///     omits `extra`). Never tokens, credentials, raw push payload, or caller PII.
+    ///   - at: The actual dismissal callback time; defaults to now.
+    public func reportCallNotificationDismissed(surface: String? = nil, reason: String? = nil,
+                                                pushId: String? = nil, provider: String? = nil,
+                                                providerMessageId: String? = nil, channel: String? = nil,
+                                                messageKind: String? = nil,
+                                                observationSource: String = "host_reported",
+                                                extraJson: String? = nil, at: Date = Date()) {
+        callReportV2.nativePushEvent("call_notification", payload: NativeV2PushPayloads.callNotification(
+            stage: "dismissed", observationSource: observationSource,
+            push: NativeV2PushObservation.context(pushId: pushId, provider: provider,
+                                                  providerMessageId: providerMessageId,
+                                                  channel: channel, messageKind: messageKind),
+            surface: surface, reason: reason,
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: NativeV2PushObservation.isoDate(at), extraJson: extraJson)
+    }
+
+    /// Reports that the integration asked a platform API to remove or cancel a
+    /// notification. This is the request only, not confirmed UI removal, and outcomes
+    /// such as decline or remote end are never inferred from the removal.
+    ///
+    /// - Parameters:
+    ///   - reason: Optional bounded reason literal for what prompted the request.
+    ///   - surface: For example `ios_notification` (open domain).
+    ///   - pushId/provider/providerMessageId/channel/messageKind: Push correlation,
+    ///     only when genuinely known.
+    ///   - observationSource: Where the observation came from, for example
+    ///     `callkit_api`, `notification_api`, or `host_reported` (open domain).
+    ///     Defaults to `host_reported`; never guessed by the SDK.
+    ///   - extraJson: Optional safe `extra` JSON object (object-only; nested
+    ///     bools/numbers/nulls and arrays preserved; malformed or non-object input
+    ///     omits `extra`). Never tokens, credentials, raw push payload, or caller PII.
+    ///   - at: The actual request time; defaults to now.
+    public func reportCallNotificationRemovalRequested(reason: String? = nil, surface: String? = nil,
+                                                       pushId: String? = nil, provider: String? = nil,
+                                                       providerMessageId: String? = nil,
+                                                       channel: String? = nil,
+                                                       messageKind: String? = nil,
+                                                       observationSource: String = "host_reported",
+                                                       extraJson: String? = nil, at: Date = Date()) {
+        callReportV2.nativePushEvent("call_notification", payload: NativeV2PushPayloads.callNotification(
+            stage: "removal_requested", observationSource: observationSource,
+            push: NativeV2PushObservation.context(pushId: pushId, provider: provider,
+                                                  providerMessageId: providerMessageId,
+                                                  channel: channel, messageKind: messageKind),
+            surface: surface, reason: reason,
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: NativeV2PushObservation.isoDate(at), extraJson: extraJson)
+    }
+
+    /// Reports that the PushKit completion handler (or corresponding async handler)
+    /// actually completed. Call this only after the real completion invocation; it
+    /// says nothing about delivery and nothing about call success. Push correlation
+    /// belongs here only when genuinely linked to one push delivery.
+    ///
+    /// - Parameters:
+    ///   - outcome: Only that completion was observed (open domain).
+    ///   - reason: Optional bounded reason literal, never provider error text.
+    ///   - durationMs: Only when actually measured on comparable clocks; otherwise nil.
+    ///   - errorCode: Optional bounded error code, never a raw provider error.
+    ///   - pushId/provider/providerMessageId/channel/messageKind: Push correlation,
+    ///     only when genuinely known.
+    ///   - extraJson: Optional safe `extra` JSON object (object-only; nested
+    ///     bools/numbers/nulls and arrays preserved; malformed or non-object input
+    ///     omits `extra`). Never tokens, credentials, raw push payload, or caller PII.
+    ///   - at: The actual completion time; defaults to now.
+    public func reportPushkitHandlerCompleted(outcome: String? = nil, reason: String? = nil,
+                                              durationMs: Double? = nil, errorCode: String? = nil,
+                                              pushId: String? = nil, provider: String? = nil,
+                                              providerMessageId: String? = nil, channel: String? = nil,
+                                              messageKind: String? = nil,
+                                              extraJson: String? = nil, at: Date = Date()) {
+        callReportV2.nativePushEvent("push_diagnostic", payload: NativeV2PushPayloads.diagnostic(
+            kind: "pushkit_handler_completed", observationSource: "os_callback",
+            outcome: outcome, reason: reason, durationMs: durationMs, errorCode: errorCode,
+            push: NativeV2PushObservation.context(pushId: pushId, provider: provider,
+                                                  providerMessageId: providerMessageId,
+                                                  channel: channel, messageKind: messageKind),
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: NativeV2PushObservation.isoDate(at), extraJson: extraJson)
+    }
+
+    /// Reports a real CallKit action fulfill/fail completion. `outcome` is `fulfilled`
+    /// or `failed` for the action itself; it does not say the call connected and it is
+    /// not proof of a human tap. `action`, when known, names the CallKit action so
+    /// fulfilled/failed counts can be sliced without extra. Push correlation only
+    /// when the observation is genuinely linked to one push delivery.
+    ///
+    /// - Parameters:
+    ///   - action: The CallKit action, for example `answer`, `decline`, or `end`
+    ///     (open domain).
+    ///   - outcome: `fulfilled` or `failed` for the action itself (open domain).
+    ///   - durationMs: Only when actually measured on comparable clocks; otherwise nil.
+    ///   - errorCode: Optional bounded error code, never a raw CallKit error.
+    ///   - pushId/provider/providerMessageId/channel/messageKind: Push correlation,
+    ///     only when genuinely known.
+    ///   - extraJson: Optional safe `extra` JSON object (object-only; nested
+    ///     bools/numbers/nulls and arrays preserved; malformed or non-object input
+    ///     omits `extra`). Never tokens, credentials, raw push payload, or caller PII.
+    ///   - at: The actual completion time; defaults to now.
+    public func reportCallkitActionCompleted(action: String? = nil, outcome: String? = nil,
+                                             durationMs: Double? = nil, errorCode: String? = nil,
+                                             pushId: String? = nil, provider: String? = nil,
+                                             providerMessageId: String? = nil, channel: String? = nil,
+                                             messageKind: String? = nil,
+                                             extraJson: String? = nil, at: Date = Date()) {
+        callReportV2.nativePushEvent("push_diagnostic", payload: NativeV2PushPayloads.diagnostic(
+            kind: "callkit_action_completed", observationSource: "callkit_api",
+            outcome: outcome, durationMs: durationMs, errorCode: errorCode, action: action,
+            push: NativeV2PushObservation.context(pushId: pushId, provider: provider,
+                                                  providerMessageId: providerMessageId,
+                                                  channel: channel, messageKind: messageKind),
+            observationId: NativeV2PushObservation.newObservationId()),
+            timestamp: NativeV2PushObservation.isoDate(at), extraJson: extraJson)
+    }
+
     private func reportPushAttachTerminal(_ fact: String, reason: String? = nil) {
         guard let requestId = v2AttachRequestId else { return }
         var fields: [String: Any] = ["request_id": requestId]
         fields["call_id"] = v2PushCallId; fields["origin_id"] = v2PushOrigin; fields["reason"] = reason
         callReportV2.nativeFact(fact, fields: fields)
+        // The typed attachment result shares the boundary with the accepted fact and
+        // pairs with its own started attempt through attempt_id; one outcome is
+        // recorded only for what was actually observed.
+        if fact == "push_attach_succeeded" {
+            reportPushAttachResult(outcome: "succeeded", attemptId: requestId)
+        } else if reason == "superseded" {
+            reportPushAttachResult(outcome: "superseded", attemptId: requestId)
+        } else {
+            reportPushAttachResult(outcome: "failed", reason: reason, attemptId: requestId)
+        }
         v2AttachRequestId = nil
+    }
+    /// Typed `push_notification.processing_result`: the forwarded payload handling
+    /// finished. `accepted` describes the metadata handling, not connection or call
+    /// readiness; `rejected` records that the integration observed no usable push
+    /// metadata. Durations are measured only between the paired observations.
+    private func reportPushProcessingResult(outcome: String, reason: String? = nil,
+                                            startedAt: TimeInterval? = nil,
+                                            pushContext: [String: Any]? = nil) {
+        callReportV2.nativePushEvent("push_notification", payload: NativeV2PushPayloads.pushNotification(
+            stage: "processing_result", observationSource: "sdk_entry",
+            push: pushContext, outcome: outcome, reason: reason,
+            durationMs: startedAt.map { max(0, ProcessInfo.processInfo.systemUptime - $0) * 1000 },
+            observationId: NativeV2PushObservation.newObservationId()))
+    }
+
+    /// Delivers a typed native-push observation attributed to the actual known call
+    /// target when one exists. The target is only ever the call the SDK was explicitly
+    /// asked about - never the "current" unrelated call. A known call whose capture is
+    /// missing is dropped here and by the facade guard (never re-labeled SDK-wide); an
+    /// unknown target (no call object) keeps the existing SDK-wide fanout rule.
+    private func deliverNativePushEvent(_ name: String, payload: [String: Any],
+                                        targetCallId: UUID? = nil) {
+        if let targetCallId = targetCallId, let call = calls[targetCallId] {
+            if let capture = call.nativePushCallTarget {
+                callReportV2.nativePushEvent(name, payload: payload, target: capture)
+            }
+        } else {
+            callReportV2.nativePushEvent(name, payload: payload)
+        }
+    }
+
+    /// Typed `call_action` at the CallKit bridge boundary: the moment the SDK was
+    /// asked to answer/decline/end. There is no outcome field - the result is the
+    /// normal call_state and call_ended events.
+    private func reportCallAction(_ action: String, targetCallId: UUID?, pushContext: [String: Any]?) {
+        let payload = NativeV2PushPayloads.callAction(
+            action: action, observationSource: "callkit_api", push: pushContext,
+            interactionSource: "callkit_bridge",
+            observationId: NativeV2PushObservation.newObservationId())
+        deliverNativePushEvent("call_action", payload: payload, targetCallId: targetCallId)
+    }
+
+    /// Classifies an SDK-boundary end request by its actual target and the branch the
+    /// SDK executes (business logic unchanged; only telemetry labels). The pending
+    /// push call is declined via decline_push and correlated only when the action's
+    /// target genuinely is that push; a known non-push call is classified by its own
+    /// state, mirroring Call.hangup's cause mapping (NEW, RINGING, CONNECTING reject
+    /// with USER_BUSY -> decline); an unrelated action is never labeled with, or
+    /// attributed to, the current push delivery.
+    private func reportEndCallAction(endAction: CXEndCallAction, callId: UUID?) {
+        let targetId = callId ?? endAction.callUUID
+        if isCallFromPush {
+            if targetId == currentCallId {
+                reportCallAction("decline", targetCallId: targetId,
+                                 pushContext: NativeV2PushObservation.context(
+                                     pushId: v2PushOrigin, provider: "apns",
+                                     channel: "apns_voip", messageKind: "incoming_call"))
+            } else {
+                reportCallAction("decline", targetCallId: nil, pushContext: nil)
+            }
+        } else if let call = calls[targetId] {
+            // Decline is inbound-only: a pre-active outbound hangup is a cancel, so it
+            // is labeled `end`, matching the ordinary Call.hangup sdk_api classification.
+            if call.direction == .INBOUND,
+               Self.isPreActiveCallState(call.callState) {
+                reportCallAction("decline", targetCallId: targetId, pushContext: nil)
+            } else {
+                reportCallAction("end", targetCallId: targetId, pushContext: nil)
+            }
+        } else {
+            reportCallAction("end", targetCallId: nil, pushContext: nil)
+        }
+    }
+
+    static func isPreActiveCallState(_ state: CallState) -> Bool {
+        switch state {
+        case .NEW, .RINGING, .CONNECTING:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Typed `push_attachment.result`: the paired attempt finished. Success means the
+    /// SDK attached the call and the actual SDK signaling invite matched the push
+    /// metadata afterwards; it is not socket-open and not call-ready. Cancellation is
+    /// not an error, and work that was not instrumented stays with outcome unset -
+    /// which is why callers that never recorded a start emit no result at all.
+    private func reportPushAttachResult(outcome: String, reason: String? = nil, attemptId: String) {
+        deliverNativePushEvent("push_attachment", payload: NativeV2PushPayloads.attachment(
+            stage: "result", observationSource: "sdk_entry",
+            push: NativeV2PushObservation.context(pushId: v2PushOrigin, provider: "apns",
+                                                  channel: "apns_voip", messageKind: "incoming_call"),
+            outcome: outcome, reason: reason, attemptId: attemptId,
+            observationId: NativeV2PushObservation.newObservationId()),
+            targetCallId: currentCallId)
     }
     private func reportPushAttachStarted(requestId: String) {
         guard v2AttachRequestId == nil, let callId = v2PushCallId, let origin = v2PushOrigin else { return }
         v2AttachRequestId = requestId
         callReportV2.nativeFact("push_attach_started", fields: ["request_id": requestId, "call_id": callId, "origin_id": origin])
+        deliverNativePushEvent("push_attachment", payload: NativeV2PushPayloads.attachment(
+            stage: "started", observationSource: "sdk_entry",
+            push: NativeV2PushObservation.context(pushId: origin, provider: "apns",
+                                                  channel: "apns_voip", messageKind: "incoming_call"),
+            attemptId: requestId,
+            observationId: NativeV2PushObservation.newObservationId()),
+            targetCallId: currentCallId)
     }
     private var socket : Socket?
 
@@ -840,8 +1303,10 @@ public class TxClient: ScopedSDKLogSource {
         self.gatewayState = .NOREG
 
         // Let's cancell all the current calls
+        // TRACE: teardown hangups are connection lifecycle, not requested call
+        // actions, so they carry `connectionTeardown` and never emit call_action.
         for (_ ,call) in self.calls {
-            call.hangup()
+            call.hangup(origin: .connectionTeardown)
         }
         self.calls.removeAll()
         self.socketToAppCallId.removeAll()
@@ -914,6 +1379,16 @@ public class TxClient: ScopedSDKLogSource {
                                   customHeaders: [String:String] = [:],
                                   debug: Bool = false) {
         callReportV2.nativeFact("notification_action", fields: ["action": "answer", "call_id": answerAction.callUUID.uuidString.lowercased(), "source_callback": "callkit"])
+        // The SDK boundary request: this is the moment the SDK was asked to act. The
+        // observation is attributed to the actual known call target - the CallKit UUID
+        // the SDK was asked about - and correlated with the push only when that target
+        // is genuinely the current push delivery; the "current" call is never selected
+        // for an unrelated action.
+        reportCallAction("answer", targetCallId: answerAction.callUUID,
+                         pushContext: (isCallFromPush && answerAction.callUUID == currentCallId)
+                             ? NativeV2PushObservation.context(pushId: v2PushOrigin, provider: "apns",
+                                                               channel: "apns_voip", messageKind: "incoming_call")
+                             : nil)
         Logger.log.scoped(self).i(message: "TxClient:: answerFromCallkit - started for callId: \(String(describing: answerAction.callUUID))")
 
         // A push placeholder can exist in `calls` before its real INVITE. Keep
@@ -966,8 +1441,12 @@ public class TxClient: ScopedSDKLogSource {
         // If already connected and there's a pending INVITE, immediately accept the call
         if let currentCall = self.calls[answerAction.callUUID] {
             failPendingCallKitAnswer(for: answerAction.callUUID)
+            // TRACE: bridge-forwarded answer. This exact request was already reported
+            // above as callkit_bridge/call_action, so the internal consumption below is
+            // attributed to `callkitBridge` and never emits a second call_action.
             currentCall.answer(customHeaders: customHeaders,
-                               debug: debug) { [weak self] answered in
+                               debug: debug,
+                               completion: { [weak self] answered in
                 guard let self else { return }
                 if answered {
                     answerAction.fulfill()
@@ -980,7 +1459,8 @@ public class TxClient: ScopedSDKLogSource {
                 if self.currentCallId == answerAction.callUUID {
                     self.resetPushVariables()
                 }
-            }
+            },
+                               origin: .callkitBridge)
             return
         }
 
@@ -1176,6 +1656,10 @@ public class TxClient: ScopedSDKLogSource {
     public func endCallFromCallkit(endAction: CXEndCallAction,
                                    callId: UUID? = nil) {
         callReportV2.nativeFact("notification_action", fields: ["action": "end", "call_id": endAction.callUUID.uuidString.lowercased(), "source_callback": "callkit"])
+        // The SDK boundary request, classified by the actual target and the branch the
+        // SDK executes (business logic unchanged). The accepted fact above is left
+        // unchanged.
+        reportEndCallAction(endAction: endAction, callId: callId)
         Logger.log.scoped(self).i(message: "TxClient:: endCallFromCallkit - started for callID \(String(describing: endAction.callUUID))")
 
         failPendingCallKitAnswer(for: endAction.callUUID)
@@ -1234,7 +1718,10 @@ public class TxClient: ScopedSDKLogSource {
         // Perform a standard call rejection
         if let call = self.calls[endAction.callUUID] {
             Logger.log.scoped(self).i(message: "EndClient:: Ended Call with Id \(endAction.callUUID)")
-            call.hangup()
+            // TRACE: bridge-forwarded end. This exact request was already reported
+            // above as callkit_bridge/call_action, so the internal consumption below is
+            // attributed to `callkitBridge` and never emits a second call_action.
+            call.hangup(origin: .callkitBridge)
             self.resetPushVariables()
             self.stopReconnectTimeout()
             endAction.fulfill()
@@ -1848,8 +2335,13 @@ extension TxClient {
             // Consume only the CallKit answer registered for this app-facing
             // call. An action for call A can never auto-answer call B.
             if let pendingAnswer = takePendingCallKitAnswer(for: appFacingCallId) {
+                // TRACE: bridge-forwarded answer (consumed pending CallKit answer).
+                // The request was already reported at answerFromCallkit, so the internal
+                // consumption below is attributed to `callkitBridge` and never emits a
+                // second call_action.
                 call.answer(customHeaders: pendingAnswer.headers,
-                            debug: pendingAnswer.debug) { [weak self] answered in
+                            debug: pendingAnswer.debug,
+                            completion: { [weak self] answered in
                     guard let self else { return }
                     if answered {
                         pendingAnswer.action.fulfill()
@@ -1859,12 +2351,16 @@ extension TxClient {
                     if self.currentCallId == appFacingCallId {
                         self.resetPushVariables()
                     }
-                }
+                },
+                            origin: .callkitBridge)
             }
             
             //End is pending from callkit
             if endCallAction != nil {
-                call.hangup()
+                // Bridge-forwarded end (consumed pending CallKit end): already
+                // reported at endCallFromCallkit, so the internal consumption is
+                // attributed to `callkitBridge` and never emits a second call_action.
+                call.hangup(origin: .callkitBridge)
                 stopReconnectTimeout()
                 currentCallId = UUID()
                 resetPushVariables()
@@ -1897,8 +2393,19 @@ extension TxClient {
         // Check if we are already connected and logged in
         FileLogger.isCallFromPush = true
 
+        // Typed push_notification processing boundary. The SDK was handed the payload by
+        // the host, so the honest stage is processing_started, never a fabricated OS
+        // receipt. Correlation is unknown at entry and attached once the push metadata is
+        // actually processed; every stage keeps its own observation_id.
+        let pushProcessingStartedAt = ProcessInfo.processInfo.systemUptime
+        callReportV2.nativePushEvent("push_notification", payload: NativeV2PushPayloads.pushNotification(
+            stage: "processing_started", observationSource: "sdk_entry",
+            observationId: NativeV2PushObservation.newObservationId()))
+
         if(rtc_id == nil){
             Logger.log.scoped(self).e(message: "TxClient:: processVoIPNotification - pushMetaData is empty")
+            reportPushProcessingResult(outcome: "rejected", reason: "missing_voice_sdk_id",
+                                       startedAt: pushProcessingStartedAt)
             throw TxError.clientConfigurationFailed(reason: .voiceSdkIsRequired)
         }
 
@@ -1910,6 +2417,13 @@ extension TxClient {
         var v2Fields: [String: Any] = [:]
         v2Fields["call_id"] = v2PushCallId; v2Fields["origin_id"] = v2PushOrigin
         callReportV2.nativeFact("push_metadata_processed", fields: v2Fields)
+        // The payload handling finished: accepted describes the metadata processing,
+        // not connection or call readiness. Correlation is the SDK-created origin of
+        // this push delivery, shared with the attach attempt that follows.
+        reportPushProcessingResult(outcome: "accepted", startedAt: pushProcessingStartedAt,
+                                   pushContext: NativeV2PushObservation.context(
+                                       pushId: v2PushOrigin, provider: "apns",
+                                       channel: "apns_voip", messageKind: "incoming_call"))
         self.pushMetaData = pushMetaData
         pruneCompletedOrExpiredPendingCallKitAnswers()
 

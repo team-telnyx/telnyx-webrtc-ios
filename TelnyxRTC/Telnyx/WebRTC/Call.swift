@@ -212,7 +212,15 @@ extension CallProtocol {
 ///         // call.hangup()
 ///     }
 /// }
-/// ```
+internal enum CallRequestOrigin {
+    /// A request made directly on the call through the public SDK API.
+    case sdkApi
+    /// A request forwarded from the CallKit bridge (already reported there).
+    case callkitBridge
+    /// A teardown hangup driven by connection lifecycle, not a requested action.
+    case connectionTeardown
+}
+
 public class Call: ScopedSDKLogSource {
     internal func recordSDKLog(level: LogLevel, message: String) {
         callReportV2Call?.recordLog(level: level, message: message)
@@ -224,6 +232,35 @@ public class Call: ScopedSDKLogSource {
     var direction: CallDirection = .OUTBOUND
     var peer: Peer?
     private var callReportV2Call: CallReportV2Call?
+    /// Internal, telemetry-only view of this call's existing V2 capture, used to
+    /// attribute observations to the call they genuinely belong to. It exposes the
+    /// reporter this call already owns; it never creates, selects, or mutates another
+    /// call, and it is nil when the call has no live V2 capture.
+    internal var nativePushCallTarget: CallReportV2Call? { callReportV2Call }
+    /// Pure classification for the sdk_api hangup verb: a pre-active hangup is a
+    /// `decline` only when this call is INBOUND; an outbound early hangup is an
+    /// `end` (cancel), never inferred from state alone.
+    static func sdkApiHangupActionVerb(direction: CallDirection, callState: CallState) -> String {
+        if direction == .INBOUND {
+            switch callState {
+            case .NEW, .RINGING, .CONNECTING:
+                return "decline"
+            default:
+                return "end"
+            }
+        }
+        return "end"
+    }
+    /// Emits the typed `call_action` for a request made directly on this call by the
+    /// integration through the public SDK API (observation_source `sdk_api`). It is
+    /// attributed to this call's own V2 capture and never to another call, and the
+    /// existing lease/stale-drop rules inside the owner apply unchanged.
+    private func reportSdkApiCallAction(_ action: String) {
+        guard let capture = nativePushCallTarget else { return }
+        capture.nativePushEvent("call_action", payload: NativeV2PushPayloads.callAction(
+            action: action, observationSource: "sdk_api", interactionSource: "sdk_api",
+            observationId: NativeV2PushObservation.newObservationId()))
+    }
     weak var socket: Socket?
     weak var delegate: CallProtocol?
     var iceServers: [RTCIceServer]
@@ -898,8 +935,25 @@ extension Call {
     /// ### Example:
     ///     call.hangup()
     public func hangup() {
+        hangup(origin: .sdkApi)
+    }
+
+    /// Internal hangup entry point carrying the request origin, used only for
+    /// telemetry attribution: `sdkApi` emits the typed `call_action`, while
+    /// `callkitBridge` forwards (already reported at the bridge) and
+    /// `connectionTeardown` hangups (connection lifecycle, not a requested action)
+    /// emit nothing. Public signatures and behavior are otherwise identical.
+    internal func hangup(origin: CallRequestOrigin) {
         Logger.log.scoped(self).i(message: "Call:: hangup()")
         guard let sessionId = self.sessionId else { return }
+
+        // Telemetry for the request itself: only a genuine sdk_api request is reported
+        // here. A CallKit-bridged end was already reported at the bridge, and
+        // connection-teardown hangups are connection lifecycle, not requested actions -
+        // neither is re-counted inside this call.
+        if origin == .sdkApi {
+            reportSdkApiCallAction(Self.sdkApiHangupActionVerb(direction: direction, callState: callState))
+        }
         
         // Create a termination reason for local hangup
         // Use USER_BUSY for incoming calls (NEW state) and outbound calls not yet connected (RINGING, CONNECTING)
@@ -954,10 +1008,30 @@ extension Call {
     public func answer(customHeaders:[String:String] = [:],
                        debug:Bool = false,
                        completion: ((Bool) -> Void)? = nil) {
+        answer(customHeaders: customHeaders,
+               debug: debug,
+               completion: completion,
+               origin: .sdkApi)
+    }
+
+    /// Internal answer entry point carrying the request origin, used only for
+    /// telemetry attribution: `sdkApi` emits the typed `call_action`, while
+    /// `callkitBridge` forwards (already reported at the bridge) emit nothing.
+    internal func answer(customHeaders:[String:String],
+                         debug:Bool,
+                         completion: ((Bool) -> Void)?,
+                         origin: CallRequestOrigin) {
         guard claimAnswerAttempt() else {
             Logger.log.scoped(self).i(message: "Call:: Ignoring duplicate answer for callId: \(callInfo?.callId.uuidString ?? "unknown")")
             completion?(false)
             return
+        }
+        // The SDK-boundary request: only a genuine sdk_api request is reported here;
+        // a CallKit-bridged answer was already reported at the bridge and is never
+        // counted twice. A duplicate answer that fails to claim is not an acted-on
+        // request and emits nothing.
+        if origin == .sdkApi {
+            reportSdkApiCallAction("answer")
         }
 
         // Start benchmarking for inbound calls when answer is called

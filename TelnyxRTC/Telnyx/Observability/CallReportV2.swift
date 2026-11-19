@@ -16,12 +16,186 @@ private struct NativeV2BufferedLog {
     let timestamp: String
 }
 
+/// Shared helpers for the six native-push families
+/// (`validation/native-push/inputs/native_push.proto`, contract head
+/// 1e88869ac1a5a6555d8e1156d54b674b7b9ea3c2). The SDK maps only what it can genuinely
+/// observe; the demo and hosts report their own PushKit/CallKit boundaries through the
+/// explicit `TxClient` reporting hooks. Nothing here owns a platform delegate, and no
+/// observation blocks, reorders, or delays call processing.
+internal enum NativeV2PushObservation {
+    /// ISO8601 with fractional seconds, matching `NativeV2Owner.timestamp()`.
+    static func isoDate(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+
+    /// One identity per actual boundary observation. It survives forwarding, replay and
+    /// the per-call fanout copies, and is never a provider delivery proof.
+    static func newObservationId() -> String {
+        UUID().uuidString.lowercased()
+    }
+
+    /// `NativePushContext` fields with unknown values omitted; `nil` when nothing was
+    /// observed, so no payload carries fabricated correlation.
+    static func context(pushId: String?, provider: String? = nil,
+                        providerMessageId: String? = nil, channel: String? = nil,
+                        messageKind: String? = nil) -> [String: Any]? {
+        var context: [String: Any] = [:]
+        if let pushId = pushId { context["push_id"] = pushId }
+        if let providerMessageId = providerMessageId { context["provider_message_id"] = providerMessageId }
+        if let provider = provider { context["provider"] = provider }
+        if let channel = channel { context["channel"] = channel }
+        if let messageKind = messageKind { context["message_kind"] = messageKind }
+        return context.isEmpty ? nil : context
+    }
+
+    /// Parses an optional host-provided `extra` JSON object with object-only
+    /// acceptance: the raw text must decode to a top-level JSON object, and nested
+    /// bools/numbers/nulls and arrays are preserved verbatim through the freeze.
+    /// Malformed, non-object, oversized, or unset input omits `extra` entirely; the
+    /// observation itself is unaffected. `extra` is never an alternate source for a
+    /// typed field, and it must never carry tokens, credentials, the raw push
+    /// payload, or caller PII.
+    fileprivate static func parsedExtra(_ json: String?) -> [String: Any]? {
+        guard let json = json, !json.isEmpty else { return nil }
+        guard json.utf8.count <= 16 * 1024,
+              let data = json.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              JSONSerialization.isValidJSONObject(object) else { return nil }
+        return object
+    }
+
+    /// Freezes a payload dictionary into an immutable JSON string at the facade
+    /// boundary, before any buffering or queueing, so no mutable Foundation dictionary
+    /// crosses threads or is retained. Unrepresentable payloads yield nil and the
+    /// observation is skipped without substitution.
+    fileprivate static func frozenJSON(_ payload: [String: Any]) -> String? {
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return json
+    }
+
+    fileprivate static func set(_ payload: inout [String: Any], _ fields: [(String, Any?)]) {
+        for (key, value) in fields {
+            if let value = value { payload[key] = value }
+        }
+    }
+
+}
+
+/// Typed payload dictionaries for the six native-push families, shaped exactly as the
+/// shared Kotlin models (`NativePushPayloads.kt`) decode them through
+/// `AppleV2Values.shared.nativePush(name:json:)`. Optional fields are omitted when the
+/// SDK never observed them - an unset value is never zero-guessed, and a measured zero
+/// stays present. SDK-owned producers never set `extra`: it is not an alternate source
+/// for a typed field, and no payload may carry tokens, credentials, the raw push
+/// payload, or caller PII.
+internal enum NativeV2PushPayloads {
+    /// `PushNotificationPayload` - what happened to the push payload itself.
+    static func pushNotification(stage: String, observationSource: String,
+                                 push: [String: Any]? = nil, outcome: String? = nil,
+                                 reason: String? = nil, durationMs: Double? = nil,
+                                 appState: String? = nil,
+                                 observationId: String? = nil) -> [String: Any] {
+        var payload: [String: Any] = ["stage": stage, "observation_source": observationSource]
+        NativeV2PushObservation.set(&payload, [("push", push), ("outcome", outcome),
+                                               ("reason", reason), ("duration_ms", durationMs),
+                                               ("app_state", appState), ("observation_id", observationId)])
+        return payload
+    }
+
+    /// `CallNotificationPayload` - how the call was presented, and what came of it.
+    static func callNotification(stage: String, observationSource: String,
+                                 push: [String: Any]? = nil, surface: String? = nil,
+                                 uiOwner: String? = nil, customUi: Bool? = nil,
+                                 action: String? = nil, actionId: String? = nil,
+                                 outcome: String? = nil, reason: String? = nil,
+                                 durationMs: Double? = nil,
+                                 instrumentation: [String: Any]? = nil,
+                                 observationId: String? = nil) -> [String: Any] {
+        var payload: [String: Any] = ["stage": stage, "observation_source": observationSource]
+        NativeV2PushObservation.set(&payload, [("push", push), ("surface", surface),
+                                               ("ui_owner", uiOwner), ("custom_ui", customUi),
+                                               ("action", action), ("action_id", actionId),
+                                               ("outcome", outcome), ("reason", reason),
+                                               ("duration_ms", durationMs),
+                                               ("instrumentation", instrumentation),
+                                               ("observation_id", observationId)])
+        return payload
+    }
+
+    /// `NativeNotificationInstrumentation` - declared coverage, never runtime success.
+    static func instrumentation(receipt: String? = nil, presentation: String? = nil,
+                                actions: String? = nil, dismissal: String? = nil) -> [String: Any] {
+        var value: [String: Any] = [:]
+        NativeV2PushObservation.set(&value, [("receipt", receipt), ("presentation", presentation),
+                                             ("actions", actions), ("dismissal", dismissal)])
+        return value
+    }
+
+    /// `PushAttachmentPayload` - what the SDK did with the expected call invite.
+    static func attachment(stage: String, observationSource: String,
+                           push: [String: Any]? = nil, outcome: String? = nil,
+                           reason: String? = nil, durationMs: Double? = nil,
+                           errorCode: String? = nil, attemptId: String? = nil,
+                           observationId: String? = nil) -> [String: Any] {
+        var payload: [String: Any] = ["stage": stage, "observation_source": observationSource]
+        NativeV2PushObservation.set(&payload, [("push", push), ("outcome", outcome), ("reason", reason),
+                                               ("duration_ms", durationMs), ("error_code", errorCode),
+                                               ("attempt_id", attemptId), ("observation_id", observationId)])
+        return payload
+    }
+
+    /// `CallActionPayload` - the requested answer/decline/end at the SDK boundary.
+    /// The result of the action is the normal call_state and call_ended events; there
+    /// is no second state machine and no outcome field here.
+    static func callAction(action: String, observationSource: String,
+                           push: [String: Any]? = nil, interactionSource: String? = nil,
+                           observationId: String? = nil) -> [String: Any] {
+        var payload: [String: Any] = ["action": action, "observation_source": observationSource]
+        NativeV2PushObservation.set(&payload, [("push", push), ("interaction_source", interactionSource),
+                                               ("observation_id", observationId)])
+        return payload
+    }
+
+    /// `PushRegistrationPayload` - credential and registration state as observed.
+    /// Tokens, token hashes or fingerprints are never recorded in any field.
+    static func registration(state: String, observationSource: String,
+                             provider: String? = nil, outcome: String? = nil,
+                             reason: String? = nil, errorCode: String? = nil,
+                             observationId: String? = nil) -> [String: Any] {
+        var payload: [String: Any] = ["state": state, "observation_source": observationSource]
+        NativeV2PushObservation.set(&payload, [("provider", provider), ("outcome", outcome),
+                                               ("reason", reason), ("error_code", errorCode),
+                                               ("observation_id", observationId)])
+        return payload
+    }
+
+    /// `PushDiagnosticPayload` - platform-specific, deliberately scoped diagnostics.
+    /// `fcm_messages_deleted` is Android-only and is never emitted by the iOS SDK.
+    static func diagnostic(kind: String, observationSource: String,
+                           outcome: String? = nil, reason: String? = nil,
+                           durationMs: Double? = nil, errorCode: String? = nil,
+                           action: String? = nil, push: [String: Any]? = nil,
+                           observationId: String? = nil) -> [String: Any] {
+        var payload: [String: Any] = ["kind": kind, "observation_source": observationSource]
+        NativeV2PushObservation.set(&payload, [("outcome", outcome), ("reason", reason),
+                                               ("duration_ms", durationMs), ("error_code", errorCode),
+                                               ("action", action), ("push", push),
+                                               ("observation_id", observationId)])
+        return payload
+    }
+}
+
 internal final class CallReportV2 {
     let sdkInstanceId = UUID().uuidString.lowercased()
     private let ownerLock = NSRecursiveLock()
     private var nativeOwner: AnyObject?
     private var pendingLogs: [NativeV2BufferedLog] = []
     private var pendingFacts: [(String, [String: Any], String)] = []
+    private var pendingNativePush: [(String, String, String, CallReportV2Call?)] = []
     private var pendingPushReceipts: [(String, String)] = []
     private var owner: AnyObject? {
         get { ownerLock.lock(); defer { ownerLock.unlock() }; return nativeOwner }
@@ -34,6 +208,19 @@ internal final class CallReportV2 {
                 for fact in facts { owner.recordLog(fact) }
                 let nativeFacts = pendingFacts; pendingFacts.removeAll()
                 for (fact, fields, timestamp) in nativeFacts { owner.nativeFact(fact, fields: fields, timestamp: timestamp) }
+                let nativePushEvents = pendingNativePush; pendingNativePush.removeAll()
+                for (name, json, timestamp, target) in nativePushEvents {
+                    if let target = target {
+                        // Explicit known-call intent: drop rather than fall back to the
+                        // SDK-wide fanout when the capture is gone.
+                        guard let nativeTarget = target.native as? NativeV2Call else { continue }
+                        owner.nativePushEvent(name: name, json: json, timestamp: timestamp,
+                                              target: nativeTarget)
+                    } else {
+                        owner.nativePushEvent(name: name, json: json, timestamp: timestamp,
+                                              target: nil)
+                    }
+                }
             }
             #endif
         }
@@ -81,7 +268,8 @@ internal final class CallReportV2 {
     private func disableFromServer(generation: UUID) {
         ownerLock.lock(); defer { ownerLock.unlock() }
         guard ownerGeneration == generation else { return }
-        serverDisabled = true; telemetryAllowed = false; pendingLogs.removeAll(); pendingFacts.removeAll(); pendingPushReceipts.removeAll()
+        serverDisabled = true; telemetryAllowed = false
+        pendingLogs.removeAll(); pendingFacts.removeAll(); pendingNativePush.removeAll(); pendingPushReceipts.removeAll()
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) { (nativeOwner as? NativeV2Owner)?.stop() }
         #endif
@@ -113,10 +301,56 @@ internal final class CallReportV2 {
         #endif
     }
 
+    /// Typed native-push ingress for the six families. The payload dictionary is
+    /// frozen into an immutable JSON string here, before the facade buffers anything,
+    /// so no mutable Foundation dictionary crosses threads or is retained; the shared
+    /// Kotlin factory `AppleV2Values.shared.nativePush(name:json:)` validates and
+    /// decodes the text inside the serialized owner queue. The observation time is the
+    /// caller-supplied callback time, captured before any async work. When the caller
+    /// supplies an explicit call target, the observation is attributed to that call's
+    /// own lease; a target without a live lease is dropped inside the queue rather
+    /// than falling back to the SDK-wide fanout. An optional `extraJson` is merged
+    /// into the payload here, before the immutable freeze: object-only JSON whose
+    /// nested bools/numbers/nulls and arrays survive verbatim; malformed or
+    /// non-object input omits `extra` without affecting the observation. No
+    /// Foundation dictionary ever crosses into Kotlin - the frozen JSON text is the
+    /// only thing the shared factory decodes.
+    func nativePushEvent(_ name: String, payload: [String: Any], timestamp: String? = nil,
+                         target: CallReportV2Call? = nil, extraJson: String? = nil) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            ownerLock.lock(); defer { ownerLock.unlock() }
+            guard telemetryAllowed else { return }
+            let observedAt = timestamp ?? NativeV2Owner.timestamp()
+            var payload = payload
+            // SDK-owned producers never set `extra`; a host-provided one fills the
+            // space only when it is still vacant (first-wins: SDK-owned stays).
+            if let extra = NativeV2PushObservation.parsedExtra(extraJson), payload["extra"] == nil {
+                payload["extra"] = extra
+            }
+            guard let json = NativeV2PushObservation.frozenJSON(payload) else { return }
+            let nativeTarget = target?.native as? NativeV2Call
+            // Explicit known-call intent is preserved: when the caller supplied a call
+            // target but its capture is missing, the observation is dropped here and
+            // when flushing pending records - it is never degraded into the SDK-wide
+            // fanout. Only a genuinely unknown target (nil) may fan out SDK-wide.
+            if target != nil && nativeTarget == nil { return }
+            if let owner = nativeOwner as? NativeV2Owner {
+                owner.nativePushEvent(name: name, json: json, timestamp: observedAt,
+                                      target: nativeTarget)
+            } else if pendingNativePush.count < 64 {
+                pendingNativePush.append((name, json, observedAt, target))
+            }
+        }
+        #endif
+    }
+
     func configure(_ config: TxConfig, environment: String) {
         ownerLock.lock(); defer { ownerLock.unlock() }
         telemetryAllowed = config.enableCallReportsV2 && !serverDisabled
-        if !telemetryAllowed { pendingLogs.removeAll(); pendingFacts.removeAll(); pendingPushReceipts.removeAll() }
+        if !telemetryAllowed {
+            pendingLogs.removeAll(); pendingFacts.removeAll(); pendingNativePush.removeAll(); pendingPushReceipts.removeAll()
+        }
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) {
             if !telemetryAllowed {
@@ -265,6 +499,27 @@ internal final class CallReportV2Call {
     func nativeFact(_ fact: String, fields: [String: Any]) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *), let call = native as? NativeV2Call { call.owner.nativeFact(fact, fields: fields, call: call) }
+        #endif
+    }
+    /// Typed native-push ingress attributed to this call's own lease. The payload is
+    /// frozen into immutable JSON before anything else; when this call has no live
+    /// capture the observation is dropped (known-call intent is never degraded into the
+    /// SDK-wide fanout), and when the owner is live the lease check inside the owner
+    /// queue drops stale targets. Mirrors the facade path exactly.
+    func nativePushEvent(_ name: String, payload: [String: Any], timestamp: String? = nil,
+                         extraJson: String? = nil) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            var payload = payload
+            if let extra = NativeV2PushObservation.parsedExtra(extraJson), payload["extra"] == nil {
+                payload["extra"] = extra
+            }
+            guard let json = NativeV2PushObservation.frozenJSON(payload),
+                  let target = native as? NativeV2Call else { return }
+            target.owner.nativePushEvent(name: name, json: json,
+                                         timestamp: timestamp ?? NativeV2Owner.timestamp(),
+                                         target: target)
+        }
         #endif
     }
     func bind(legId: String?, sessionId: String?) {
@@ -786,6 +1041,7 @@ private final class NativeV2Owner {
     private var loginSucceeded = false
     private var loginSucceededAt: Double?
     private var pendingPush: (callId: String, origin: String, requestId: String?)?
+    private var lastPushRegistrationState: String?
     private var lastPermission: AVAudioSession.RecordPermission?
     private var loginRequestId: String?
     private var appState: AppState?
@@ -841,6 +1097,24 @@ private final class NativeV2Owner {
               let payload = try? AppleV2Values.shared.nativeFact(json: json) else { return }
         let timestamp = timestamp ?? Self.timestamp()
         enqueue { done in self.observe(payload, call: call, timestamp: timestamp, done: done) }
+    }
+
+    /// Typed native-push ingress on the serialized owner queue. `json` is the immutable
+    /// JSON text frozen at the facade boundary; no owner state and no Kotlin decode run
+    /// outside the queue. The operation enqueues exactly once: inside the queue the
+    /// typed factory validates and decodes the text, and the observation is handed to
+    /// the runtime with the original callback time and - only when the caller supplied
+    /// an explicit call target - that call's own lease. A decode failure completes the
+    /// queued operation and emits nothing: the event is never substituted and never
+    /// blocks the call flow. Without a genuine target the observation stays SDK-wide
+    /// and the existing fanout rule applies; a stale or foreign known-call target is
+    /// dropped via the lease check rather than falling back to the SDK-wide fanout.
+    func nativePushEvent(name: String, json: String, timestamp: String, target: NativeV2Call?) {
+        enqueue { done in
+            if let target = target, target.lease == nil { done(); return }
+            guard let event = try? AppleV2Values.shared.nativePush(name: name, json: json) else { done(); return }
+            self.observe(event, call: target, timestamp: timestamp, done: done)
+        }
     }
     private func samplePermission() {
         sampleDevices()
@@ -1143,7 +1417,25 @@ private final class NativeV2Owner {
                 }
         }
     }
+    /// SDK-scope push_registration statement: the iOS SDK observes only that a push
+    /// integration is declared and active on the client configuration. Token states
+    /// belong to the host PushKit delegate and arrive through the public reporting
+    /// hook; availability is never a backend-registration acknowledgment. The payload
+    /// is frozen here and decoded inside the owner queue; the single enqueue happens
+    /// before the configure operation is queued, so the queue never nests.
+    private func announcePushRegistration(_ config: TxConfig) {
+        guard config.pushNotificationConfig != nil, lastPushRegistrationState != "configured" else { return }
+        lastPushRegistrationState = "configured"
+        let payload = NativeV2PushPayloads.registration(
+            state: "configured", observationSource: "sdk_entry", provider: "apns",
+            observationId: NativeV2PushObservation.newObservationId())
+        guard let json = NativeV2PushObservation.frozenJSON(payload) else { return }
+        nativePushEvent(name: "push_registration", json: json,
+                        timestamp: Self.timestamp(), target: nil)
+    }
+
     func configure(_ config: TxConfig) {
+        announcePushRegistration(config)
         enqueue { done in
             self.samplePermission()
             // Initial route facts before any route callback: the selected input/output

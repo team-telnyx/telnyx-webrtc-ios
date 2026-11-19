@@ -116,6 +116,14 @@ extension AppDelegate : CXProviderDelegate {
             return
         }
 
+        // Observations at the genuine CallKit boundaries only; no push or provider IDs
+        // are invented here.
+        telnyxClient?.reportCallNotificationPresentationRequested(surface: "ios_callkit",
+                                                                  uiOwner: "system_callkit",
+                                                                  observationSource: "callkit_api",
+                                                                  at: Date())
+        let presentationStartedAt = ProcessInfo.processInfo.systemUptime
+
         let callHandle = CXHandle(type: .generic, value: from)
         let callUpdate = CXCallUpdate()
         callUpdate.remoteHandle = callHandle
@@ -128,6 +136,15 @@ extension AppDelegate : CXProviderDelegate {
         callUpdate.hasVideo = false
 
         provider.reportNewIncomingCall(with: uuid, update: callUpdate) { error in
+            // This is the API result only; it is not proof that anything was visible.
+            self.telnyxClient?.reportCallNotificationPresentationResult(
+                outcome: error == nil ? "succeeded" : "failed",
+                reason: error == nil ? nil : "integration_observed_report_error",
+                durationMs: max(0, ProcessInfo.processInfo.systemUptime - presentationStartedAt) * 1000,
+                surface: "ios_callkit",
+                uiOwner: "system_callkit",
+                observationSource: "callkit_api",
+                at: Date())
             if let error = error {
                 print("AppDelegate:: Failed to report incoming call: \(error.localizedDescription).")
                 // Track failed incoming call
@@ -256,11 +273,17 @@ extension AppDelegate : CXProviderDelegate {
             self.currentCall = diagnosisCall
             self.isCallOutGoing = true
             action.fulfill()
+            telnyxClient?.reportCallkitActionCompleted(action: "start",
+                                                       outcome: "fulfilled",
+                                                       at: Date())
             return
 
         case .failDiagnosisInProgress:
             print("AppDelegate:: START call action failed because an unrelated pre-call diagnosis is running")
             action.fail()
+            telnyxClient?.reportCallkitActionCompleted(action: "start",
+                                                       outcome: "failed",
+                                                       at: Date())
             return
 
         case .startNewCall:
@@ -272,15 +295,23 @@ extension AppDelegate : CXProviderDelegate {
             self.callKitUUID = nil
             self.isCallOutGoing = false
             action.fail()
+            telnyxClient?.reportCallkitActionCompleted(action: "start",
+                                                       outcome: "failed",
+                                                       at: Date())
             return
         }
 
+        let startActionStartedAt = ProcessInfo.processInfo.systemUptime
         voipDelegate.executeCall(callUUID: action.callUUID) { call in
             self.currentCall = call
             if call != nil {
                 print("AppDelegate:: performVoiceCall() successful")
                 self.isCallOutGoing = true
                 action.fulfill()
+                self.telnyxClient?.reportCallkitActionCompleted(
+                    action: "start", outcome: "fulfilled",
+                    durationMs: max(0, ProcessInfo.processInfo.systemUptime - startActionStartedAt) * 1000,
+                    at: Date())
             } else {
                 print("AppDelegate:: performVoiceCall() failed")
                 if self.callKitUUID == action.callUUID {
@@ -288,6 +319,10 @@ extension AppDelegate : CXProviderDelegate {
                 }
                 self.isCallOutGoing = false
                 action.fail()
+                self.telnyxClient?.reportCallkitActionCompleted(
+                    action: "start", outcome: "failed",
+                    durationMs: max(0, ProcessInfo.processInfo.systemUptime - startActionStartedAt) * 1000,
+                    at: Date())
             }
         }
     }
@@ -296,6 +331,13 @@ extension AppDelegate : CXProviderDelegate {
         print("AppDelegate:: ANSWER call action: callKitUUID [\(String(describing: self.callKitUUID))] action [\(action.callUUID)]")
         print("📞 [ID-MAP] CXAnswerCallAction -> actionUUID: \(action.callUUID) | callKitUUID: \(self.callKitUUID?.uuidString ?? "nil") | match: \(action.callUUID == self.callKitUUID)")
 
+        // Genuine CallKit action callback observed; the SDK itself reports the
+        // call_action request. CallKit is not a notification dismissal.
+        telnyxClient?.reportCallNotificationAction(action: "answer",
+                                                   surface: "ios_callkit",
+                                                   uiOwner: "system_callkit",
+                                                   observationSource: "callkit_api",
+                                                   at: Date())
         // Track incoming call answer in call history
         if let call = self.telnyxClient?.calls[action.callUUID] {
             let phoneNumber = call.callInfo?.callerNumber ?? "Unknown"
@@ -337,6 +379,13 @@ extension AppDelegate : CXProviderDelegate {
         print("AppDelegate:: END call action: callKitUUID [\(String(describing: self.callKitUUID))] action [\(action.callUUID)]")
         print("📞 [ID-MAP] CXEndCallAction -> actionUUID: \(action.callUUID) | callKitUUID: \(self.callKitUUID?.uuidString ?? "nil") | currentCall: \(self.currentCall?.callInfo?.callId.uuidString ?? "nil") | match: \(action.callUUID == self.callKitUUID)")
 
+        // Genuine CallKit action callback observed; the SDK itself reports the
+        // call_action request. CallKit is not a notification dismissal.
+        telnyxClient?.reportCallNotificationAction(action: "end",
+                                                   surface: "ios_callkit",
+                                                   uiOwner: "system_callkit",
+                                                   observationSource: "callkit_api",
+                                                   at: Date())
         audioLifecycleGeneration += 1
         guard let telnyxClient = self.telnyxClient else {
             print("AppDelegate:: END call action failed because Telnyx client is unavailable")
