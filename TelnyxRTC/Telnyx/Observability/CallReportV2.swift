@@ -1574,7 +1574,7 @@ private final class NativeV2Owner {
                     custom_header_names: nil, remote_element_provided: nil, local_element_provided: nil,
                     mic_id_provided: false, speaker_id_provided: nil, camera_id_provided: nil, is_reattach: reattach)
                 self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: options,
-                    raw_call_options: [:], extra: nil)), call: call, timestamp: timestamp, done: done)
+                    raw_call_options: [:], sdk_options: nil, active_calls: nil, extra: nil)), call: call, timestamp: timestamp, done: done)  // shared runtime fills both
             }
         }
         return call
