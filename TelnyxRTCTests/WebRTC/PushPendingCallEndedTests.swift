@@ -124,7 +124,8 @@ final class PushPendingCallEndedTests: XCTestCase {
 
     // MARK: - Post-attach INVITE watchdog
 
-    func testInviteWatchdogEndsPendingCallWithSingleTerminalFlush() throws {        client.inviteTimeoutInterval = 0.01
+    func testInviteWatchdogEndsPendingCallWithSingleTerminalFlush() throws {
+        client.inviteTimeoutInterval = 0.01
         let callId = try startPushFlow()
         let pendingCall = attachPendingCall(callId: callId)
 
