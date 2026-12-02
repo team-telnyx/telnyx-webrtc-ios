@@ -235,6 +235,11 @@ extension AppDelegate: PKPushRegistryDelegate {
     func handleMissedCallNotification(callUUID: UUID, pushMetaData: [String: Any], callEndedReason: CXCallEndedReason) {
         print("AppDelegate:: handleMissedCallNotification for call: \(callUUID)")
 
+        // Let the SDK terminalize the call it is still tracking for this push
+        // (exactly one call_ended with answered=false); the CallKit reporting below
+        // is unchanged.
+        telnyxClient?.reportPushCallEnded(callId: callUUID, reason: callEndedReason)
+
         guard let provider = callKitProvider else {
             print("AppDelegate:: CallKit provider not available for missed call handling")
             return
