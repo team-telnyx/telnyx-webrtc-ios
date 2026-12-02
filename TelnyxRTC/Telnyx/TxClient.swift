@@ -1739,6 +1739,55 @@ public class TxClient: ScopedSDKLogSource {
             failEndCallAction(endAction)
         }
     }
+
+    /// Ends a push-pending or ringing call that the platform took away from the SDK,
+    /// for example when a `Missed call!` or `Answered Elsewhere` VoIP push ends a
+    /// CallKit call the SDK is still tracking. CallKit's
+    /// `reportCall(with:endedAt:reason:)` never produces a provider delegate callback,
+    /// so the host must report the end here for the SDK to finish its report and
+    /// release the call.
+    ///
+    /// The call is terminalized through the single idempotent end path, so the V2
+    /// report is finished exactly once with `answered=false` and a
+    /// cancelled-before-answer classification (`cancelled` for an unanswered/missed
+    /// end), the call state reaches DONE, and the app receives the single
+    /// DONE/`onRemoteCallEnded` pair. Calls already ended locally or by the server,
+    /// unknown call IDs, and repeated calls are no-ops.
+    ///
+    /// - Parameters:
+    ///   - callId: The call UUID the push ended (the push metadata `call_id`, which
+    ///     CallKit used for the reported incoming call).
+    ///   - reason: The CallKit end reason the host observed for that call.
+    public func reportPushCallEnded(callId: UUID, reason: CXCallEndedReason) {
+        // The backend cancels an unanswered call remotely (ORIGINATOR_CANCEL / 487);
+        // the raw cause keeps the answered-elsewhere observation without inventing a
+        // new contract classification.
+        let terminationReason: CallTerminationReason
+        if reason == .answeredElsewhere {
+            terminationReason = CallTerminationReason(cause: "CALL_ANSWERED_ELSEWHERE",
+                                                      causeCode: CauseCode.ORIGINATOR_CANCEL.rawValue,
+                                                      sipCode: CauseCode.ORIGINATOR_CANCEL.rawValue,
+                                                      sipReason: "Answered Elsewhere")
+        } else {
+            terminationReason = CallTerminationReason(cause: "ORIGINATOR_CANCEL",
+                                                      causeCode: CauseCode.ORIGINATOR_CANCEL.rawValue,
+                                                      sipCode: CauseCode.ORIGINATOR_CANCEL.rawValue,
+                                                      sipReason: "Request Terminated")
+        }
+        callReportV2.nativeFact("notification_action", fields: ["action": "end",
+                                                                "call_id": callId.uuidString.lowercased(),
+                                                                "source_callback": "push_missed_call"])
+        guard let call = call(forSocketCallId: callId) else {
+            Logger.log.scoped(self).i(message: "TxClient:: reportPushCallEnded - no call found for \(callId)")
+            return
+        }
+        guard !call.callState.isConsideredActive else {
+            Logger.log.scoped(self).i(message: "TxClient:: reportPushCallEnded - call \(callId) is active; ignoring push end report")
+            return
+        }
+        Logger.log.scoped(self).i(message: "TxClient:: reportPushCallEnded - ending call \(callId) for CallKit reason \(reason.rawValue)")
+        call.endCall(terminationReason: terminationReason)
+    }
     
     
     /// To disable push notifications for the current user
