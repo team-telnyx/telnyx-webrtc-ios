@@ -429,11 +429,11 @@ internal final class CallReportV2 {
         if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.clientReady() }
         #endif
     }
-    func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String? = nil, sessionId: String? = nil) -> CallReportV2Call {
+    func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String? = nil, sessionId: String? = nil, telemetryCallOptions: [String: Any]? = nil) -> CallReportV2Call {
         let call = CallReportV2Call()
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *), let owner = owner as? NativeV2Owner {
-            call.native = owner.begin(id: id, outbound: outbound, reattach: reattach, trickleIce: trickleIce, forceRelay: forceRelay, iceServerCount: iceServerCount, legId: legId, sessionId: sessionId)
+            call.native = owner.begin(id: id, outbound: outbound, reattach: reattach, trickleIce: trickleIce, forceRelay: forceRelay, iceServerCount: iceServerCount, legId: legId, sessionId: sessionId, callOptions: telemetryCallOptions)
         }
         #endif
         return call
@@ -908,6 +908,148 @@ internal enum NativeV2StartupPayloads {
         return payload
     }
 }
+
+/// `raw_call_options` parity with the JS collector (`@telnyx/webrtc-telemetry`
+/// `sanitizeDetails`): the options stay whole, only credentials are taken out.
+/// A password/token-like key at any depth keeps only `[REDACTED]`, a custom
+/// header whose name looks like a credential keeps only `[REDACTED]`, and
+/// JWT/Bearer strings are scrubbed in place. There are no SDPs to remove here:
+/// the iOS call options never carry one, and any `sdp`-named key is dropped
+/// whole (they are whole in `signaling_message`). Values that cannot survive a
+/// JSON round-trip are omitted rather than invented.
+internal enum NativeV2RawCallOptions {
+    /// The credential-ish keys JS redacts at any depth (`isSecretKey`).
+    private static let secretKeys: Set<String> = ["password", "passwd", "token", "login_token", "telemetry_token",
+                                                   "access_token", "refresh_token", "jwt", "authorization"]
+    /// Header names that look like credentials (`CREDENTIAL_HEADER`).
+    private static func isCredentialHeader(_ name: String) -> Bool {
+        let lowered = name.lowercased()
+        return lowered.contains("auth") || lowered.contains("token") || lowered.contains("secret")
+            || lowered.contains("passw") || lowered.contains("api_key") || lowered.contains("api-key")
+            || lowered.contains("apikey") || lowered.contains("credential") || lowered.contains("cookie")
+            || lowered.contains("session_key") || lowered.contains("session-key")
+    }
+    /// JSON-serializable, credential-free copy of the call options.
+    static func sanitized(_ options: [String: Any]) -> [String: Any] {
+        var result: [String: Any] = [:]
+        for (key, value) in options {
+            // The SDPs are whole in signaling_message, so any SDP key is dropped
+            // whole; a password/token-like key keeps only its redacted value.
+            if key.lowercased().contains("sdp") { continue }
+            if isSecretKey(key) { result[key] = "[REDACTED]"; continue }
+            guard let value = clean(value) else { continue }
+            result[key] = value
+        }
+        return result
+    }
+    private static func isSecretKey(_ key: String) -> Bool {
+        secretKeys.contains(key.lowercased().replacingOccurrences(of: "-", with: "_"))
+    }
+    private static func clean(_ value: Any) -> Any? {
+        switch value {
+        case let dict as [String: Any]:
+            // A `{name, value}` pair is a custom header: redact its value when the
+            // name looks like a credential, scrub the text otherwise.
+            if let name = dict["name"] as? String, let headerValue = dict["value"] as? String {
+                var header = dict
+                header["value"] = isCredentialHeader(name) ? "[REDACTED]" : (scrubText(headerValue) ?? headerValue)
+                return header
+            }
+            // A plain custom-header map (`customHeaders`): every value a string,
+            // so the per-name credential redaction applies to each value.
+            if !dict.isEmpty, dict.values.allSatisfy({ $0 is String }) {
+                var headerFields: [String: String] = [:]
+                for (name, headerValue) in dict {
+                    let text = headerValue as! String
+                    headerFields[name] = isCredentialHeader(name) ? "[REDACTED]" : (scrubText(text) ?? text)
+                }
+                return headerFields
+            }
+            var fields: [String: Any] = [:]
+            for (key, nested) in dict {
+                if isSecretKey(key) { fields[key] = "[REDACTED]"; continue }
+                guard let cleaned = clean(nested) else { continue }
+                fields[key] = cleaned
+            }
+            return fields.isEmpty ? nil : fields
+        case let list as [Any]:
+            let elements = list.compactMap { clean($0) }
+            return elements.isEmpty ? nil : elements
+        case let text as String:
+            return scrubText(text)
+        case let number as NSNumber:
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return number }
+            return number.doubleValue.isFinite ? number : nil
+        default:
+            return nil
+        }
+    }
+    /// JWTs and `Bearer …` never leave the device; every other string stays verbatim.
+    static func scrubText(_ text: String) -> String? {
+        var scrubbed = text
+        if let range = scrubbed.range(of: "Bearer ", options: .caseInsensitive), scrubbed.distance(from: range.upperBound, to: scrubbed.endIndex) > 0 {
+            scrubbed.replaceSubrange(range.upperBound..., with: "[REDACTED]")
+        }
+        if scrubbed.contains("eyJ") {
+            scrubbed = scrubbed.replacingOccurrences(of: "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.?[A-Za-z0-9_-]*",
+                                                     with: "[REDACTED]", options: .regularExpression)
+        }
+        return scrubbed
+    }
+    /// An option string with truthy JS semantics: missing or blank stays absent.
+    static func optionString(_ options: [String: Any], _ key: String) -> String? {
+        guard let value = options[key] as? String, !value.isEmpty else { return nil }
+        return value
+    }
+    /// The JS `preferred_codecs` shape: `"mime/clock/channels"` with the channel
+    /// part present only when it carries more than one channel.
+    static func preferredCodecNames(_ options: [String: Any]) -> [String]? {
+        guard let codecs = options["preferredCodecs"] as? [[String: Any]], !codecs.isEmpty else { return nil }
+        let names: [String] = codecs.compactMap { codec in
+            guard let mime = codec["mimeType"] as? String, !mime.isEmpty,
+                  let clock = codec["clockRate"] as? NSNumber, clock.doubleValue.isFinite else { return nil }
+            var parts = [mime, String(describing: clock.doubleValue)]
+            if let channels = codec["channels"] as? NSNumber, channels.intValue > 1 { parts.append(String(channels.intValue)) }
+            return parts.joined(separator: "/")
+        }
+        return names.isEmpty ? nil : names
+    }
+    /// Header names are reported only, never their values.
+    static func customHeaderNames(_ options: [String: Any]) -> [String]? {
+        guard let headers = options["customHeaders"] as? [String: String], !headers.isEmpty else { return nil }
+        let names = headers.keys.filter { !$0.isEmpty }.sorted()
+        return names.isEmpty ? nil : names
+    }
+}
+
+#if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+extension NativeV2RawCallOptions {
+    /// The sanitized options as Kotlin-owned `JsonElement` values. Each option is
+    /// serialized on its own and decoded through `Json.parseToJsonElement`, so the
+    /// returned elements keep their Kotlin identity: a whole `jsonObject` round-trip
+    /// would bridge nested arrays/maps through Foundation and lose the `JsonElement`
+    /// type (see `signalingMessage`). A serialization or decode failure omits the
+    /// option: nothing is invented, nothing stalls.
+    static func kotlinOptions(_ sanitized: [String: Any]) -> [String: Kotlinx_serialization_jsonJsonElement] {
+        guard !sanitized.isEmpty else { return [:] }
+        let json = Kotlinx_serialization_jsonJson.Default.shared
+        var raw: [String: Kotlinx_serialization_jsonJsonElement] = [:]
+        for (key, value) in sanitized {
+            guard let fragment = fragmentJSON(value),
+                  let element = try? json.parseToJsonElement(string: fragment) else { continue }
+            raw[key] = element
+        }
+        return raw
+    }
+    /// One JSON fragment per option value; unserializable values yield nil and are
+    /// omitted whole.
+    private static func fragmentJSON(_ value: Any) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed]),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+}
+#endif
 
 internal enum NativeV2MediaSnapshot {
     /// Parsed RTCIceCandidate SDP facts. Only facts the candidate line carries are
@@ -1629,27 +1771,38 @@ private final class NativeV2Owner {
             }
         }
     }
-    func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String?, sessionId: String?) -> NativeV2Call {
+    func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String?, sessionId: String?, callOptions: [String: Any]?) -> NativeV2Call {
         let call = NativeV2Call(owner: self, outbound: outbound)
         call.legId = legId; call.sessionId = sessionId
+        let options = callOptions ?? [:]
         let timestamp = Self.timestamp()
         enqueue { done in
             self.runtime.beginCall(callId: id) { lease, _ in
                 call.lease = lease
                 guard lease != nil else { done(); return }
-                let options = CallOptions(direction: outbound ? .outbound : .inbound,
-                    caller_number: nil, caller_name: nil, destination_number: nil,
+                let callOptions = CallOptions(direction: outbound ? .outbound : .inbound,
+                    caller_number: NativeV2RawCallOptions.optionString(options, "callerNumber"),
+                    caller_name: NativeV2RawCallOptions.optionString(options, "callerName"),
+                    destination_number: NativeV2RawCallOptions.optionString(options, "destinationNumber"),
                     audio: BooleanOrConstraints.Enabled(value: true), video: BooleanOrConstraints.Enabled(value: false),
                     trickle_ice: trickleIce, force_relay_candidate: KotlinBoolean(bool: forceRelay), prefetch_ice_candidates: nil,
                     keep_connection_alive_on_socket_close: nil, custom_ice_servers: false, ice_servers_count: Double(iceServerCount),
-                    use_stereo: nil, use_sdp_as_bandwidth: nil, sdp_as_bandwidth_kbps: nil, preferred_codecs: nil,
-                    custom_header_names: nil, remote_element_provided: nil, local_element_provided: nil,
+                    use_stereo: nil, use_sdp_as_bandwidth: nil, sdp_as_bandwidth_kbps: nil, preferred_codecs: NativeV2RawCallOptions.preferredCodecNames(options),
+                    custom_header_names: NativeV2RawCallOptions.customHeaderNames(options), remote_element_provided: nil, local_element_provided: nil,
                     mic_id_provided: false, speaker_id_provided: nil, camera_id_provided: nil, is_reattach: reattach)
-                self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: options,
-                    raw_call_options: [:], sdk_options: nil, active_calls: nil, extra: nil)), call: call, timestamp: timestamp, done: done)  // shared runtime fills both
+                let raw = Self.rawCallOptions(options)
+                self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: callOptions,
+                    raw_call_options: raw, sdk_options: nil, active_calls: nil, extra: nil)), call: call, timestamp: timestamp, done: done)  // shared runtime fills both
             }
         }
         return call
+    }
+    /// The sanitized `raw_call_options`: the whole options object with credentials
+    /// taken out, built as Kotlin-owned `JsonElement` values (nested Foundation
+    /// maps never cross into Kotlin - see `signalingMessage`). A serialization or
+    /// decode failure yields an empty struct: nothing is invented, nothing stalls.
+    private static func rawCallOptions(_ options: [String: Any]) -> [String: Kotlinx_serialization_jsonJsonElement] {
+        NativeV2RawCallOptions.kotlinOptions(NativeV2RawCallOptions.sanitized(options))
     }
     static func timestamp() -> String {
         let formatter = ISO8601DateFormatter()

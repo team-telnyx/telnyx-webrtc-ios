@@ -124,6 +124,7 @@
 		A28400022F84000000000001 /* TurnServerConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A28400012F84000000000001 /* TurnServerConfigurationTests.swift */; };
 		AA0001002F3E000100000001 /* CallReportCollectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00FF002F3E000100000001 /* CallReportCollectorTests.swift */; };
 		AA0001002F3E0001000000C1 /* CallReportV2MetadataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0001000000C0 /* CallReportV2MetadataTests.swift */; };
+		AA0001002F3E0002000000C1 /* CallReportV2CallOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0002000000C0 /* CallReportV2CallOptionsTests.swift */; };
 		AA0001022F3E000100000001 /* TelnyxCallReportCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001012F3E000100000001 /* TelnyxCallReportCollector.swift */; };
 		AA0001042F3E000100000001 /* CallReportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001032F3E000100000001 /* CallReportModels.swift */; };
 		AA0001062F3E000100000001 /* TelnyxLogCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001052F3E000100000001 /* TelnyxLogCollector.swift */; };
@@ -364,6 +365,7 @@
 		A28400012F84000000000001 /* TurnServerConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnServerConfigurationTests.swift; sourceTree = "<group>"; };
 		A500401434F9B22288B10F27 /* SSLValidationHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSLValidationHelper.swift; sourceTree = "<group>"; };
 		AA0001002F3E0001000000C0 /* CallReportV2MetadataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2MetadataTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0002000000C0 /* CallReportV2CallOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2CallOptionsTests.swift; sourceTree = "<group>"; };
 		AA0001012F3E000100000001 /* TelnyxCallReportCollector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelnyxCallReportCollector.swift; sourceTree = "<group>"; };
 		AA0001032F3E000100000001 /* CallReportModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportModels.swift; sourceTree = "<group>"; };
 		AA0001052F3E000100000001 /* TelnyxLogCollector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelnyxLogCollector.swift; sourceTree = "<group>"; };
@@ -876,6 +878,7 @@
 				AA0006812F3E000100000003 /* TelnyxCallTimingRecorderTests.swift */,
 				36D59B37D5C89B9A69EEC3F5 /* CallReportCollectorSSLTests.swift */,
 				AA0001002F3E0001000000C0 /* CallReportV2MetadataTests.swift */,
+				AA0001002F3E0002000000C0 /* CallReportV2CallOptionsTests.swift */,
 				AA0118010000000000000000 /* PushPendingCallEndedTests.swift */,
 			);
 			path = WebRTC;
@@ -1368,6 +1371,7 @@
 				C9799A1411FBF7FA5CC8DF9E /* SocketSSLConfigurationTests.swift in Sources */,
 				E646798A1FBBDD9C713778B1 /* CallReportCollectorSSLTests.swift in Sources */,
 				AA0001002F3E0001000000C1 /* CallReportV2MetadataTests.swift in Sources */,
+				AA0001002F3E0002000000C1 /* CallReportV2CallOptionsTests.swift in Sources */,
 				AA0118010000000000000001 /* PushPendingCallEndedTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

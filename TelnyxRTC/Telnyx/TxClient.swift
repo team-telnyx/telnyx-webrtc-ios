@@ -2225,6 +2225,18 @@ extension TxClient {
             throw TxError.callFailed(reason: .destinationNumberIsRequired)
         }
 
+        // The call's options exactly as the app gave them, for the V2
+        // `raw_call_options` (credentials are redacted before the report).
+        var telemetryCallOptions: [String: Any] = ["callerName": callerName,
+                                                   "callerNumber": callerNumber,
+                                                   "destinationNumber": destinationNumber,
+                                                   "debug": debug]
+        if let clientState = clientState { telemetryCallOptions["clientState"] = clientState }
+        if !customHeaders.isEmpty { telemetryCallOptions["customHeaders"] = customHeaders }
+        if let preferredCodecs = preferredCodecs, !preferredCodecs.isEmpty {
+            telemetryCallOptions["preferredCodecs"] = preferredCodecs.map { $0.toDictionary() }
+        }
+
         let call = Call(callId: callId,
                         remoteSdp: "",
                         sessionId: sessionId,
@@ -2244,7 +2256,8 @@ extension TxClient {
                         callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                         callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                         pushWhenActive: self.txConfig?.pushWhenActive ?? false,
-                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken)
+                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken,
+                        telemetryCallOptions: telemetryCallOptions)
         call.newCall(callerName: callerName,
                      callerNumber: callerNumber,
                      destinationNumber: destinationNumber,
@@ -2337,6 +2350,16 @@ extension TxClient {
         let forceRelayCandidate = (self.txConfig?.forceRelayCandidate ?? false)
             || (isAttach && takeForceRelayForNextRecoveredCall())
 
+        // The call's options as they arrived with the INVITE/ATTACH, for the V2
+        // `raw_call_options` (the SDP itself is excluded and credentials are
+        // redacted before the report).
+        var telemetryCallOptions: [String: Any] = [:]
+        if !callerName.isEmpty { telemetryCallOptions["callerName"] = callerName }
+        if !callerNumber.isEmpty { telemetryCallOptions["callerNumber"] = callerNumber }
+        if !telnyxSessionId.isEmpty { telemetryCallOptions["telnyxSessionId"] = telnyxSessionId }
+        if !telnyxLegId.isEmpty { telemetryCallOptions["telnyxLegId"] = telnyxLegId }
+        if !customHeaders.isEmpty { telemetryCallOptions["customHeaders"] = customHeaders }
+
         let call = Call(callId: appFacingCallId,
                         signalingCallId: signalingCallId,
                         remoteSdp: remoteSdp,
@@ -2359,7 +2382,8 @@ extension TxClient {
                         callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                         callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                         pushWhenActive: self.txConfig?.pushWhenActive ?? false,
-                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken)
+                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken,
+                        telemetryCallOptions: telemetryCallOptions)
         call.callInfo?.callerName = callerName
         call.callInfo?.callerNumber = callerNumber
         call.callOptions = TxCallOptions(audio: true)

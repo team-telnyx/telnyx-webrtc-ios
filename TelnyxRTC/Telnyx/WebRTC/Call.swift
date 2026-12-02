@@ -508,7 +508,8 @@ public class Call: ScopedSDKLogSource {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil
+         pushDeviceToken: String? = nil,
+         telemetryCallOptions: [String: Any]? = nil
     ) {
         if isAttach {
             self.direction = CallDirection.ATTACH
@@ -531,7 +532,8 @@ public class Call: ScopedSDKLogSource {
         self.callReportV2Call = socket.callReportV2?.begin(id: self.signalingCallId.uuidString.lowercased(),
             outbound: self.direction == .OUTBOUND, reattach: self.direction == .ATTACH, trickleIce: useTrickleIce,
             forceRelay: forceRelayCandidate, iceServerCount: iceServers.count,
-            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased())
+            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased(),
+            telemetryCallOptions: telemetryCallOptions)
         self.delegate = delegate
 
         // Configure iceServers
@@ -593,7 +595,8 @@ public class Call: ScopedSDKLogSource {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil) {
+         pushDeviceToken: String? = nil,
+         telemetryCallOptions: [String: Any]? = nil) {
         self.direction = CallDirection.ATTACH
         //Session obtained after login with the signaling socket
         self.sessionId = sessionId
@@ -609,7 +612,8 @@ public class Call: ScopedSDKLogSource {
         self.callReportV2Call = socket.callReportV2?.begin(id: self.signalingCallId.uuidString.lowercased(),
             outbound: false, reattach: self.direction == .ATTACH, trickleIce: useTrickleIce,
             forceRelay: forceRelayCandidate, iceServerCount: iceServers.count,
-            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased())
+            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased(),
+            telemetryCallOptions: telemetryCallOptions)
         self.delegate = delegate
 
         // Configure iceServers
@@ -648,7 +652,8 @@ public class Call: ScopedSDKLogSource {
          callReportLogLevel: String = "debug",
          callReportMaxLogEntries: Int = 1000,
          pushWhenActive: Bool = false,
-         pushDeviceToken: String? = nil) {
+         pushDeviceToken: String? = nil,
+         telemetryCallOptions: [String: Any]? = nil) {
         //Session obtained after login with the signaling socket
         self.sessionId = sessionId
         //this is the signaling server socket
@@ -658,7 +663,8 @@ public class Call: ScopedSDKLogSource {
         self.callReportV2Call = socket.callReportV2?.begin(id: callId.uuidString.lowercased(),
             outbound: true, reattach: false, trickleIce: useTrickleIce,
             forceRelay: forceRelayCandidate, iceServerCount: iceServers.count,
-            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased())
+            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased(),
+            telemetryCallOptions: telemetryCallOptions)
         self.delegate = delegate
 
         // Configure iceServers
@@ -1148,10 +1154,18 @@ extension Call {
             completion?(false)
             return
         }
+        // The reattach report re-states the call's own options (the caller
+        // identity and the session/leg bindings this call already holds).
+        var reattachCallOptions: [String: Any] = [:]
+        if let callerName = self.callInfo?.callerName, !callerName.isEmpty { reattachCallOptions["callerName"] = callerName }
+        if let callerNumber = self.callInfo?.callerNumber, !callerNumber.isEmpty { reattachCallOptions["callerNumber"] = callerNumber }
+        if let telnyxSessionId = self.telnyxSessionId?.uuidString, !telnyxSessionId.isEmpty { reattachCallOptions["telnyxSessionId"] = telnyxSessionId }
+        if let telnyxLegId = self.telnyxLegId?.uuidString, !telnyxLegId.isEmpty { reattachCallOptions["telnyxLegId"] = telnyxLegId }
         self.callReportV2Call = self.socket?.callReportV2?.begin(id: self.signalingCallId.uuidString.lowercased(),
             outbound: self.direction == .OUTBOUND, reattach: true, trickleIce: self.useTrickleIce,
             forceRelay: self.forceRelayCandidate, iceServerCount: self.iceServers.count,
-            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased())
+            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased(),
+            telemetryCallOptions: reattachCallOptions)
         peer?.dispose()
         let reportId = self.statsReporter?.reportId
         self.enableQualityMetrics = debug
