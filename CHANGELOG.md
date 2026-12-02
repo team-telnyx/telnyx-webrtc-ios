@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## [Unreleased]
+
+### Added
+- **Report a Push-Ended CallKit Call**: Added `TxClient.reportPushCallEnded(callId:reason:)`. Hosts should call it when a `Missed call!` / `Answered Elsewhere` VoIP push ends a CallKit call the SDK still tracks, because CallKit's `reportCall(with:endedAt:reason:)` produces no provider delegate callback. The SDK terminalizes the call through its single idempotent end path, so Call Report V2 emits exactly one `call_ended` with `answered=false` and a cancelled-before-answer classification, the call state reaches DONE, and the app receives the single DONE/`onRemoteCallEnded` pair. Unknown call IDs, repeated calls, and calls already ended locally or by the server are no-ops. The demo app reports the missed-call push through the new API.
+
 ## [4.2.4](https://github.com/team-telnyx/telnyx-webrtc-ios/releases/tag/4.2.4) (2026-11-12)
 
 ### Bug Fixes
