@@ -124,8 +124,7 @@ final class PushPendingCallEndedTests: XCTestCase {
 
     // MARK: - Post-attach INVITE watchdog
 
-    func testInviteWatchdogEndsPendingCallWithSingleTerminalFlush() throws {
-        client.inviteTimeoutInterval = 0.01
+    func testInviteWatchdogEndsPendingCallWithSingleTerminalFlush() throws {        client.inviteTimeoutInterval = 0.01
         let callId = try startPushFlow()
         let pendingCall = attachPendingCall(callId: callId)
 
@@ -141,6 +140,29 @@ final class PushPendingCallEndedTests: XCTestCase {
         XCTAssertEqual(delegate.doneEvents.first?.callId, callId)
         XCTAssertEqual(delegate.remoteEndedEvents.count, 1)
         XCTAssertEqual(delegate.remoteEndedEvents.first?.reason?.causeCode, 487)
+        XCTAssertTrue(client.calls.isEmpty)
+    }
+
+    // MARK: - Attach rejected by the server
+
+    func testAttachErrorEndsPendingCallWithSingleTerminalFlush() throws {
+        let callId = try startPushFlow()
+        let pendingCall = attachPendingCall(callId: callId)
+
+        client.onMessageReceived(message: """
+        {"jsonrpc":"2.0","result":{"params":{"state":"REGED"}}}
+        """)
+        let attachId = try XCTUnwrap(client.pendingAttachCallIdForTesting)
+        client.onMessageReceived(message: """
+        {"jsonrpc":"2.0","id":"\(attachId)","error":{"code":-1,"message":"Call failed"}}
+        """)
+        waitForTerminalFlush()
+
+        XCTAssertEqual(pendingCall.v2CallForTesting?.finishRequestCount, 1,
+                       "a rejected attach must finish the push-pending call's V2 report once")
+        XCTAssertEqual(delegate.doneEvents.count, 1)
+        XCTAssertEqual(delegate.doneEvents.first?.callId, callId)
+        XCTAssertEqual(delegate.remoteEndedEvents.count, 1)
         XCTAssertTrue(client.calls.isEmpty)
     }
 

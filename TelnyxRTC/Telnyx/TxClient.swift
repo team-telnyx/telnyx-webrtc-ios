@@ -2946,8 +2946,16 @@ extension TxClient : SocketDelegate {
                   FileLogger.shared.log("Error Recieved, Remote Call Ended Line 764")
                   // Create a termination reason for the error
                   let terminationReason = CallTerminationReason(cause: "REMOTE_ERROR")
-                  self.delegate?.onRemoteCallEnded(callId: callUUID, reason: terminationReason)
-                  self.delegate?.onCallStateUpdated(callState: .DONE(reason: terminationReason), callId: callUUID)
+                  // Terminalize the push-pending call through its own object so the V2
+                  // report is finished exactly once (call_ended with answered=false) and
+                  // the DONE/onRemoteCallEnded pair reaches the app once.
+                  if let pendingCall = call(forSocketCallId: callUUID),
+                     !pendingCall.callState.isConsideredActive {
+                      pendingCall.endCall(terminationReason: terminationReason)
+                  } else {
+                      self.delegate?.onRemoteCallEnded(callId: callUUID, reason: terminationReason)
+                      self.delegate?.onCallStateUpdated(callState: .DONE(reason: terminationReason), callId: callUUID)
+                  }
                 }
                 failPendingCallKitAnswer(for: currentCallId)
                 resetPushVariables()
@@ -3181,12 +3189,12 @@ extension TxClient : SocketDelegate {
                     Logger.log.scoped(self).i(message: "TxClient:: Ignoring PING - not yet authenticated (gateway: \(self.gatewayState))")
                 }
                 break;
-                 default:
-                     Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate Default method")
-                     break
-             }
-         }
-     }
+                default:
+                    Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate Default method")
+                    break
+            }
+        }
+    }
 
     /// The backend can terminate a push-pending call with a `telnyx_rtc.bye` whose callID
     /// the client never mapped (for example when no INVITE was replayed yet, so the
