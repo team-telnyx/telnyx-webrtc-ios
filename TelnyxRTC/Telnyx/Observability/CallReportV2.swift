@@ -1179,7 +1179,12 @@ internal enum NativeV2MediaSnapshot {
         var result: [String: Double] = [:]
         for (prefix, type) in [("in", "inbound-rtp"), ("out", "outbound-rtp"), ("rin", "remote-inbound-rtp"),
                                ("rout", "remote-outbound-rtp"), ("src", "media-source"), ("play", "media-playout")] {
-            let row = rows.values.first { $0["type"] as? String == type && audio($0) }
+            // JS parity: media-playout is the one stat family matched without the
+            // kind/mediaType audio filter (its rows carry no reliable qualifier),
+            // so a kind-less playout row still feeds the play.* numbers.
+            let row = type == "media-playout"
+                ? rows.values.first { $0["type"] as? String == type }
+                : rows.values.first { $0["type"] as? String == type && audio($0) }
             copyNumbers(row, prefix: prefix, into: &result)
         }
         copyNumbers(pair, prefix: "pair", into: &result)

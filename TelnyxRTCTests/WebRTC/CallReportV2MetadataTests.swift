@@ -163,6 +163,35 @@ final class CallReportV2MetadataTests: XCTestCase {
         }
     }
 
+    /// JS parity: media-playout is matched without the kind/mediaType audio filter,
+    /// so a kind-less playout row still feeds the `play.*` numbers, while a
+    /// non-audio qualified row does not mask it (the first row wins as before).
+    func testPlayoutNumbersIncludeKindlessRows() {
+        let rows: [String: [String: Any]] = [
+            "p1": playrow(nil, ["totalSamplesCount": 7,
+                                "synthesizedSamplesDuration": 0.25,
+                                "totalPlayoutDelay": 0.1,
+                                "synthesizedSamplesEvents": 2]),
+            "in": ["type": "inbound-rtp", "kind": "audio", "jitter": 0.02],
+        ]
+        var numbers = NativeV2MediaSnapshot.numbers(rows)
+        XCTAssertEqual(numbers["play.totalSamplesCount"], 7)
+        XCTAssertEqual(numbers["play.synthesizedSamplesDuration"], 0.25)
+        XCTAssertEqual(numbers["play.totalPlayoutDelay"], 0.1)
+        XCTAssertEqual(numbers["play.synthesizedSamplesEvents"], 2)
+        XCTAssertEqual(numbers["in.jitter"], 0.02)
+        // A video-qualified playout row is still taken (no audio filter at all),
+        // and only the first media-playout row feeds the numbers.
+        let videoRows: [String: [String: Any]] = [
+            "p1": playrow("video", ["totalSamplesCount": 3]),
+        ]
+        numbers = NativeV2MediaSnapshot.numbers(videoRows)
+        XCTAssertEqual(numbers["play.totalSamplesCount"], 3)
+        // A kind-less row without any numeric members contributes nothing.
+        XCTAssertNil(NativeV2MediaSnapshot.numbers(["p": playrow(nil)])["play.totalSamplesCount"])
+        XCTAssertTrue(NativeV2MediaSnapshot.numbers([:]).isEmpty)
+    }
+
     /// The representative is the first row in stable row-dictionary-key order ("p1" < "p2");
     /// neither row qualifies as audio (kind is "video"/absent), so the fixture asserts the
     /// representative p1's own fields only — no synthesizedSamplesDuration is borrowed from p2.
