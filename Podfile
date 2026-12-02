@@ -22,9 +22,16 @@ target 'TelnyxRTC' do
   # Pods for TelnyxRTC
   pod 'Starscream', '~> 4.0.8'
   pod 'WebRTC-lib', "~> 150.0.0"
+  # Shared Call Report V2 runtime; the published 0.2.4 release is the default.
+  pod 'TelnyxSharedModule', '0.2.4'
 
   target 'TelnyxRTCTests' do
-    # Pods for testing
+    # Inherit search paths only so the static shared module stays linked once
+    # (inside the TelnyxRTC framework) and Kotlin enum identities never diverge
+    # across copies. The dynamic pods the tests load stay linked and embedded.
+    inherit! :search_paths
+    pod 'Starscream', '~> 4.0.8'
+    pod 'WebRTC-lib', "~> 150.0.0"
   end
 
 end

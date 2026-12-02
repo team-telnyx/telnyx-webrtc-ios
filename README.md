@@ -1305,13 +1305,15 @@ Questions? Comments? Building something rad? <a href="https://joinslack.telnyx.c
 [`MIT Licence`](https://github.com/team-telnyx/telnyx-webrtc-ios/blob/main/LICENSE) © [Telnyx](https://github.com/team-telnyx)
 
 
-### Call Report V2 local development
+### Call Report V2
 
-The Android-mirrored iOS V2 adapter is currently a local candidate, not a published SDK feature.
-Link `LocalArtifacts/TelnyxSharedModule.xcframework` using `TELNYX_KMP_LOCAL=1` during
-SwiftPM resolution or CocoaPods installation. The Xcode target includes the Swift adapter;
-direct builds must also link the candidate framework and define `TELNYX_CALL_REPORT_V2`.
-V2 requires iOS 13+; existing iOS 12 and ordinary package builds retain V1 behavior.
+The SDK consumes the published `TelnyxSharedModule` 0.2.4 release (CocoaPods and
+SwiftPM) for Call Report V2. V1 call reports stay independent and the existing
+iOS 12 deployment target is unchanged. V2 runs on iOS 13+ only and is off by
+default: opt in with `TxConfig.enableCallReportsV2 = true`. The shared runtime is
+requested with the protobuf wire format explicitly. `TELNYX_KMP_LOCAL=1` opts a
+development checkout into a locally built `LocalArtifacts` XCFramework instead of
+the published release.
 
 ```swift
 var config = TxConfig(sipUser: "your-user", password: "your-password")

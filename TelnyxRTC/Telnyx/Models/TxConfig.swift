@@ -20,8 +20,10 @@ public struct TxConfig {
     /// After this period, if a call hasn't successfully reconnected, it will be terminated.
     public static let DEFAULT_TIMEOUT = 60.0
 
-    /// V2 uses the optional shared module when linked, on iOS 13+. V1 remains independent.
-    public var enableCallReportsV2: Bool = true
+    /// Opt in to Call Report V2 telemetry. Disabled by default: set `true` to have
+    /// this client collect and upload the V2 call reports through the shared module.
+    /// V1 call reports (`enableCallReports`) stay independent of this flag.
+    public var enableCallReportsV2: Bool = false
     /// Capture sanitized frames locally without opening a telemetry socket.
     public var captureCallReportsV2Only: Bool = false
     /// Internal local acceptance seam; the shared factory accepts only loopback ws/wss URLs.

@@ -1128,10 +1128,11 @@ private final class NativeV2Owner {
             sdk: .ios, sdk_version: Message.SDK_VERSION, os: .ios,
             os_version: ProcessInfo.processInfo.operatingSystemVersionString,
             user_agent: Message.USER_AGENT, browser: nil)
-        guard let runtime = try? AppleV2RuntimeFactory.shared.createWithServerGate(sdkInstanceId: id, client: client,
+        guard let runtime = try? AppleV2RuntimeFactory.shared.createWithServerGateAndWireFormat(sdkInstanceId: id, client: client,
             loginType: loginType, captureOnly: anonymous || config.captureCallReportsV2Only,
             enabled: config.enableCallReportsV2, onFrame: { print($0) },
-            sequenceProvider: { KotlinLong(longLong: sequence.next()) }, endpointUrl: config.callReportsV2Endpoint, onDisabledByServer: onDisabled) else { return nil }
+            sequenceProvider: { KotlinLong(longLong: sequence.next()) }, endpointUrl: config.callReportsV2Endpoint, onDisabledByServer: onDisabled,
+            protobuf: true) else { return nil }
         self.runtime = runtime
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self = self else { return }

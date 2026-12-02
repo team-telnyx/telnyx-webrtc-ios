@@ -4,12 +4,17 @@
 import PackageDescription
 import Foundation
 
-// Development-only artifact; no package release is required to exercise the integration.
+// The published TelnyxSharedModule 0.2.4 carries the shared Call Report V2
+// runtime. TELNYX_KMP_LOCAL=1 opts a development checkout into the locally
+// built XCFramework instead of the published release.
 let localV2 = ProcessInfo.processInfo.environment["TELNYX_KMP_LOCAL"] == "1"
-let localTargets: [Target] = localV2 ? [
-    .binaryTarget(name: "TelnyxSharedModule", path: "LocalArtifacts/TelnyxSharedModule.xcframework")
-] : []
-let localDependencies: [Target.Dependency] = localV2 ? [.target(name: "TelnyxSharedModule")] : []
+let sharedModuleTarget: Target = localV2
+    ? .binaryTarget(name: "TelnyxSharedModule", path: "LocalArtifacts/TelnyxSharedModule.xcframework")
+    : .binaryTarget(
+        name: "TelnyxSharedModule",
+        url: "https://github.com/team-telnyx/telnyx-shared-module/releases/download/0.2.4/TelnyxSharedModule-0.2.4.xcframework.zip",
+        checksum: "91790ffb4912f3bbeaf3e95134b41c82b00b09f01f05d1395541ae1b08e1e866")
+let sharedModuleDependency: [Target.Dependency] = [.target(name: "TelnyxSharedModule")]
 
 let package = Package(
     name: "telnyx-webrtc-ios",
@@ -28,11 +33,11 @@ let package = Package(
             dependencies: [
                 .product(name: "Starscream", package: "Starscream"),
                 .product(name: "WebRTC", package: "WebRTC")
-            ] + localDependencies,
+            ] + sharedModuleDependency,
             path: "TelnyxRTC",
             resources: [.copy("PrivacyInfo.xcprivacy")],
-            swiftSettings: localV2 ? [.define("TELNYX_CALL_REPORT_V2")] : []
-        )
-    ] + localTargets,
+            swiftSettings: [.define("TELNYX_CALL_REPORT_V2")]),
+        sharedModuleTarget
+    ],
     swiftLanguageVersions: [.v5]
 )

@@ -13,11 +13,15 @@ Pod::Spec.new do |spec|
   spec.platform = :ios, "12.0"
   spec.swift_version = "5.0"
 
-  # Local-only opt-in; published dependency/version metadata remains unchanged.
+  # Call Report V2 runs on the shared Kotlin runtime. The published
+  # TelnyxSharedModule 0.2.4 is the default dependency; TELNYX_KMP_LOCAL=1 opts
+  # a development checkout into a locally built XCFramework instead.
   if ENV['TELNYX_KMP_LOCAL'] == '1'
     spec.vendored_frameworks = 'LocalArtifacts/TelnyxSharedModule.xcframework'
-    spec.pod_target_xcconfig = { 'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => '$(inherited) TELNYX_CALL_REPORT_V2' }
+  else
+    spec.dependency  "TelnyxSharedModule", "0.2.4"
   end
+  spec.pod_target_xcconfig = { 'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => '$(inherited) TELNYX_CALL_REPORT_V2' }
 
   spec.source_files = "TelnyxRTC", "TelnyxRTC/**/*.{h,m,swift}"
   spec.exclude_files = "TelnyxRTC/Exclude"
