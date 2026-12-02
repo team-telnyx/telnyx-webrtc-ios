@@ -248,8 +248,9 @@ final class PushPendingCallEndedTests: XCTestCase {
     // MARK: - Termination classification (runs wherever the V2 capture compiles)
 
     #if canImport(TelnyxSharedModule)
-    /// The cancelled-before-answer record must classify as a missed / cancelled-by-remote
-    /// end with `answered=false`, never as a local hangup.
+    /// The JS `mapEndReason` remote rules apply: a plain ORIGINATOR_CANCEL BYE
+    /// (answered elsewhere) before the answer is the remote side hanging up, and
+    /// a local end is rejected before the answer and a local hangup after it.
     @available(iOS 13.0, *)
     func testMissedCallClassification() {
         let cancel = CallTerminationReason(cause: "ORIGINATOR_CANCEL",
@@ -259,7 +260,7 @@ final class PushPendingCallEndedTests: XCTestCase {
         XCTAssertEqual(NativeV2Termination.classify(reason: cancel,
                                                     local: false,
                                                     outbound: false,
-                                                    answered: false), .cancelled)
+                                                    answered: false), .remoteHangup)
         XCTAssertEqual(NativeV2Termination.classify(reason: nil,
                                                     local: true,
                                                     outbound: false,
@@ -268,6 +269,35 @@ final class PushPendingCallEndedTests: XCTestCase {
                                                     local: true,
                                                     outbound: false,
                                                     answered: true), .localHangup)
+    }
+
+    /// The classification reaches the wire: a 486 BYE on a push-pending call
+    /// reports `end_reason: busy` in the captured terminal record.
+    @available(iOS 13.0, *)
+    func testBusyByeReportsBusyOnTheWire() throws {
+        var config = TxConfig(sipUser: "probe", password: "not-a-real-password")
+        config.enableCallReportsV2 = true
+        config.captureCallReportsV2Only = true
+        report.configure(config, environment: "development")
+        let callId = try startPushFlow()
+        _ = attachPendingCall(callId: callId)
+
+        client.onMessageReceived(message: bye(callId: callId, cause: "USER_BUSY", causeCode: 17, sipCode: 486))
+        waitForTerminalFlush()
+
+        let framesExpectation = expectation(description: "captured call_ended")
+        report.capturedFrames { frames in
+            let events = frames.compactMap { frame -> [String: Any]? in
+                guard let data = frame.data(using: .utf8),
+                      let rpc = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+                return rpc["params"] as? [String: Any]
+            }
+            let ended = events.first { $0["name"] as? String == "call_ended" }?["payload"] as? [String: Any]
+            XCTAssertEqual(ended?["end_reason"] as? String, "busy")
+            XCTAssertEqual((ended?["answered"] as? NSNumber)?.boolValue, false)
+            framesExpectation.fulfill()
+        }
+        wait(for: [framesExpectation], timeout: 5)
     }
     #endif
 

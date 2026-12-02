@@ -1857,25 +1857,35 @@ private final class NativeV2Owner {
     }
 }
 
-/// Classify only facts available at the native termination boundary. A missing server
-/// cause is not evidence that a remote party deliberately hung up.
+/// Classify only facts available at the native termination boundary, following the
+/// JS `mapEndReason` rules exactly (remote BYE causes, the app's local side, and
+/// SDK-initiated failures). A missing server cause is not evidence that a remote
+/// party deliberately hung up.
 @available(iOS 13.0, *)
 internal enum NativeV2Termination {
-    static func classify(reason: CallTerminationReason?, local: Bool, outbound: Bool, answered: Bool) -> CallEndReason {
+    /// - Parameters:
+    ///   - reason: the server's cause facts (BYE/REMOTE_ERROR); `nil` when none.
+    ///   - local: the SDK's own hangup path ran (the app asked for the end).
+    ///   - sdkInitiated: an SDK-initiated failure ended the call (reconnect
+    ///     timeout, SDP/peer failure). Reserved for such end paths; only they
+    ///     may classify as `failed` - a server cause never does.
+    static func classify(reason: CallTerminationReason?, local: Bool, outbound: Bool, answered: Bool,
+                         sdkInitiated: Bool = false) -> CallEndReason {
         if local { return answered ? .localHangup : (outbound ? .cancelled : .rejected) }
-        let cause = reason?.cause?.uppercased()
-        let code = reason?.causeCode
-        let sip = reason?.sipCode
-        if cause == "USER_BUSY" || code == 17 || sip == 486 || sip == 600 { return .busy }
-        if cause == "CALL_REJECTED" || code == 21 || sip == 603 { return .rejected }
-        if ["NO_USER_RESPONSE", "NO_ANSWER"].contains(cause ?? "") || code == 18 || code == 19 { return .noAnswer }
-        if cause == "ORIGINATOR_CANCEL" || code == 487 || sip == 487 { return .cancelled }
-        if cause == "NORMAL_CLEARING" || code == 16 { return .remoteHangup }
-        // A server failure is not automatically local network loss. Preserve the
-        // original cause/SIP fields for authoritative backend attribution.
-        if let sip = sip, sip >= 400 { return .failed }
-        if let code = code, [1, 2, 3, 6, 27, 28, 34, 38, 41, 42, 44, 47, 50, 57, 58, 63, 65, 79, 88, 95, 96, 97, 98, 99, 100, 101, 102, 111, 127].contains(code) { return .failed }
-        return .unknown
+        // JS: the SDK dropped a call it lost (`hangup({}, false)` without an
+        // initiator). The only iOS end path without a reason is a cause-free
+        // server BYE, which is still the remote side ending the call.
+        guard let reason = reason, !sdkInitiated else { return sdkInitiated ? .failed : .remoteHangup }
+        // JS remote initiator: `remote:`. An answered call always ended by the
+        // remote side hanging up; the busy/no-answer causes only apply before
+        // the answer.
+        if answered { return .remoteHangup }
+        let cause = reason.cause?.uppercased()
+        let sip = reason.sipCode
+        if cause == "USER_BUSY" || cause == "CALL_REJECTED_BUSY" || sip == 486 || sip == 600 { return .busy }
+        if cause == "NO_ANSWER" || cause == "NO_USER_RESPONSE" || cause == "ORIGINATOR_CANCEL_TIMEOUT"
+            || sip == 480 || sip == 408 { return .noAnswer }
+        return .remoteHangup
     }
 }
 
