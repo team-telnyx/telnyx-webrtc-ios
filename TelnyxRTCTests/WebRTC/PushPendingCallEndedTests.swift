@@ -6,6 +6,7 @@
 //
 
 import XCTest
+import CallKit
 import WebRTC
 @testable import TelnyxRTC
 
@@ -164,6 +165,83 @@ final class PushPendingCallEndedTests: XCTestCase {
         XCTAssertEqual(delegate.doneEvents.count, 1)
         XCTAssertEqual(delegate.doneEvents.first?.callId, callId)
         XCTAssertEqual(delegate.remoteEndedEvents.count, 1)
+        XCTAssertTrue(client.calls.isEmpty)
+    }
+
+    // MARK: - Missed push (host-reported end)
+
+    func testMissedPushEndsPendingCallWithSingleTerminalFlush() throws {
+        let callId = try startPushFlow()
+        let pendingCall = attachPendingCall(callId: callId)
+
+        client.reportPushCallEnded(callId: callId, reason: .unanswered)
+        waitForTerminalFlush()
+
+        XCTAssertEqual(pendingCall.v2CallForTesting?.finishRequestCount, 1,
+                       "the missed push must reach the terminal flush exactly once")
+        XCTAssertEqual(delegate.doneEvents.count, 1)
+        XCTAssertEqual(delegate.doneEvents.first?.callId, callId)
+        XCTAssertEqual(delegate.remoteEndedEvents.count, 1)
+        XCTAssertEqual(delegate.remoteEndedEvents.first?.reason?.cause, "ORIGINATOR_CANCEL")
+        XCTAssertTrue(client.calls.isEmpty)
+    }
+
+    func testMissedPushSecondCallIsNoOp() throws {
+        let callId = try startPushFlow()
+        let pendingCall = attachPendingCall(callId: callId)
+
+        client.reportPushCallEnded(callId: callId, reason: .unanswered)
+        waitForTerminalFlush()
+        client.reportPushCallEnded(callId: callId, reason: .unanswered)
+        waitForTerminalFlush()
+
+        XCTAssertEqual(pendingCall.v2CallForTesting?.finishRequestCount, 1,
+                       "a repeated missed-push report must not produce a second terminal flush")
+        XCTAssertEqual(delegate.doneEvents.count, 1)
+        XCTAssertEqual(delegate.remoteEndedEvents.count, 1)
+        XCTAssertTrue(client.calls.isEmpty)
+    }
+
+    func testMissedPushUnknownCallIdIsNoOp() throws {
+        let callId = try startPushFlow()
+        let pendingCall = attachPendingCall(callId: callId)
+
+        client.reportPushCallEnded(callId: UUID(), reason: .unanswered)
+        waitForTerminalFlush()
+
+        XCTAssertEqual(pendingCall.v2CallForTesting?.finishRequestCount, 0,
+                       "an unknown call ID must not terminalize anything")
+        XCTAssertTrue(delegate.doneEvents.isEmpty)
+        XCTAssertTrue(delegate.remoteEndedEvents.isEmpty)
+        XCTAssertNotNil(client.calls[callId])
+    }
+
+    func testMissedPushAfterByeIsNoOp() throws {
+        let callId = try startPushFlow()
+        let pendingCall = attachPendingCall(callId: callId)
+
+        client.onMessageReceived(message: bye(callId: callId, cause: "ORIGINATOR_CANCEL", causeCode: 487))
+        waitForTerminalFlush()
+        client.reportPushCallEnded(callId: callId, reason: .unanswered)
+        waitForTerminalFlush()
+
+        XCTAssertEqual(pendingCall.v2CallForTesting?.finishRequestCount, 1,
+                       "the BYE must have consumed the only terminal flush")
+        XCTAssertEqual(delegate.doneEvents.count, 1)
+        XCTAssertEqual(delegate.remoteEndedEvents.count, 1)
+        XCTAssertTrue(client.calls.isEmpty)
+    }
+
+    func testAnsweredElsewherePushEndsPendingCallAsCancelled() throws {
+        let callId = try startPushFlow()
+        let pendingCall = attachPendingCall(callId: callId)
+
+        client.reportPushCallEnded(callId: callId, reason: .answeredElsewhere)
+        waitForTerminalFlush()
+
+        XCTAssertEqual(pendingCall.v2CallForTesting?.finishRequestCount, 1)
+        XCTAssertEqual(delegate.remoteEndedEvents.first?.reason?.cause, "CALL_ANSWERED_ELSEWHERE")
+        XCTAssertEqual(delegate.remoteEndedEvents.first?.reason?.causeCode, 487)
         XCTAssertTrue(client.calls.isEmpty)
     }
 
