@@ -503,6 +503,23 @@ internal final class CallReportV2 {
         if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.suspend() }
         #endif
     }
+    #if DEBUG
+    /// Test-only ingress observation of the live owner: the queued count and the
+    /// drop counter of its bounded queue.
+    internal func ingressStateForTesting() -> (queued: Int, drops: Int64)? {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { return (nativeOwner as? NativeV2Owner)?.ingressStateForTesting() }
+        #endif
+        return nil
+    }
+    /// Test-only drain barrier on the live owner: the queued operation blocks
+    /// until `release` runs, so a test can fill the queue deterministically.
+    internal func enqueueTestBarrier(_ release: @escaping () -> Void) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.enqueueTestBarrier(release) }
+        #endif
+    }
+    #endif
 }
 
 private final class NativeV2Sequence {
@@ -948,6 +965,12 @@ internal enum NativeV2StartupPayloads {
 /// the iOS call options never carry one, and any `sdp`-named key is dropped
 /// whole (they are whole in `signaling_message`). Values that cannot survive a
 /// JSON round-trip are omitted rather than invented.
+/// Bounded ingress constants for the native V2 owner queue (JS sender parity:
+/// `MAX_PENDING_EVENTS = 1000`).
+internal enum NativeV2Ingress {
+    static let maxPendingOperations = 1000
+}
+
 internal enum NativeV2RawCallOptions {
     /// The credential-ish keys JS redacts at any depth (`isSecretKey`).
     private static let secretKeys: Set<String> = ["password", "passwd", "token", "login_token", "telemetry_token",
@@ -1395,20 +1418,17 @@ private final class NativeV2Owner {
             added: added, removed: removed, extra: nil)), timestamp: timestamp, done: done) }
     }
     /// Preserve host callback order without unbounded tasks. This is not a delivery/retry queue.
+    /// Bounded like the JS sender (1000 queued operations): above the cap the
+    /// oldest operation is dropped and counted, and reporting keeps going - an
+    /// overflow never permanently stops the capture. Credential changes replace
+    /// the owner, so a dropped account-change fact cannot leave an old
+    /// authenticated sender live.
     func enqueue(_ operation: @escaping (@escaping () -> Void) -> Void) {
         ingressLock.lock()
         guard !stopped else { ingressLock.unlock(); return }
-        guard pending.count < 256 else {
+        if pending.count >= NativeV2Ingress.maxPendingOperations {
+            pending.removeFirst()
             ingressDrops += 1
-            stopped = true
-            pending.removeAll()
-            ingressLock.unlock()
-            // Dropping an account-change fact must never leave the old authenticated sender live.
-            pathMonitor.cancel()
-            appObservers.forEach { NotificationCenter.default.removeObserver($0) }
-            runtime.shutdown { _ in }
-            print("[CR2 telemetry] native ingress overflow; reporting stopped")
-            return
         }
         pending.append(operation)
         let shouldStart = !busy
@@ -1418,11 +1438,40 @@ private final class NativeV2Owner {
     }
     private func drain() {
         ingressLock.lock()
-        guard !pending.isEmpty else { busy = false; ingressLock.unlock(); return }
+        guard !pending.isEmpty else {
+            busy = false
+            let drops = ingressDrops
+            ingressDrops = 0
+            ingressLock.unlock()
+            if drops > 0 { reportDropped(drops) }
+            return
+        }
         let next = pending.removeFirst()
         ingressLock.unlock()
         next { self.queue.async { self.drain() } }
     }
+    /// JS parity: the drops surface once per incident as a warn log when the
+    /// queue drains, never per dropped operation.
+    private func reportDropped(_ drops: Int64) {
+        let details = NativeV2RawCallOptions.kotlinOptions(["dropped_pending": drops])
+        let timestamp = Self.timestamp()
+        enqueue { done in
+            self.observe(EventPayload.Logs(value: TelnyxSharedModule.LogEntry(level: .warn, category: .connection,
+                message: "Telemetry events dropped", details: details, extra: nil)), timestamp: timestamp, done: done)
+        }
+    }
+    #if DEBUG
+    /// Test-only ingress observation: the queued count and the drop counter.
+    internal func ingressStateForTesting() -> (queued: Int, drops: Int64) {
+        ingressLock.lock(); defer { ingressLock.unlock() }
+        return (pending.count, ingressDrops)
+    }
+    /// Test-only drain barrier: the queued operation blocks until `release` runs,
+    /// so a test can fill the queue deterministically.
+    func enqueueTestBarrier(_ release: @escaping () -> Void) {
+        enqueue { done in release(); done() }
+    }
+    #endif
     func stop() {
         pathMonitor.cancel()
         ingressLock.lock(); stopped = true; pending.removeAll(); ingressLock.unlock()
