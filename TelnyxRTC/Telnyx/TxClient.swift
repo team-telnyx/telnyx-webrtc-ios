@@ -1919,6 +1919,7 @@ public class TxClient: ScopedSDKLogSource {
         
         guard let sessionId = self.sessionId else {
             Logger.log.scoped(self).e(message: "TxClient:: anonymousLogin() failed to generate sessionId")
+            callReportV2.error(TxError.callFailed(reason: .sessionIdIsRequired))
             self.delegate?.onClientError(error: TxError.callFailed(reason: .sessionIdIsRequired))
             return
         }
@@ -2068,6 +2069,7 @@ public class TxClient: ScopedSDKLogSource {
                                 self?.requestGatewayState()
                             } else {
                                 let notRegisteredError = TxError.serverError(reason: .gatewayNotRegistered)
+                                self?.callReportV2.error(notRegisteredError, isFatal: true)
                                 self?.delegate?.onClientError(error: notRegisteredError)
                                 Logger.log.scoped(self).e(message: "TxClient:: updateGatewayState() client not registered")
                             }
@@ -2763,6 +2765,7 @@ extension TxClient : SocketDelegate {
                 // Execute timeout actions on main queue for UI updates
                 self.updateActiveCallsState(callState: CallState.DONE(reason: nil))
                 self.disconnect()
+                self.callReportV2.error(TxError.callFailed(reason: .reconnectFailed), isFatal: true)
                 self.delegate?.onClientError(error: TxError.callFailed(reason: .reconnectFailed))
                 
                 // Clean up timer reference
@@ -3040,6 +3043,7 @@ extension TxClient : SocketDelegate {
 
             // Use the existing ServerErrorReason.signalingServerError approach
             let err = TxError.serverError(reason: .signalingServerError(message: message, code: code))
+            self.callReportV2.error(err)
             self.delegate?.onClientError(error: err)
         }
 

@@ -127,6 +127,7 @@
 		AA0001002F3E0002000000C1 /* CallReportV2CallOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0002000000C0 /* CallReportV2CallOptionsTests.swift */; };
 		AA0001002F3E0003000000C1 /* CallReportV2SessionTimingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0003000000C0 /* CallReportV2SessionTimingsTests.swift */; };
 		AA0001002F3E0004000000C1 /* CallReportV2TerminationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */; };
+		AA0001002F3E0005000000C1 /* CallReportV2ErrorEventsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */; };
 		AA0001022F3E000100000001 /* TelnyxCallReportCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001012F3E000100000001 /* TelnyxCallReportCollector.swift */; };
 		AA0001042F3E000100000001 /* CallReportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001032F3E000100000001 /* CallReportModels.swift */; };
 		AA0001062F3E000100000001 /* TelnyxLogCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001052F3E000100000001 /* TelnyxLogCollector.swift */; };
@@ -370,6 +371,7 @@
 		AA0001002F3E0002000000C0 /* CallReportV2CallOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2CallOptionsTests.swift; sourceTree = "<group>"; };
 		AA0001002F3E0003000000C0 /* CallReportV2SessionTimingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2SessionTimingsTests.swift; sourceTree = "<group>"; };
 		AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2TerminationTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2ErrorEventsTests.swift; sourceTree = "<group>"; };
 		AA0001012F3E000100000001 /* TelnyxCallReportCollector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelnyxCallReportCollector.swift; sourceTree = "<group>"; };
 		AA0001032F3E000100000001 /* CallReportModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportModels.swift; sourceTree = "<group>"; };
 		AA0001052F3E000100000001 /* TelnyxLogCollector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelnyxLogCollector.swift; sourceTree = "<group>"; };
@@ -885,6 +887,7 @@
 				AA0001002F3E0002000000C0 /* CallReportV2CallOptionsTests.swift */,
 				AA0001002F3E0003000000C0 /* CallReportV2SessionTimingsTests.swift */,
 				AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */,
+				AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */,
 				AA0118010000000000000000 /* PushPendingCallEndedTests.swift */,
 			);
 			path = WebRTC;
@@ -1380,6 +1383,7 @@
 				AA0001002F3E0002000000C1 /* CallReportV2CallOptionsTests.swift in Sources */,
 				AA0001002F3E0003000000C1 /* CallReportV2SessionTimingsTests.swift in Sources */,
 				AA0001002F3E0004000000C1 /* CallReportV2TerminationTests.swift in Sources */,
+				AA0001002F3E0005000000C1 /* CallReportV2ErrorEventsTests.swift in Sources */,
 				AA0118010000000000000001 /* PushPendingCallEndedTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

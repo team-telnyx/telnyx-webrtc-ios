@@ -297,6 +297,14 @@ internal final class CallReportV2 {
             nativeFact("push_received", fields: ["call_id": callId, "origin_id": originId, "provider": "apns"], timestamp: timestamp)
         }
     }
+    /// A coded `error` event raised from a real `TxError` (name/code/message), not
+    /// a log mirror. The log path (`recordLog`) keeps its own mirroring; this is
+    /// the typed path for the errors the SDK hands to the app.
+    func error(_ error: TxError, isFatal: Bool = false) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.error(error, isFatal: isFatal) }
+        #endif
+    }
     func nativeFact(_ fact: String, fields: [String: Any] = [:], timestamp: String? = nil) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) {
@@ -1421,6 +1429,17 @@ private final class NativeV2Owner {
         appObservers.forEach { NotificationCenter.default.removeObserver($0) }
         runtime.shutdown { _ in }
     }
+    /// A coded `error` event from a real `TxError`: the SDK error type's name,
+    /// its code family, and the message, with the server code preserved when the
+    /// error carries one. The log-mirrored error path (`recordLog`) stays as is.
+    func error(_ error: TxError, isFatal: Bool) {
+        let timestamp = Self.timestamp()
+        let info = error.telemetryErrorInfo
+        enqueue { done in
+            self.observe(EventPayload.Error(value: ErrorPayload.Sdk(error: info, is_fatal: isFatal, details: nil, extra: nil)),
+                         timestamp: timestamp, done: done)
+        }
+    }
     func recordLog(_ fact: NativeV2BufferedLog, call: NativeV2Call? = nil) {
         let level: LogEntryLevel
         switch fact.level {
@@ -1886,6 +1905,44 @@ internal enum NativeV2Termination {
         if cause == "NO_ANSWER" || cause == "NO_USER_RESPONSE" || cause == "ORIGINATOR_CANCEL_TIMEOUT"
             || sip == 480 || sip == 408 { return .noAnswer }
         return .remoteHangup
+    }
+}
+
+/// The coded `TxError` mapping for the V2 `error` events: the SDK type's name,
+/// its code family (JS families: 440xx call control, 450xx socket, 460xx login),
+/// the message, and the server code when the error carries one. These are SDK
+/// code-family bases - the JS runtime uses numbered family codes the iOS error
+/// enum does not carry, so the family base is the honest code here.
+internal extension TxError {
+    var telemetryName: String { "TxError" }
+    var telemetryCode: String {
+        switch self {
+        case .socketConnectionFailed: return "45000"
+        case .clientConfigurationFailed: return "46000"
+        case .callFailed: return "44000"
+        case .serverError(let reason):
+            switch reason {
+            case .gatewayNotRegistered: return "46000"
+            case .signalingServerError: return "45000"
+            }
+        }
+    }
+    /// The message exactly as the app sees it, with credentials never present and
+    /// JWT/Bearer text scrubbed like the JS `toErrorInfo`.
+    var telemetryMessage: String {
+        let message = errorDescription ?? "Telnyx WebRTC error"
+        return NativeV2RawCallOptions.scrubText(message) ?? message
+    }
+    /// The server's own code when this error wraps one (`signalingServerError`).
+    var telemetryServerCode: String? {
+        if case .serverError(let reason) = self, case .signalingServerError(_, let code) = reason {
+            return code
+        }
+        return nil
+    }
+    var telemetryErrorInfo: ErrorInfo {
+        ErrorInfo(name: telemetryName, message: telemetryMessage, code: telemetryCode,
+                  server_code: telemetryServerCode, server_message: nil, stack: nil)
     }
 }
 
