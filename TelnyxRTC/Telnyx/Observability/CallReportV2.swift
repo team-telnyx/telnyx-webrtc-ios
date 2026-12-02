@@ -484,6 +484,56 @@ private final class NativeV2Sequence {
     }
 }
 
+/// Holds a UIKit background task while the terminal V2 flush is pending so the final
+/// frame is captured (and given a bounded transmit window) before iOS suspends the app.
+/// The hold starts when the finish chain is entered; when the chain completes, the
+/// runtime's sender gets a short grace, then the task ends. UIKit's own expiry bounds
+/// the hold regardless.
+private final class V2TerminalFlushBackgroundHold {
+    /// Short bounded window for the runtime's sender to transmit the captured terminal
+    /// frame after the capture chain completes.
+    static let transmitGrace: TimeInterval = 1.5
+
+    private let lock = NSLock()
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+    private var graceScheduled = false
+
+    init() {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "TelnyxRTC.CallReportV2.terminalFlush") { [weak self] in
+            self?.endNow()
+        }
+    }
+
+    /// Called when the flush chain completes: schedule the bounded transmit grace, then
+    /// end the background task.
+    func release() {
+        lock.lock()
+        guard !graceScheduled else {
+            lock.unlock()
+            return
+        }
+        graceScheduled = true
+        lock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.transmitGrace) { [weak self] in
+            self?.endNow()
+        }
+    }
+
+    private func endNow() {
+        lock.lock()
+        let id = identifier
+        identifier = UIBackgroundTaskIdentifier.invalid
+        lock.unlock()
+        guard id != UIBackgroundTaskIdentifier.invalid else { return }
+        let work = { UIApplication.shared.endBackgroundTask(id) }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+}
+
 internal final class CallReportV2Call {
     fileprivate var native: AnyObject?
     var isEnabled: Bool { native != nil }
@@ -570,15 +620,36 @@ internal final class CallReportV2Call {
         #endif
     }
     /// Final statistics are requested before disposal. A 500ms bound keeps teardown nonblocking.
+    /// The finish is terminal: the completion runs once, so the call state machine driven by
+    /// the caller receives a single terminal event. While a final V2 flush is pending and a
+    /// live native capture exists, the chain runs under a bounded UIKit background task so the
+    /// terminal frame is captured (and uploaded) before iOS suspends the app.
     func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool = false, completion: @escaping () -> Void) {
+        #if DEBUG
+        finishRequestCount += 1
+        #endif
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *), let native = native as? NativeV2Call {
-            native.finish(peer: peer, reason: reason, local: local, completion: completion)
+            guard !didFinish else { return }
+            didFinish = true
+            let hold = V2TerminalFlushBackgroundHold()
+            native.finish(peer: peer, reason: reason, local: local) {
+                hold.release()
+                completion()
+            }
             return
         }
         #endif
+        guard !didFinish else { return }
+        didFinish = true
         completion()
     }
+    private var didFinish = false
+    /// Test-only observation of the terminal flush boundary: a push-pending call that is
+    /// cancelled before answer must reach this exactly once.
+    #if DEBUG
+    internal private(set) var finishRequestCount = 0
+    #endif
 }
 
 /// Startup provenance facts for the sdk_creation_started / sdk_created `extra`

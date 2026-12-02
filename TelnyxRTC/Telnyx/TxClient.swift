@@ -1626,7 +1626,7 @@ public class TxClient: ScopedSDKLogSource {
         reportPushAttachTerminal("push_attach_failed", reason: "invite_timeout")
         let timedOutCallId = capturedCallId ?? currentCallId
         let pendingAnswer = takePendingCallKitAnswer(for: timedOutCallId)
-        
+
         // Create the termination reason as specified in the ticket
         let terminationReason = CallTerminationReason(
             cause: "ORIGINATOR_CANCEL",
@@ -1634,12 +1634,21 @@ public class TxClient: ScopedSDKLogSource {
             sipCode: 487,
             sipReason: "Request Terminated"
         )
-        
-        // Emit both delegate events to ensure proper CallKit termination
-        delegate?.onRemoteCallEnded(callId: timedOutCallId, reason: terminationReason)
-        delegate?.onCallStateUpdated(callState: CallState.DONE(reason: terminationReason),
-                                     callId: timedOutCallId)
-        
+
+        // A push-pending call that never received its INVITE is terminalized through its
+        // own object so the V2 report is finished exactly once (call_ended with
+        // answered=false) and the single DONE/onRemoteCallEnded pair reaches the app
+        // through the callStateUpdated path.
+        if let pendingCall = call(forSocketCallId: timedOutCallId), !pendingCall.callState.isConsideredActive {
+            pendingCall.endCall(terminationReason: terminationReason)
+        } else {
+            // No call object to terminalize (already cleaned up or unknown target):
+            // preserve the direct CallKit notification.
+            delegate?.onRemoteCallEnded(callId: timedOutCallId, reason: terminationReason)
+            delegate?.onCallStateUpdated(callState: CallState.DONE(reason: terminationReason),
+                                         callId: timedOutCallId)
+        }
+
         // The transport watchdog may resolve only the answer for this exact
         // push. Pending answers for other calls remain untouched.
         if let pendingAnswer, !pendingAnswer.action.isComplete {
@@ -1648,7 +1657,7 @@ public class TxClient: ScopedSDKLogSource {
         if currentCallId == timedOutCallId {
             resetPushVariables()
         }
-        
+
         Logger.log.scoped(self).i(message: "TxClient:: INVITE timeout handled - Call terminated with ORIGINATOR_CANCEL, CallKit events emitted")
     }
     
@@ -3012,6 +3021,8 @@ extension TxClient : SocketDelegate {
                let callUUID = UUID(uuidString: callUUIDString),
                let call = call(forSocketCallId: callUUID) {
                 call.handleVertoMessage(message: vertoMessage, dataMessage: message, txClient: self)
+            } else if vertoMessage.method == .BYE {
+                endPushPendingCallOnUnmatchedBye(vertoMessage)
             }
             
 
@@ -3170,11 +3181,43 @@ extension TxClient : SocketDelegate {
                     Logger.log.scoped(self).i(message: "TxClient:: Ignoring PING - not yet authenticated (gateway: \(self.gatewayState))")
                 }
                 break;
-                default:
-                    Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate Default method")
-                    break
-            }
+                 default:
+                     Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate Default method")
+                     break
+             }
+         }
+     }
+
+    /// The backend can terminate a push-pending call with a `telnyx_rtc.bye` whose callID
+    /// the client never mapped (for example when no INVITE was replayed yet, so the
+    /// placeholder keeps the push call_id and the BYE carries the signaling one). End the
+    /// current push call with the BYE's cause so the V2 report is finished exactly once
+    /// with `answered=false` and the CallKit call is released before the app suspends.
+    private func endPushPendingCallOnUnmatchedBye(_ message: Message) {
+        guard isCallFromPush,
+              let pendingCall = calls[currentCallId],
+              !pendingCall.callState.isConsideredActive else { return }
+        Logger.log.scoped(self).i(message: "TxClient:: BYE for unmapped callID while a push call is pending - ending the push-pending call")
+        pendingCall.endCall(terminationReason: Self.terminationReason(fromVertoParams: message.params))
+    }
+
+    /// Mirrors Call's BYE cause extraction: only facts the message carries become the
+    /// termination reason; a cause-free BYE stays nil and keeps the default mapping.
+    private static func terminationReason(fromVertoParams params: [String: Any]?) -> CallTerminationReason? {
+        guard let params = params else { return nil }
+        let cause = params["cause"] as? String
+        let causeCode = params["causeCode"] as? Int
+        let sipCode = params["sipCode"] as? Int
+        let sipReason = params["sipReason"] as? String
+        let sipCallId = params["sip_call_id"] as? String
+        guard cause != nil || causeCode != nil || sipCode != nil || sipReason != nil || sipCallId != nil else {
+            return nil
         }
+        return CallTerminationReason(cause: cause,
+                                     causeCode: causeCode,
+                                     sipCode: sipCode,
+                                     sipReason: sipReason,
+                                     sipCallId: sipCallId)
     }
 
     func callIceConnectionStateUpdated(call: Call, state: RTCIceConnectionState) {

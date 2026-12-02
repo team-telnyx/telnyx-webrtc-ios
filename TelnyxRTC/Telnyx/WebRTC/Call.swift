@@ -237,6 +237,12 @@ public class Call: ScopedSDKLogSource {
     /// reporter this call already owns; it never creates, selects, or mutates another
     /// call, and it is nil when the call has no live V2 capture.
     internal var nativePushCallTarget: CallReportV2Call? { callReportV2Call }
+
+    /// Test access to the per-call V2 capture so unit tests can assert that a push-pending
+    /// call reaches the terminal flush exactly once.
+    #if DEBUG
+    internal var v2CallForTesting: CallReportV2Call? { callReportV2Call }
+    #endif
     /// Pure classification for the sdk_api hangup verb: a pre-active hangup is a
     /// `decline` only when this call is INBOUND; an outbound early hangup is an
     /// `end` (cancel), never inferred from state alone.
@@ -415,6 +421,9 @@ public class Call: ScopedSDKLogSource {
 
     /// Prevents a locally ended call from being restored by a later ATTACH.
     internal var endedLocally: Bool = false
+
+    /// Guards the terminalization so every end path finishes the V2 report exactly once.
+    private var didTerminalize: Bool = false
 
     /// The current state of the call. Possible values:
     /// - NEW: Call object created but not yet initiated
@@ -779,7 +788,16 @@ public class Call: ScopedSDKLogSource {
         })
     }
 
-    private func endCall(terminationReason: CallTerminationReason? = nil) {
+    /// Terminalizes the call. The V2 report is finished exactly once so a push-pending
+    /// call cancelled before answer still produces a single `call_ended` (with
+    /// `answered=false`), and the DONE state is reached through the normal path.
+    /// No BYE is sent here: local ends use `hangup`, remote ends receive a BYE.
+    internal func endCall(terminationReason: CallTerminationReason? = nil) {
+        guard !didTerminalize else {
+            Logger.log.scoped(self).i(message: "Call:: endCall ignored - call already terminalized")
+            return
+        }
+        didTerminalize = true
         // Reset benchmarking when call ends
         CallTimingBenchmark.reset()
 
@@ -1968,11 +1986,18 @@ extension Call {
         let url = URL(fileURLWithPath: path)
         do {
             let audioPlayer = try AVAudioPlayer(contentsOf: url)
-            try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.ambient)
-            try AVAudioSession.sharedInstance().setActive(true)
+            do {
+                try AVAudioSession.sharedInstance().setCategory(AVAudioSession.Category.ambient)
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+                // The host (CallKit) owns the audio session while an unanswered push
+                // call is ringing, so activation may legitimately fail there. This is
+                // expected noise, not a call failure: it is logged locally only and
+                // never becomes a V2 error event.
+                Logger.log.i(message: "Call:: buildAudioPlayer() \(fileType.rawValue) audio session activation skipped: \(error)")
+            }
             return audioPlayer
         } catch{
-            
             Logger.log.scoped(self).e(message: "Call:: buildAudioPlayer() \(fileType.rawValue) error: \(error)")
         }
         return nil
