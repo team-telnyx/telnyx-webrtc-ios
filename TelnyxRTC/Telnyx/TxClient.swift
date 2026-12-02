@@ -3117,11 +3117,12 @@ extension TxClient : SocketDelegate {
                     // If a client try to call beforw been registered, a GATEWAY_DOWN error is received.
                     // Therefore, we need to check the gateway state once we have successfully loged in:
                     self.requestGatewayState()
-                    // If we are going to receive an incoming call
-                    if let params = vertoMessage.params,
-                       let _ = params["reattached_sessions"] {
+                    // The server's reattached_sessions list feeds the V2 client_ready
+                    // `reattached_call_ids`; the list is consumed on the next REGED.
+                    if let params = vertoMessage.params {
+                        self.callReportV2.reattachedSessions(params["reattached_sessions"] as? [Any])
                     }
-                    
+
                     break
 
                 case .INVITE:

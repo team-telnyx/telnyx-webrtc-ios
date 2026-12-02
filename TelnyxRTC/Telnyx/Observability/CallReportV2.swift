@@ -191,12 +191,20 @@ internal enum NativeV2PushPayloads {
 
 internal final class CallReportV2 {
     let sdkInstanceId = UUID().uuidString.lowercased()
+    /// The SDK client's creation time. `session_timings.time_to_ready_ms` measures
+    /// the whole first connection from here, the app's wait included (JS parity:
+    /// the telemetry timer starts at client construction, not at socket start).
+    private let creationStartedAt = ProcessInfo.processInfo.systemUptime
     private let ownerLock = NSRecursiveLock()
     private var nativeOwner: AnyObject?
     private var pendingLogs: [NativeV2BufferedLog] = []
     private var pendingFacts: [(String, [String: Any], String)] = []
     private var pendingNativePush: [(String, String, String, CallReportV2Call?)] = []
     private var pendingPushReceipts: [(String, String)] = []
+    /// The current connect cycle's `reattached_sessions` from the server's
+    /// CLIENT_READY. Consumed by the next clientReady and then cleared; never
+    /// replayed into a replacement owner, so a stale cycle cannot fabricate one.
+    private var pendingReattachedCallIds: [String] = []
     private var owner: AnyObject? {
         get { ownerLock.lock(); defer { ownerLock.unlock() }; return nativeOwner }
         set {
@@ -269,7 +277,7 @@ internal final class CallReportV2 {
         ownerLock.lock(); defer { ownerLock.unlock() }
         guard ownerGeneration == generation else { return }
         serverDisabled = true; telemetryAllowed = false
-        pendingLogs.removeAll(); pendingFacts.removeAll(); pendingNativePush.removeAll(); pendingPushReceipts.removeAll()
+        pendingLogs.removeAll(); pendingFacts.removeAll(); pendingNativePush.removeAll(); pendingPushReceipts.removeAll(); pendingReattachedCallIds.removeAll()
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) { (nativeOwner as? NativeV2Owner)?.stop() }
         #endif
@@ -349,7 +357,7 @@ internal final class CallReportV2 {
         ownerLock.lock(); defer { ownerLock.unlock() }
         telemetryAllowed = config.enableCallReportsV2 && !serverDisabled
         if !telemetryAllowed {
-            pendingLogs.removeAll(); pendingFacts.removeAll(); pendingNativePush.removeAll(); pendingPushReceipts.removeAll()
+            pendingLogs.removeAll(); pendingFacts.removeAll(); pendingNativePush.removeAll(); pendingPushReceipts.removeAll(); pendingReattachedCallIds.removeAll()
         }
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) {
@@ -365,6 +373,7 @@ internal final class CallReportV2 {
                 ownerGeneration = UUID()
                 let generation = ownerGeneration
                 owner = NativeV2Owner(id: sdkInstanceId, config: config, environment: environment, sequence: sequence,
+                    creationStartedAt: creationStartedAt,
                     onDisabled: { [weak self] in self?.disableFromServer(generation: generation) })
             }
             if !emittedCreationStarted, let owner = owner as? NativeV2Owner {
@@ -429,6 +438,19 @@ internal final class CallReportV2 {
         if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.clientReady() }
         #endif
     }
+    /// The server's `reattached_sessions` list from the CLIENT_READY message.
+    /// Only string entries survive, matching the JS `reattachedSessions`.
+    func reattachedSessions(_ sessions: [Any]?) {
+        let ids: [String] = (sessions ?? []).compactMap { $0 as? String }
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        guard telemetryAllowed else { return }
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            if let owner = nativeOwner as? NativeV2Owner { owner.reattachedSessions(ids) }
+            else { pendingReattachedCallIds = ids }
+        }
+        #endif
+    }
     func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String? = nil, sessionId: String? = nil, telemetryCallOptions: [String: Any]? = nil) -> CallReportV2Call {
         let call = CallReportV2Call()
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
@@ -445,7 +467,8 @@ internal final class CallReportV2 {
             ownerGeneration = UUID()
             (owner as? NativeV2Owner)?.stop()
             owner = NativeV2Owner(id: sdkInstanceId, config: TxConfig(sipUser: "", password: ""),
-                                  environment: environment, sequence: sequence, anonymous: true)
+                                  environment: environment, sequence: sequence, anonymous: true,
+                                  creationStartedAt: creationStartedAt)
             emitCreatedIfNeeded()
         }
         #endif
@@ -1206,6 +1229,10 @@ private final class NativeV2Owner {
     private var sessionId: String?
     private var socketUrl = ""
     private var socketStartedAt = ProcessInfo.processInfo.systemUptime
+    /// The SDK client's creation time: `session_timings.time_to_ready_ms` measures
+    /// the whole first connection from here (JS parity), while
+    /// `connect_to_ready_ms` keeps its socket-start anchor.
+    private let creationStartedAt: Double
     private var socketOpenedAt: Double?
     private var socketAttempt = 0.0
     private var loginMethod: LoginMethod?
@@ -1253,6 +1280,7 @@ private final class NativeV2Owner {
     private var gatewayCheckNumber = 0.0
     private var loginSucceeded = false
     private var loginSucceededAt: Double?
+    private var reattachedCallIds: [String] = []
     private var pendingPush: (callId: String, origin: String, requestId: String?)?
     private var lastPushRegistrationState: String?
     private var lastPermission: AVAudioSession.RecordPermission?
@@ -1260,8 +1288,9 @@ private final class NativeV2Owner {
     private var appState: AppState?
     private var appObservers: [NSObjectProtocol] = []
 
-    init?(id: String, config: TxConfig, environment: String, sequence: NativeV2Sequence, anonymous: Bool = false, onDisabled: (() -> Void)? = nil) {
+    init?(id: String, config: TxConfig, environment: String, sequence: NativeV2Sequence, anonymous: Bool = false, creationStartedAt: Double, onDisabled: (() -> Void)? = nil) {
         self.environment = environment
+        self.creationStartedAt = creationStartedAt
         self.credentialIdentity = Self.credentials(config)
         self.endpointUrl = config.callReportsV2Endpoint
         self.captureOnly = anonymous || config.captureCallReportsV2Only
@@ -1757,11 +1786,13 @@ private final class NativeV2Owner {
         enqueue { done in
             guard !self.ready, self.loginSucceeded else { done(); return }
             self.ready = true
+            let reattachedCallIds = self.reattachedCallIds
+            self.reattachedCallIds = []
             self.observe(EventPayload.ClientReady(value: ClientReadyPayload(is_reconnect: self.generation > 1,
                     remote_element_provided: nil, mic_id_provided: false, speaker_id_provided: nil,
-                    reattached_call_ids: [], extra: nil)), timestamp: timestamp) {
+                    reattached_call_ids: reattachedCallIds, extra: nil)), timestamp: timestamp) {
                     self.observe(EventPayload.SessionTimings(value: SessionTimingsPayload(is_reconnect: self.generation > 1,
-                        time_to_ready_ms: max(0, observedAt - self.socketStartedAt) * 1000,
+                        time_to_ready_ms: max(0, observedAt - self.creationStartedAt) * 1000,
                         connect_to_ready_ms: max(0, observedAt - self.socketStartedAt) * 1000,
                         app_wait_ms: nil, socket_connect_ms: self.socketOpenedAt.map { KotlinDouble(double: max(0, $0 - self.socketStartedAt) * 1000) },
                         login_ms: self.loginSucceededAt.map { KotlinDouble(double: max(0, $0 - self.loginStartedAt) * 1000) },
@@ -1769,6 +1800,15 @@ private final class NativeV2Owner {
                         socket_attempts: self.socketAttempt, login_attempts: self.loginAttempt,
                         started_by_push: nil, push_to_ready_ms: nil, extra: nil)), timestamp: timestamp, done: done)
             }
+        }
+    }
+    /// The server's `reattached_sessions` for this connect cycle, reported on the
+    /// next clientReady (`reattached_call_ids`) and then cleared.
+    func reattachedSessions(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        enqueue { done in
+            self.reattachedCallIds = ids
+            done()
         }
     }
     func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String?, sessionId: String?, callOptions: [String: Any]?) -> NativeV2Call {
