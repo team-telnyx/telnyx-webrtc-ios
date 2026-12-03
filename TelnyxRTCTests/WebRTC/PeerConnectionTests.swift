@@ -146,6 +146,15 @@ final class AppManagedAudioSessionPeerTests: XCTestCase {
     /// `RTCAudioSession` is a process-wide singleton; every test seeds the state it needs
     /// before creating a peer so cross-test interference cannot change the outcome.
     private let rtcAudioSession = RTCAudioSession.sharedInstance()
+    private var audioResetObserver: NSObjectProtocol?
+
+    override func tearDown() {
+        if let audioResetObserver = audioResetObserver {
+            NotificationCenter.default.removeObserver(audioResetObserver)
+            self.audioResetObserver = nil
+        }
+        super.tearDown()
+    }
 
     // MARK: - Reflection helpers
 
@@ -190,15 +199,12 @@ final class AppManagedAudioSessionPeerTests: XCTestCase {
     /// Registers a one-shot observer for the audio-device reset completion notification.
     private func observeAudioResetCompletion() -> XCTestExpectation {
         let expectation = expectation(description: "audio device reset completed")
-        let token = NotificationCenter.default.addObserver(
+        audioResetObserver = NotificationCenter.default.addObserver(
             forName: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
             object: nil,
             queue: .main
         ) { _ in
             expectation.fulfill()
-        }
-        addTeardownBlock {
-            NotificationCenter.default.removeObserver(token)
         }
         return expectation
     }
