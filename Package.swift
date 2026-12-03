@@ -4,7 +4,7 @@
 import PackageDescription
 import Foundation
 
-// The published TelnyxSharedModule 0.2.4 carries the shared Call Report V2
+// The published TelnyxSharedModule 0.2.7 carries the shared Call Report V2
 // runtime. TELNYX_KMP_LOCAL=1 opts a development checkout into the locally
 // built XCFramework instead of the published release.
 let localV2 = ProcessInfo.processInfo.environment["TELNYX_KMP_LOCAL"] == "1"
@@ -12,8 +12,8 @@ let sharedModuleTarget: Target = localV2
     ? .binaryTarget(name: "TelnyxSharedModule", path: "LocalArtifacts/TelnyxSharedModule.xcframework")
     : .binaryTarget(
         name: "TelnyxSharedModule",
-        url: "https://github.com/team-telnyx/telnyx-shared-module/releases/download/0.2.4/TelnyxSharedModule-0.2.4.xcframework.zip",
-        checksum: "91790ffb4912f3bbeaf3e95134b41c82b00b09f01f05d1395541ae1b08e1e866")
+        url: "https://github.com/team-telnyx/telnyx-shared-module/releases/download/0.2.7/TelnyxSharedModule-0.2.7.xcframework.zip",
+        checksum: "cc3af1fc00f3881a8642dc27858257f399bd5f83acb1d73296688949315299cb")
 let sharedModuleDependency: [Target.Dependency] = [.target(name: "TelnyxSharedModule")]
 
 let package = Package(

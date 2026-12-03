@@ -1337,7 +1337,9 @@ private final class NativeV2Owner {
             user_agent: Message.USER_AGENT, browser: nil)
         guard let runtime = try? AppleV2RuntimeFactory.shared.createWithServerGateAndWireFormat(sdkInstanceId: id, client: client,
             loginType: loginType, captureOnly: anonymous || config.captureCallReportsV2Only,
-            enabled: config.enableCallReportsV2, onFrame: { print($0) },
+            enabled: config.enableCallReportsV2,
+            // Shared quality warnings (0.2.5+), like Android's runtime default.
+            qualityWarnings: config.enableCallReportsV2, onFrame: { print($0) },
             sequenceProvider: { KotlinLong(longLong: sequence.next()) }, endpointUrl: config.callReportsV2Endpoint, onDisabledByServer: onDisabled,
             protobuf: true) else { return nil }
         self.runtime = runtime

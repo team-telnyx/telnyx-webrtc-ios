@@ -14,12 +14,13 @@ Pod::Spec.new do |spec|
   spec.swift_version = "5.0"
 
   # Call Report V2 runs on the shared Kotlin runtime. The published
-  # TelnyxSharedModule 0.2.4 is the default dependency; TELNYX_KMP_LOCAL=1 opts
+  # TelnyxSharedModule 0.2.7 is the default dependency (Trunk is read-only, so the
+  # app's Podfile pins its podspec from the release tag); TELNYX_KMP_LOCAL=1 opts
   # a development checkout into a locally built XCFramework instead.
   if ENV['TELNYX_KMP_LOCAL'] == '1'
     spec.vendored_frameworks = 'LocalArtifacts/TelnyxSharedModule.xcframework'
   else
-    spec.dependency  "TelnyxSharedModule", "0.2.4"
+    spec.dependency  "TelnyxSharedModule", "0.2.7"
   end
   spec.pod_target_xcconfig = { 'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => '$(inherited) TELNYX_CALL_REPORT_V2' }
 
