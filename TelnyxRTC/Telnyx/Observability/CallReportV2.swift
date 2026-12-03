@@ -2196,15 +2196,32 @@ private final class NativeV2Call {
         media = NativeV2MediaSnapshot.mediaWithRetainedFacts(media,
             inputDeviceCount: facts.inputDeviceCount, outputLabel: facts.outputLabel)
         var changed: [String] = []
-        for (key, change) in [("codec_in", "codec"), ("codec_out", "codec"), ("target_bitrate_bps", "codec"),
+        let fieldChanges: [(String, String)] = [("codec_in", "codec"), ("codec_out", "codec"), ("target_bitrate_bps", "codec"),
                               ("pair_changes", "candidate_pair"), ("echo_return_loss_db", "echo"), ("echo_return_loss_enhancement_db", "echo"), ("local_candidate", "candidate_pair"),
                               ("remote_candidate", "candidate_pair"), ("dtls_state", "dtls_state"), ("srtp_cipher", "dtls_state"), ("dtls_version", "dtls_state"), ("sending", "sending"),
                               ("input_device_count", "input_device"),
-                              ("output_device_label", "output_device"), ("output_device_count", "output_device")] {
+                              ("output_device_label", "output_device"), ("output_device_count", "output_device")]
+        for (key, change) in fieldChanges {
             if let value = media[key], !NSDictionary(dictionary: [key: value]).isEqual(to: previousMedia[key].map { [key: $0] } ?? [:]), !changed.contains(change) { changed.append(change) }
         }
-        if !media.isEmpty && !changed.isEmpty {
-            var payload = media; payload["changed"] = previousMedia.isEmpty ? ["initial"] + changed : changed
+        // The first snapshot waits for the measured `sending` state: a device-only initial
+        // record has no protobuf event (the audio record requires sending) and would be
+        // dropped. Later records carry only the fields of the groups that changed (plus
+        // `sending` for audio-group changes); unchanged retained facts would otherwise be
+        // split into records with an empty `changed` list, which have no protobuf event.
+        let initial = previousMedia.isEmpty
+        if !media.isEmpty && !changed.isEmpty && !(initial && media["sending"] == nil) {
+            var payload: [String: Any]
+            if initial {
+                payload = media
+            } else {
+                payload = [:]
+                for (key, change) in fieldChanges where changed.contains(change) { payload[key] = media[key] }
+                if changed.contains(where: { ["sending", "input_device", "output_device", "echo"].contains($0) }) {
+                    payload["sending"] = media["sending"]
+                }
+            }
+            payload["changed"] = initial ? ["initial"] + changed : changed
             previousMedia.merge(media, uniquingKeysWith: { _, new in new })
             if let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8),
                let event = try? AppleV2Values.shared.mediaChanged(json: json) {

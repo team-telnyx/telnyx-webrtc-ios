@@ -171,6 +171,24 @@ public class TxClient: ScopedSDKLogSource {
     private var v2PushOrigin: String?
     private var v2PushCallId: String?
     private var v2AttachRequestId: String?
+    /// push_id of the latest PushKit receipt, reused by processVoIPNotification so one
+    /// delivery keeps one push_id end to end (the protobuf wire requires a complete push).
+    private var v2ReceiptPush: (id: String, at: TimeInterval)?
+    private static let v2ReceiptPushReuseWindow: TimeInterval = 60
+    /// The protobuf wire requires push_id, provider, channel and message_kind on every
+    /// push context; iOS VoIP deliveries default to apns / apns_voip / incoming_call.
+    static func completeVoIPPushContext(pushId: String, provider: String? = nil, channel: String? = nil,
+                                        messageKind: String? = nil) -> [String: Any]? {
+        NativeV2PushObservation.context(pushId: pushId, provider: provider ?? "apns",
+                                        channel: channel ?? "apns_voip",
+                                        messageKind: messageKind ?? "incoming_call")
+    }
+    private func takeReceiptPushId() -> String? {
+        defer { v2ReceiptPush = nil }
+        guard let receipt = v2ReceiptPush,
+              ProcessInfo.processInfo.systemUptime - receipt.at <= Self.v2ReceiptPushReuseWindow else { return nil }
+        return receipt.id
+    }
 
     /// Record the actual PushKit callback, separately from SDK metadata processing.
     /// Call this only from the app's incoming VoIP push callback; do not pass payload contents.
@@ -216,10 +234,13 @@ public class TxClient: ScopedSDKLogSource {
                                        extraJson: String?, receivedAt: Date) {
         let timestamp = NativeV2PushObservation.isoDate(receivedAt)
         reportPushReceipt(callId: callId, timestamp: timestamp)
+        // Integration correlation when given, else an SDK-minted id for this delivery.
+        let receiptPushId = pushId.flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString.lowercased()
+        v2ReceiptPush = (receiptPushId, ProcessInfo.processInfo.systemUptime)
         callReportV2.nativePushEvent("push_notification", payload: NativeV2PushPayloads.pushNotification(
             stage: "received", observationSource: "os_callback",
-            push: NativeV2PushObservation.context(pushId: pushId, provider: provider,
-                                                  channel: channel, messageKind: messageKind),
+            push: Self.completeVoIPPushContext(pushId: receiptPushId, provider: provider,
+                                               channel: channel, messageKind: messageKind),
             observationId: NativeV2PushObservation.newObservationId()),
             timestamp: timestamp, extraJson: extraJson)
     }
@@ -2482,20 +2503,24 @@ extension TxClient {
         // receipt. Correlation is unknown at entry and attached once the push metadata is
         // actually processed; every stage keeps its own observation_id.
         let pushProcessingStartedAt = ProcessInfo.processInfo.systemUptime
+        // One delivery, one push_id: the PushKit receipt's id when it was just reported,
+        // else minted here. It becomes this delivery's origin below.
+        let pushOrigin = takeReceiptPushId() ?? UUID().uuidString.lowercased()
+        let pushContext = Self.completeVoIPPushContext(pushId: pushOrigin)
         callReportV2.nativePushEvent("push_notification", payload: NativeV2PushPayloads.pushNotification(
-            stage: "processing_started", observationSource: "sdk_entry",
+            stage: "processing_started", observationSource: "sdk_entry", push: pushContext,
             observationId: NativeV2PushObservation.newObservationId()))
 
         if(rtc_id == nil){
             Logger.log.scoped(self).e(message: "TxClient:: processVoIPNotification - pushMetaData is empty")
             reportPushProcessingResult(outcome: "rejected", reason: "missing_voice_sdk_id",
-                                       startedAt: pushProcessingStartedAt)
+                                       startedAt: pushProcessingStartedAt, pushContext: pushContext)
             throw TxError.clientConfigurationFailed(reason: .voiceSdkIsRequired)
         }
 
         reportPushAttachTerminal("push_attach_failed", reason: "superseded")
         callReportV2.configure(txConfig, environment: serverConfiguration.environment == .production ? "production" : "development")
-        v2PushOrigin = UUID().uuidString.lowercased()
+        v2PushOrigin = pushOrigin
         v2PushCallId = (pushMetaData["call_id"] as? String).flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
         if let callId = v2PushCallId, let origin = v2PushOrigin { callReportV2.emitPushReceipts(callId: callId, originId: origin) }
         var v2Fields: [String: Any] = [:]
