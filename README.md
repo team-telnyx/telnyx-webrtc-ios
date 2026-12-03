@@ -295,6 +295,68 @@ extension ViewController: TxClientDelegate {
 }
 ```
 
+### Audio session management
+
+By default (`TxConfig.AudioSessionManagementMode.sdkManaged`) the SDK manages the
+shared `AVAudioSession` used by calls: it configures the session when a peer connection
+is created (category, mode, options and I/O buffer), and audio-device recovery may
+reconfigure it and run activation/deactivation cycles. CallKit activation and
+deactivation are forwarded through the app-invoked
+`TxClient.enableAudioSession(audioSession:)` and
+`TxClient.disableAudioSession(audioSession:)` helpers.
+
+Applications that own their audio session - for example when the app implements its own
+CallKit provider and manages audio routing - can opt out of the automatic
+SDK audio-session handling:
+
+```Swift
+let txConfig = TxConfig(sipUser: sipUser,
+                        password: password,
+                        // The app owns the audio session: the SDK will not
+                        // configure or activate it automatically.
+                        audioSessionManagement: .appManaged,
+                        logLevel: .all)
+
+try telnyxClient.connect(txConfig: txConfig)
+```
+
+Both credential and token configurations support `audioSessionManagement`. The choice is
+captured when the client connects (and on VoIP push), so set it in the `TxConfig` passed to
+`TxClient.connect(txConfig:serverConfiguration:)` or
+`TxClient.processVoIPNotification(txConfig:serverConfiguration:pushMetaData:)` before any
+call is created.
+
+In `appManaged` mode:
+
+* Peer connection setup and ICE/audio recovery never configure, activate or deactivate
+  the audio session, and never rewrite `RTCAudioSession.useManualAudio` or
+  `RTCAudioSession.isAudioEnabled` on their own. Steps that were already queued before
+  the mode changed are re-checked when they run, so they never rewrite an app-owned
+  session either.
+* The CallKit helpers keep forwarding activation state to WebRTC's audio unit:
+  `enableAudioSession(audioSession:)` marks the WebRTC audio unit enabled and forwards
+  `RTCAudioSession.audioSessionDidActivate(_:)`; `disableAudioSession(audioSession:)`
+  forwards `RTCAudioSession.audioSessionDidDeactivate(_:)`. Neither applies the SDK
+  category configuration or activates/deactivates the session - configure, activate
+  and deactivate the session in your own CallKit provider callbacks.
+* `TxClient.isAudioDeviceEnabled` behaves the same way and stays available in both modes.
+* Optional ringtones/ringback tones are still played with an `AVAudioPlayer`, but the SDK
+  no longer switches the session category or activates the session for them. Play tones on
+  the session you configured.
+* The routing helpers `TxClient.setSpeaker()` and `TxClient.setEarpiece()` remain
+  app-invoked. The automatic speaker restoration after a reconnect still only happens when
+  the app previously selected the speaker with `TxClient.setSpeaker()`.
+* The global WebRTC default installed by `TxClient` (category options only) is unchanged:
+  it is a default, not a session write. In `appManaged` mode nothing in the SDK applies it
+  to the live session, but WebRTC may apply its global configuration when its audio unit
+  initializes after activation. Call
+  `RTCAudioSessionConfiguration.setWebRTC(_:)` with matching values if your session uses
+  different category options.
+* `RTCAudioSession` is a process-wide singleton shared by all clients: keep the ownership
+  mode consistent for the lifetime of the connection instead of toggling it per call, and
+  create `TxClient` instances before flipping the global WebRTC configuration when mixing
+  SDK-managed and app-managed clients.
+
 ## Calls
 
 ### Outboud call

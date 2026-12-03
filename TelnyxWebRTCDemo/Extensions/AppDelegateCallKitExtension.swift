@@ -395,12 +395,38 @@ extension AppDelegate : CXProviderDelegate {
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         print("provider:didActivateAudioSession:")
         audioLifecycleGeneration += 1
+        if userDefaults.getAppOwnedAudioSession() {
+            // App-owned audio session (TxConfig.audioSessionManagement = .appManaged):
+            // configure and activate the session here. The SDK only forwards the
+            // activation to WebRTC and will not write any audio session settings.
+            do {
+                try audioSession.setCategory(
+                    AVAudioSession.Category.playAndRecord,
+                    mode: AVAudioSession.Mode.voiceChat,
+                    options: [.allowBluetoothA2DP, .duckOthers, .allowBluetooth, .mixWithOthers]
+                )
+                try audioSession.setPreferredIOBufferDuration(0.01)
+                try audioSession.setActive(true)
+            } catch {
+                print("[CALLKIT_AUDIO] Failed to configure the app-owned audio session: \(error)")
+            }
+        }
         self.telnyxClient?.enableAudioSession(audioSession: audioSession)
     }
     
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         print("provider:didDeactivateAudioSession:")
         audioLifecycleGeneration += 1
+        if userDefaults.getAppOwnedAudioSession() {
+            // App-owned audio session (TxConfig.audioSessionManagement = .appManaged):
+            // the SDK only forwards the deactivation to WebRTC, so deactivate the
+            // session here. The category stays as configured by the app.
+            do {
+                try audioSession.setActive(false)
+            } catch {
+                print("[CALLKIT_AUDIO] Failed to deactivate the app-owned audio session: \(error)")
+            }
+        }
         self.telnyxClient?.disableAudioSession(audioSession: audioSession)
     }
     
@@ -501,7 +527,9 @@ extension AppDelegate : CXProviderDelegate {
                                     // Send WebRTC Stats Via Socket
                                     sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                     // Use Trickle ICE
-                                    useTrickleIce: useTrickleIce)
+                                    useTrickleIce: useTrickleIce,
+                                    // Audio session management: sdkManaged (default) or appManaged
+                                    audioSessionManagement: userDefaults.getAppOwnedAudioSession() ? .appManaged : .sdkManaged)
 
             do {
                 try telnyxClient?.processVoIPNotification(txConfig: txConfig, serverConfiguration: serverConfig,pushMetaData: pushMetaData)
@@ -539,7 +567,9 @@ extension AppDelegate : CXProviderDelegate {
                                     // Send WebRTC Stats Via Socket
                                     sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                     // Use Trickle ICE
-                                    useTrickleIce: useTrickleIce)
+                                    useTrickleIce: useTrickleIce,
+                                    // Audio session management: sdkManaged (default) or appManaged
+                                    audioSessionManagement: userDefaults.getAppOwnedAudioSession() ? .appManaged : .sdkManaged)
 
             do {
                 try telnyxClient?.processVoIPNotification(txConfig: txConfig, serverConfiguration: serverConfig,pushMetaData: pushMetaData)
