@@ -533,6 +533,147 @@ final class TxClientCallWaitingTests: XCTestCase {
     }
 }
 
+// MARK: - VSDK-368 Regression
+
+/// Regression tests for VSDK-368: `TxClient.performLogin(declinePush:)`
+/// early-return paths (missing SIP credentials or missing session id) used to
+/// silently return without resetting the push state. The CallKit answer that
+/// triggered the login was never failed and `pushCallState` was left as
+/// `.loginSent`, so any later answer attempt waited forever for an INVITE
+/// that would never arrive.
+///
+/// These tests verify that on each early-return path the SDK now fails the
+/// pending CallKit answer, drops it from the pending set, and resets
+/// `pushCallState` so a later answer can retry login.
+final class TxClientPerformLoginPushFailureTests: XCTestCase {
+
+    private var txClient: TxClient!
+    private var mockDelegate: PingTestDelegate!
+
+    override func setUp() {
+        super.setUp()
+        txClient = TxClient()
+        mockDelegate = PingTestDelegate()
+        txClient.delegate = mockDelegate
+    }
+
+    override func tearDown() {
+        txClient?.delegate = nil
+        txClient = nil
+        mockDelegate = nil
+        super.tearDown()
+    }
+
+    /// `performLogin` rejecting because the stored config has no SIP user
+    /// must fail the pending CallKit answer instead of leaving it waiting
+    /// forever for an INVITE that will never arrive.
+    func testPerformLoginMissingSipUserFailsPendingAnswer() throws {
+        let callUUID = UUID()
+        var txConfig = TxConfig(token: "test-token")
+        // Clear the token so `performLogin` takes the SIP branch with no
+        // SIP user or password.
+        txConfig.token = nil
+        try startPushFlow(callId: callUUID, txConfig: txConfig)
+        try markSocketConnected(callId: callUUID)
+
+        let answerAction = TrackingAnswerCallAction(call: callUUID)
+        txClient.answerFromCallkit(answerAction: answerAction)
+
+        XCTAssertEqual(answerAction.failCallCount, 1,
+                       "Pending CallKit answer must be failed when login cannot proceed")
+        XCTAssertEqual(answerAction.fulfillCallCount, 0)
+        XCTAssertFalse(txClient.hasPendingAnswerActionForTesting(callId: callUUID),
+                       "Failed answer must be removed from the pending set")
+    }
+
+    /// `performLogin` rejecting because the stored config has no password
+    /// must fail the pending CallKit answer.
+    func testPerformLoginMissingPasswordFailsPendingAnswer() throws {
+        let callUUID = UUID()
+        var txConfig = TxConfig(sipUser: "test_user", password: "test_password")
+        txConfig.password = nil
+        try startPushFlow(callId: callUUID, txConfig: txConfig)
+        try markSocketConnected(callId: callUUID)
+
+        let answerAction = TrackingAnswerCallAction(call: callUUID)
+        txClient.answerFromCallkit(answerAction: answerAction)
+
+        XCTAssertEqual(answerAction.failCallCount, 1)
+        XCTAssertEqual(answerAction.fulfillCallCount, 0)
+        XCTAssertFalse(txClient.hasPendingAnswerActionForTesting(callId: callUUID))
+    }
+
+    /// After a rejected login the push state must return to idle so a later
+    /// CallKit answer can retry login. Before the fix the state stayed at
+    /// `.loginSent`, so the second answer was stored and never completed.
+    func testSecondAnswerRetriesAfterRejectedLogin() throws {
+        let callUUID = UUID()
+        var txConfig = TxConfig(token: "test-token")
+        txConfig.token = nil
+        try startPushFlow(callId: callUUID, txConfig: txConfig)
+        try markSocketConnected(callId: callUUID)
+
+        let firstAction = TrackingAnswerCallAction(call: callUUID)
+        txClient.answerFromCallkit(answerAction: firstAction)
+
+        let secondAction = TrackingAnswerCallAction(call: callUUID)
+        txClient.answerFromCallkit(answerAction: secondAction)
+
+        XCTAssertEqual(firstAction.failCallCount, 1)
+        XCTAssertEqual(secondAction.failCallCount, 1,
+                       "A later answer must retry login instead of waiting for an INVITE")
+        XCTAssertEqual(secondAction.fulfillCallCount, 0)
+        XCTAssertFalse(txClient.hasPendingAnswerActionForTesting(callId: callUUID))
+    }
+
+    /// `performLogin` rejecting because no session id is available yet must
+    /// fail the pending CallKit answer and leave the SDK in `.idle`.
+    ///
+    /// The session id is set when the SDK starts a connection, so on a push
+    /// socket that has not completed that flow it can still be nil. A force
+    /// unwrap here used to crash the SDK; the safe-bind path must fail cleanly
+    /// instead. The config also omits the password so the pre-fix
+    /// implementation returns at its password guard instead of trapping, which
+    /// keeps this test an assertion failure on the base commit.
+    func testPerformLoginMissingSessionIdFailsPendingAnswer() throws {
+        let callUUID = UUID()
+        var txConfig = TxConfig(sipUser: "test_user", password: "test_password")
+        txConfig.password = nil
+        try startPushFlow(callId: callUUID, txConfig: txConfig)
+        try markSocketConnected(callId: callUUID)
+        // Inject a connected socket but no session id so `performLogin` takes
+        // the missing-session-id branch.
+        txClient.injectSignalingForTesting(socket: txClient.calls[callUUID]?.socket,
+                                           sessionId: nil)
+
+        let answerAction = TrackingAnswerCallAction(call: callUUID)
+        txClient.answerFromCallkit(answerAction: answerAction)
+
+        XCTAssertEqual(answerAction.failCallCount, 1)
+        XCTAssertEqual(answerAction.fulfillCallCount, 0)
+        XCTAssertFalse(txClient.hasPendingAnswerActionForTesting(callId: callUUID))
+    }
+
+    private func markSocketConnected(callId: UUID) throws {
+        try XCTUnwrap(txClient.calls[callId]?.socket).isConnected = true
+    }
+
+    private func startPushFlow(callId: UUID,
+                               txConfig: TxConfig = TxConfig(sipUser: "test_user", password: "test_password")) throws {
+        let serverConfig = TxServerConfiguration()
+        let pushMetaData: [String: Any] = [
+            "voice_sdk_id": "test-sdk-id",
+            "call_id": callId.uuidString
+        ]
+
+        try txClient.processVoIPNotification(
+            txConfig: txConfig,
+            serverConfiguration: serverConfig,
+            pushMetaData: pushMetaData
+        )
+    }
+}
+
 // MARK: - Test Helpers
 
 private final class TrackingAnswerCallAction: CXAnswerCallAction {

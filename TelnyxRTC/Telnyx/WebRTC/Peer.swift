@@ -1126,7 +1126,7 @@ extension Peer : RTCPeerConnectionDelegate {
                 // Start/restart the end-of-candidates timer when sending candidates
                 // Only start timer when candidate is actually SENT, not when queued
                 Logger.log.i(message: "[TRICKLE-ICE] Peer:: Starting/restarting negotiation timer for endOfCandidates detection")
-                self.startNegotiation(peerConnection: connection!, didGenerate: candidate)
+                self.startNegotiation(peerConnection: peerConnection, didGenerate: candidate)
             }
         } else {
             Logger.log.i(message: "[TRICKLE-ICE] Peer:: Trickle ICE disabled - candidate will be included in SDP")
@@ -1157,7 +1157,7 @@ extension Peer : RTCPeerConnectionDelegate {
                 }
             }) {
                 Logger.log.i(message: "Peer:: Valid ICE candidate found from configured server - starting negotiation (traditional mode)")
-                self.startNegotiation(peerConnection: connection!, didGenerate: candidate)
+                self.startNegotiation(peerConnection: peerConnection, didGenerate: candidate)
             }
         }
       

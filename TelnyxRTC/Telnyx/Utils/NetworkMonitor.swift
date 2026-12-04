@@ -71,7 +71,11 @@ class NetworkMonitor {
 
 
     private func checkInternetAccess(completion: @escaping (Bool) -> Void) {
-        let url = URL(string: "https://www.google.com")! // Use a reliable server
+        guard let url = URL(string: "https://www.google.com") else { // Use a reliable server
+            Logger.log.e(message: "NetworkMonitor:: invalid reachability URL")
+            completion(false)
+            return
+        }
         let request = URLRequest(url: url, timeoutInterval: 1) // Set a timeout
 
         let task = URLSession.shared.dataTask(with: request) { _, response, error in
