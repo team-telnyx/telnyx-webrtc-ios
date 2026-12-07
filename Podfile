@@ -22,9 +22,9 @@ target 'TelnyxRTC' do
   # Pods for TelnyxRTC
   pod 'Starscream', '~> 4.0.8'
   pod 'WebRTC-lib', "~> 150.0.0"
-  # Shared Call Report V2 runtime: the published 0.2.7 release. CocoaPods Trunk is
+  # Shared Call Report V2 runtime: the published 0.2.8 release. CocoaPods Trunk is
   # read-only since 2026-12-02, so the checksum-pinned podspec comes from the release tag.
-  pod 'TelnyxSharedModule', :podspec => 'https://raw.githubusercontent.com/team-telnyx/telnyx-shared-module/0.2.7/TelnyxSharedModule.podspec'
+  pod 'TelnyxSharedModule', :podspec => 'https://raw.githubusercontent.com/team-telnyx/telnyx-shared-module/0.2.8/TelnyxSharedModule.podspec'
 
   target 'TelnyxRTCTests' do
     # Inherit search paths only so the static shared module stays linked once
