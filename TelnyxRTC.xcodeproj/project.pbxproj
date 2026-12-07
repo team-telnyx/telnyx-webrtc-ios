@@ -129,6 +129,8 @@
 		AA0001002F3E0006000000C1 /* CallReportV2IngressOverflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0006000000C0 /* CallReportV2IngressOverflowTests.swift */; };
 		AA0118010000000000000001 /* PushPendingCallEndedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0118010000000000000000 /* PushPendingCallEndedTests.swift */; };
 		AA0119010000000000000001 /* IncomingPushIdStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */; };
+		F2CA11010000000000000001 /* CallReportV2.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2CA11020000000000000001 /* CallReportV2.swift */; };
+		F2CA11030000000000000001 /* IncomingPushIdStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2CA11040000000000000001 /* IncomingPushIdStore.swift */; };
 		AA0001022F3E000100000001 /* TelnyxCallReportCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001012F3E000100000001 /* TelnyxCallReportCollector.swift */; };
 		AA0001042F3E000100000001 /* CallReportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001032F3E000100000001 /* CallReportModels.swift */; };
 		AA0001062F3E000100000001 /* TelnyxLogCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001052F3E000100000001 /* TelnyxLogCollector.swift */; };
