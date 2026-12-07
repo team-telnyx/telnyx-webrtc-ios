@@ -1175,7 +1175,7 @@ public class TxClient: ScopedSDKLogSource {
 
         self.serverConfiguration = serverConfigurationForConnection(serverConfiguration)
         if let config = self.txConfig {
-            self.callReportV2.configure(config, environment: self.serverConfiguration.environment == .production ? "production" : "development")
+            self.callReportV2.configure(config, environment: self.serverConfiguration.callReportV2EnvironmentName)
         }
         self.socket = Socket()
         self.socket?.callReportV2 = self.callReportV2
@@ -1183,8 +1183,8 @@ public class TxClient: ScopedSDKLogSource {
         self.aiAssistantManager.setSocket(self.socket)
         self.socket?.connect(signalingServer: self.serverConfiguration.signalingServer)
     }
-    
-    
+
+
     private func connectFromPush(txConfig: TxConfig,
                                  serverConfiguration: TxServerConfiguration = TxServerConfiguration()) throws {
         Logger.log.scoped(self).i(message: "TxClient:: connect from_push")
@@ -1202,7 +1202,7 @@ public class TxClient: ScopedSDKLogSource {
 
         Logger.log.scoped(self).i(message: "TxClient:: serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
         if let config = self.txConfig {
-            self.callReportV2.configure(config, environment: self.serverConfiguration.environment == .production ? "production" : "development")
+            self.callReportV2.configure(config, environment: self.serverConfiguration.callReportV2EnvironmentName)
         }
         self.socket = Socket()
         self.socket?.callReportV2 = self.callReportV2
@@ -1247,7 +1247,7 @@ public class TxClient: ScopedSDKLogSource {
         Logger.log.scoped(self).i(message: "TxClient:: serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
         cleansUpStalePushToken = false
         if let config = self.txConfig {
-            self.callReportV2.configure(config, environment: self.serverConfiguration.environment == .production ? "production" : "development")
+            self.callReportV2.configure(config, environment: self.serverConfiguration.callReportV2EnvironmentName)
         }
         self.socket = Socket()
         self.socket?.callReportV2 = self.callReportV2
@@ -1267,7 +1267,7 @@ public class TxClient: ScopedSDKLogSource {
         
         // Set the stored config as current config
         self.txConfig = storedConfig
-        callReportV2.configure(storedConfig, environment: self.serverConfiguration.environment == .production ? "production" : "development")
+        callReportV2.configure(storedConfig, environment: self.serverConfiguration.callReportV2EnvironmentName)
         
         // Get push token and push provider if available
         let pushToken = storedConfig.pushNotificationConfig?.pushDeviceToken
@@ -1955,7 +1955,7 @@ public class TxClient: ScopedSDKLogSource {
         reconnection: Bool = false,
         serverConfiguration: TxServerConfiguration = TxServerConfiguration()
     ) {
-        self.callReportV2.anonymous(environment: serverConfiguration.environment == .production ? "production" : "development")
+        self.callReportV2.anonymous(environment: serverConfiguration.callReportV2EnvironmentName)
         Logger.log.scoped(self).i(message: "TxClient:: anonymousLogin() targetId: \(targetId), targetType: \(targetType)")
         cleansUpStalePushToken = false
         
@@ -2545,7 +2545,7 @@ extension TxClient {
         }
 
         reportPushAttachTerminal("push_attach_failed", reason: "superseded")
-        callReportV2.configure(txConfig, environment: serverConfiguration.environment == .production ? "production" : "development")
+        callReportV2.configure(txConfig, environment: serverConfiguration.callReportV2EnvironmentName)
         v2PushOrigin = pushOrigin
         v2PushCallId = (pushMetaData["call_id"] as? String).flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
         if let callId = v2PushCallId, let origin = v2PushOrigin {
