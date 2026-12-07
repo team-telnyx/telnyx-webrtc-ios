@@ -137,6 +137,7 @@
 		AA0006812F3E000100000004 /* TelnyxCallTimingRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0006812F3E000100000003 /* TelnyxCallTimingRecorderTests.swift */; };
 		AA00BEEF2F8E000100000001 /* CallInboundAnswerStatsReporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00BEEF2F8E000100000002 /* CallInboundAnswerStatsReporterTests.swift */; };
 		AA0118010000000000000001 /* PushPendingCallEndedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0118010000000000000000 /* PushPendingCallEndedTests.swift */; };
+		AA0119010000000000000001 /* IncomingPushIdStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */; };
 		B309D13D25EF119E00A2AADF /* Starscream.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B309D11125EF107F00A2AADF /* Starscream.framework */; };
 		B309D1D625F020B300A2AADF /* Message.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D1D525F020B300A2AADF /* Message.swift */; };
 		B309D1DB25F020D400A2AADF /* Method.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D1DA25F020D400A2AADF /* Method.swift */; };
@@ -197,6 +198,7 @@
 		EE86693A62374741B26131B1 /* PushWhenActiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D782FEEDDED406F80AE6143 /* PushWhenActiveTests.swift */; };
 		F1A5B00C0100000000000A01 /* MOSCalculatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A5B00D0100000000000A01 /* MOSCalculatorTests.swift */; };
 		F2CA11010000000000000001 /* CallReportV2.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2CA11020000000000000001 /* CallReportV2.swift */; };
+		F2CA11030000000000000001 /* IncomingPushIdStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2CA11040000000000000001 /* IncomingPushIdStore.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -383,6 +385,7 @@
 		AA00BEEF2F8E000100000002 /* CallInboundAnswerStatsReporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallInboundAnswerStatsReporterTests.swift; sourceTree = "<group>"; };
 		AA00FF002F3E000100000001 /* CallReportCollectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportCollectorTests.swift; sourceTree = "<group>"; };
 		AA0118010000000000000000 /* PushPendingCallEndedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushPendingCallEndedTests.swift; sourceTree = "<group>"; };
+		AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncomingPushIdStoreTests.swift; sourceTree = "<group>"; };
 		B187B019200FB14E90B2870B /* Pods-TelnyxWebRTCDemo.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-TelnyxWebRTCDemo.debug.xcconfig"; path = "Target Support Files/Pods-TelnyxWebRTCDemo/Pods-TelnyxWebRTCDemo.debug.xcconfig"; sourceTree = "<group>"; };
 		B309D11125EF107F00A2AADF /* Starscream.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = Starscream.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		B309D1D525F020B300A2AADF /* Message.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Message.swift; sourceTree = "<group>"; };
@@ -447,6 +450,7 @@
 		E7093B5C121C75A78285BA1B /* Pods-TelnyxRTCTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-TelnyxRTCTests.release.xcconfig"; path = "Target Support Files/Pods-TelnyxRTCTests/Pods-TelnyxRTCTests.release.xcconfig"; sourceTree = "<group>"; };
 		F1A5B00D0100000000000A01 /* MOSCalculatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MOSCalculatorTests.swift; sourceTree = "<group>"; };
 		F2CA11020000000000000001 /* CallReportV2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Observability/CallReportV2.swift; sourceTree = "<group>"; };
+		F2CA11040000000000000001 /* IncomingPushIdStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Observability/IncomingPushIdStore.swift; sourceTree = "<group>"; };
 		FD61A0D3085C477AB1B14626A82449EA /* ICERestartMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICERestartMessage.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -837,6 +841,7 @@
 				B3AF248925EE7C0D0062EDA9 /* Services */,
 				020E964F3C1F4B612F677321 /* Security */,
 				F2CA11020000000000000001 /* CallReportV2.swift */,
+				F2CA11040000000000000001 /* IncomingPushIdStore.swift */,
 				B368BEE025EDDC7D0032AE52 /* TxClient.swift */,
 				B3AF247F25EE7B1F0062EDA9 /* TxClientDelegate.swift */,
 				B3AF248325EE7B6A0062EDA9 /* InternalConfig.swift */,
@@ -892,6 +897,7 @@
 				AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */,
 				AA0001002F3E0006000000C0 /* CallReportV2IngressOverflowTests.swift */,
 				AA0118010000000000000000 /* PushPendingCallEndedTests.swift */,
+				AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */,
 			);
 			path = WebRTC;
 			sourceTree = "<group>";
@@ -1294,6 +1300,7 @@
 				99B6DFF82CF522140010CA96 /* WebRTCStatsEvent.swift in Sources */,
 				B32AE8B326CD4F9200C7C6F4 /* TxServerConfiguration.swift in Sources */,
 				F2CA11010000000000000001 /* CallReportV2.swift in Sources */,
+				F2CA11030000000000000001 /* IncomingPushIdStore.swift in Sources */,
 				B368BEE125EDDC7D0032AE52 /* TxClient.swift in Sources */,
 				D10100000000000000000001 /* SignalingHealthMonitor.swift in Sources */,
 				9925169E2EB00952007B0085 /* SdpUtils.swift in Sources */,
@@ -1389,6 +1396,7 @@
 				AA0001002F3E0005000000C1 /* CallReportV2ErrorEventsTests.swift in Sources */,
 				AA0001002F3E0006000000C1 /* CallReportV2IngressOverflowTests.swift in Sources */,
 				AA0118010000000000000001 /* PushPendingCallEndedTests.swift in Sources */,
+				AA0119010000000000000001 /* IncomingPushIdStoreTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

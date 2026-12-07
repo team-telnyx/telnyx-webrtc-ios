@@ -19,6 +19,21 @@ enum PushCallUUIDResolver {
         }
     }
 
+    /// What the integration genuinely observed the push to be about; the SDK records
+    /// only this message kind and never guesses one. The cleanup alerts map to their
+    /// kinds so the SDK can correlate the delivery with the earlier incoming-call push.
+    static func pushMessageKind(forPayload payload: [String: Any]) -> String? {
+        let alert = (payload["aps"] as? [String: Any])?["alert"] as? String
+        switch alert {
+        case "Missed call!":
+            return "missed_call"
+        case "Answered Elsewhere":
+            return "answered_elsewhere"
+        default:
+            return nil
+        }
+    }
+
     static func uuid(
         from metadata: [String: Any]?,
         fallbackUUID: () -> UUID = { UUID() },

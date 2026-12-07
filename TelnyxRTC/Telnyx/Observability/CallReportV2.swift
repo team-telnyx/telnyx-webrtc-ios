@@ -66,6 +66,23 @@ internal enum NativeV2PushObservation {
         return object
     }
 
+    /// Merges the correlation with the earlier `incoming_call` delivery of the same
+    /// call into the `extra` object: host-provided keys are preserved and
+    /// `extra.incoming_push_id` is added only when the correlation is genuinely known.
+    /// The result is re-serialized for the typed facade, which applies the same
+    /// object-only acceptance as any host-provided `extra`.
+    static func extraJsonWithIncomingPushId(_ incomingPushId: String?, hostExtraJson: String?) -> String? {
+        var extra = parsedExtra(hostExtraJson) ?? [:]
+        if let incomingPushId = incomingPushId, !incomingPushId.isEmpty {
+            extra["incoming_push_id"] = incomingPushId
+        }
+        guard !extra.isEmpty,
+              JSONSerialization.isValidJSONObject(extra),
+              let data = try? JSONSerialization.data(withJSONObject: extra),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return json
+    }
+
     /// Freezes a payload dictionary into an immutable JSON string at the facade
     /// boundary, before any buffering or queueing, so no mutable Foundation dictionary
     /// crosses threads or is retained. Unrepresentable payloads yield nil and the

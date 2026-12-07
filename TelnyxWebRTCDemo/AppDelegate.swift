@@ -198,9 +198,13 @@ extension AppDelegate: PKPushRegistryDelegate {
     }
 
     func handleVoIPPushNotification(payload: PKPushPayload) {
+        // The observed message kind keeps the SDK from guessing: the incoming_call
+        // receipt records its push_id for correlation, the cleanup delivery reports
+        // its own kind so its observations can carry extra.incoming_push_id.
+        let messageKind = PushCallUUIDResolver.pushMessageKind(forPayload: payload.dictionaryPayload)
         if let metadata = payload.dictionaryPayload["metadata"] as? [String: Any],
            let callId = metadata["call_id"] as? String, let uuid = UUID(uuidString: callId) {
-            telnyxClient?.reportVoIPPushReceived(callId: uuid)
+            telnyxClient?.reportVoIPPushReceived(callId: uuid, messageKind: messageKind)
         }
         // Check if this notification should dismiss an existing CallKit call.
         if let aps = payload.dictionaryPayload["aps"] as? [String: Any],

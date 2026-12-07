@@ -189,6 +189,12 @@ public class TxClient: ScopedSDKLogSource {
               ProcessInfo.processInfo.systemUptime - receipt.at <= Self.v2ReceiptPushReuseWindow else { return nil }
         return receipt.id
     }
+    /// call_id -> incoming_call push_id correlation store. The cleanup delivery
+    /// (missed_call / answered_elsewhere push) reads it to attach
+    /// `extra.incoming_push_id` to its own observations.
+    internal var incomingPushIdStore: IncomingPushIdStore = .shared
+    /// Test seam exposing the client's own V2 report for payload assertions.
+    internal var callReportV2ForTesting: CallReportV2 { callReportV2 }
 
     /// Record the actual PushKit callback, separately from SDK metadata processing.
     /// Call this only from the app's incoming VoIP push callback; do not pass payload contents.
@@ -237,12 +243,26 @@ public class TxClient: ScopedSDKLogSource {
         // Integration correlation when given, else an SDK-minted id for this delivery.
         let receiptPushId = pushId.flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString.lowercased()
         v2ReceiptPush = (receiptPushId, ProcessInfo.processInfo.systemUptime)
+        // The observed kind decides the delivery role: an incoming_call receipt remembers
+        // its push_id for the later cleanup delivery, while the cleanup delivery itself
+        // carries the remembered correlation as extra.incoming_push_id.
+        let observedKind = messageKind.flatMap { $0.isEmpty ? nil : $0 } ?? "incoming_call"
+        let pushCallId = callId.uuidString.lowercased()
+        if observedKind == "incoming_call" {
+            incomingPushIdStore.rememberIncomingPushId(callId: pushCallId, pushId: receiptPushId)
+        }
+        var correlationJson = extraJson
+        if observedKind == "missed_call" || observedKind == "answered_elsewhere" {
+            correlationJson = NativeV2PushObservation.extraJsonWithIncomingPushId(
+                incomingPushIdStore.incomingPushId(forCallId: pushCallId),
+                hostExtraJson: extraJson)
+        }
         callReportV2.nativePushEvent("push_notification", payload: NativeV2PushPayloads.pushNotification(
             stage: "received", observationSource: "os_callback",
             push: Self.completeVoIPPushContext(pushId: receiptPushId, provider: provider,
                                                channel: channel, messageKind: messageKind),
             observationId: NativeV2PushObservation.newObservationId()),
-            timestamp: timestamp, extraJson: extraJson)
+            timestamp: timestamp, extraJson: correlationJson)
     }
 
     private func reportPushReceipt(callId: UUID, timestamp: String) {
@@ -1795,9 +1815,15 @@ public class TxClient: ScopedSDKLogSource {
                                                       sipCode: CauseCode.ORIGINATOR_CANCEL.rawValue,
                                                       sipReason: "Request Terminated")
         }
-        callReportV2.nativeFact("notification_action", fields: ["action": "end",
-                                                                "call_id": callId.uuidString.lowercased(),
-                                                                "source_callback": "push_missed_call"])
+        var factFields: [String: Any] = ["action": "end",
+                                         "call_id": callId.uuidString.lowercased(),
+                                         "source_callback": "push_missed_call"]
+        // The cleanup delivery keeps its own push_id; the correlation with the earlier
+        // incoming_call delivery of the same call is carried in `extra` when known.
+        if let incomingPushId = incomingPushIdStore.incomingPushId(forCallId: callId.uuidString.lowercased()) {
+            factFields["extra"] = ["incoming_push_id": incomingPushId]
+        }
+        callReportV2.nativeFact("notification_action", fields: factFields)
         guard let call = call(forSocketCallId: callId) else {
             Logger.log.scoped(self).i(message: "TxClient:: reportPushCallEnded - no call found for \(callId)")
             return
@@ -2522,7 +2548,12 @@ extension TxClient {
         callReportV2.configure(txConfig, environment: serverConfiguration.environment == .production ? "production" : "development")
         v2PushOrigin = pushOrigin
         v2PushCallId = (pushMetaData["call_id"] as? String).flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
-        if let callId = v2PushCallId, let origin = v2PushOrigin { callReportV2.emitPushReceipts(callId: callId, originId: origin) }
+        if let callId = v2PushCallId, let origin = v2PushOrigin {
+            callReportV2.emitPushReceipts(callId: callId, originId: origin)
+            // This delivery is the incoming_call push the host processed; remember its
+            // push_id so the later cleanup delivery can reference it.
+            incomingPushIdStore.rememberIncomingPushId(callId: callId, pushId: origin)
+        }
         var v2Fields: [String: Any] = [:]
         v2Fields["call_id"] = v2PushCallId; v2Fields["origin_id"] = v2PushOrigin
         callReportV2.nativeFact("push_metadata_processed", fields: v2Fields)
