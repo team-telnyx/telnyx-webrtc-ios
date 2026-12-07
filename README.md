@@ -1309,15 +1309,16 @@ Questions? Comments? Building something rad? <a href="https://joinslack.telnyx.c
 
 The SDK consumes the published `TelnyxSharedModule` 0.2.4 release (CocoaPods and
 SwiftPM) for Call Report V2. V1 call reports stay independent and the existing
-iOS 12 deployment target is unchanged. V2 runs on iOS 13+ only and is off by
-default: opt in with `TxConfig.enableCallReportsV2 = true`. The shared runtime is
+iOS 12 deployment target is unchanged. V2 runs on iOS 13+ only and is enabled by
+default alongside V1 call reports: set `TxConfig.enableCallReportsV2 = false` to
+opt out. The shared runtime is
 requested with the protobuf wire format explicitly. `TELNYX_KMP_LOCAL=1` opts a
 development checkout into a locally built `LocalArtifacts` XCFramework instead of
 the published release.
 
 ```swift
 var config = TxConfig(sipUser: "your-user", password: "your-password")
-config.enableCallReportsV2 = true
+config.enableCallReportsV2 = false // Optional opt-out; V2 is on by default.
 // Development-only local capture; false permits the real telemetry sender.
 config.captureCallReportsV2Only = true
 try client.connect(txConfig: config)

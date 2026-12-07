@@ -67,9 +67,10 @@ extension TelnyxRTCMulticallTests {
         //First we need to login before creating the calls
         expectation = expectation(description: "loginTest")
 
-        let txConfig = TxConfig(sipUser: TestConstants.sipUser,
+        var txConfig = TxConfig(sipUser: TestConstants.sipUser,
                                 password: TestConstants.sipPassword,
                                 logLevel: .info)
+        txConfig.enableCallReportsV2 = false
 
         let error: Error? = self.connectAndReturnError(txConfig: txConfig)
         XCTAssertNil(error) // We shouldn't get any error here

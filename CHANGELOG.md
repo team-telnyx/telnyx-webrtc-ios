@@ -4,7 +4,7 @@
 
 ### Added
 - **Report a Push-Ended CallKit Call**: Added `TxClient.reportPushCallEnded(callId:reason:)`. Hosts should call it when a `Missed call!` / `Answered Elsewhere` VoIP push ends a CallKit call the SDK still tracks, because CallKit's `reportCall(with:endedAt:reason:)` produces no provider delegate callback. The SDK terminalizes the call through its single idempotent end path, so Call Report V2 emits exactly one `call_ended` with `answered=false` and a cancelled-before-answer classification, the call state reaches DONE, and the app receives the single DONE/`onRemoteCallEnded` pair. Unknown call IDs, repeated calls, and calls already ended locally or by the server are no-ops. The demo app reports the missed-call push through the new API.
-- **Published Call Report V2 Runtime**: The SDK now consumes the published `TelnyxSharedModule` 0.2.4 (CocoaPods and SwiftPM) instead of a local-only `LocalArtifacts` XCFramework, and requests the shared runtime's protobuf wire format explicitly. `TELNYX_KMP_LOCAL=1` still opts a development checkout into the locally built framework. `TxConfig.enableCallReportsV2` now defaults to `false`, so Call Report V2 stays off until the host opts in; V1 call reports are unchanged.
+- **Published Call Report V2 Runtime**: The SDK now consumes the published `TelnyxSharedModule` 0.2.4 (CocoaPods and SwiftPM) instead of a local-only `LocalArtifacts` XCFramework, and requests the shared runtime's protobuf wire format explicitly. `TELNYX_KMP_LOCAL=1` still opts a development checkout into the locally built framework. `TxConfig.enableCallReportsV2` is enabled by default alongside V1 call reports; set it to `false` to opt out.
 
 ## [4.2.4](https://github.com/team-telnyx/telnyx-webrtc-ios/releases/tag/4.2.4) (2026-11-12)
 

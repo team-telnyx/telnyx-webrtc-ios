@@ -50,7 +50,8 @@ class TxClientPingAuthTests: XCTestCase {
     /// After push flow setup, the gateway is still NOREG (login hasn't happened).
     /// PING messages should be ignored until the user answers and login completes.
     func testPingIgnoredDuringPushFlowBeforeAuth() throws {
-        let txConfig = TxConfig(sipUser: "test_user", password: "test_password")
+        var txConfig = TxConfig(sipUser: "test_user", password: "test_password")
+        txConfig.enableCallReportsV2 = false
         let serverConfig = TxServerConfiguration()
         let pushMetaData: [String: Any] = [
             "voice_sdk_id": "test-sdk-id",
@@ -79,7 +80,8 @@ class TxClientPingAuthTests: XCTestCase {
         {"jsonrpc":"2.0","voice_sdk_id":"stale-sdk-id","result":{"params":{"state":"REGED"}}}
         """)
 
-        let txConfig = TxConfig(sipUser: "test_user", password: "test_password")
+        var txConfig = TxConfig(sipUser: "test_user", password: "test_password")
+        txConfig.enableCallReportsV2 = false
         let serverConfiguration = TxServerConfiguration(
             pushMetaData: [
                 "voice_sdk_id": "fresh-push-sdk-id",
@@ -379,7 +381,8 @@ class TxClientPingAuthTests: XCTestCase {
     }
 
     private func startPushFlow(callId: UUID) throws {
-        let txConfig = TxConfig(sipUser: "test_user", password: "test_password")
+        var txConfig = TxConfig(sipUser: "test_user", password: "test_password")
+        txConfig.enableCallReportsV2 = false
         let serverConfig = TxServerConfiguration()
         let pushMetaData: [String: Any] = [
             "voice_sdk_id": "test-sdk-id",

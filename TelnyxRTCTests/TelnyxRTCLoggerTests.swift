@@ -61,10 +61,11 @@ extension TelnyxRTCMLoggerTests {
     func testCustomLogger() {
         expectation = expectation(description: "customLoger")
         self.customLogger = MyCustomTestLogger(expectation: expectation)
-        let txConfig = TxConfig(sipUser: TestConstants.sipUser,
+        var txConfig = TxConfig(sipUser: TestConstants.sipUser,
                                 password: TestConstants.sipPassword,
                                 logLevel: .all,
                                 customLogger: self.customLogger)
+        txConfig.enableCallReportsV2 = false
         
         let error: Error? = self.connectAndReturnError(txConfig: txConfig)
         XCTAssertNil(error) // We shouldn't get any error here
