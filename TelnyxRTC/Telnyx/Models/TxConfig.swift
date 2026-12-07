@@ -20,7 +20,7 @@ public struct TxConfig {
     /// After this period, if a call hasn't successfully reconnected, it will be terminated.
     public static let DEFAULT_TIMEOUT = 60.0
 
-    /// Opt in to Call Report V2 telemetry. Enabled by default alongside V1 call
+    /// Call Report V2 telemetry. Enabled by default alongside V1 call
     /// reports; set `false` to opt out of the V2 call report collection and upload
     /// through the shared module.
     public var enableCallReportsV2: Bool = true
