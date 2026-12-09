@@ -9,7 +9,7 @@
 /* Begin PBXBuildFile section */
 		0868F4960D5975B4921CD230 /* Starscream in Frameworks */ = {isa = PBXBuildFile; productRef = 9A81CEDB45F0CFA46BD870FC /* Starscream */; };
 		08CEDE167BCA6C1F60734463 /* FirebaseAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = 37382ACCA72D9155D769DFAC /* FirebaseAnalytics */; };
-		15ACF14EC5C5545AF38EB617 /* telnyx-webrtc-ios in Frameworks */ = {isa = PBXBuildFile; productRef = 7D5143F758F1245A2597A150 /* telnyx-webrtc-ios */; };
+		15ACF14EC5C5545AF38EB617 /* telnyx-webrtc-ios in Frameworks */ = {isa = PBXBuildFile; productRef = AA0F10DE0000000000000005 /* telnyx-webrtc-ios */; };
 		3B0F56CB2C7F15830011A48A /* StatsMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B0F56CA2C7F15830011A48A /* StatsMessage.swift */; };
 		3B1B4D132E2532B800A5DD2D /* RegionIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B1B4D102E2532B800A5DD2D /* RegionIntegrationTests.swift */; };
 		3B1B4D142E2532B800A5DD2D /* RegionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B1B4D112E2532B800A5DD2D /* RegionTests.swift */; };
@@ -1021,7 +1021,7 @@
 			);
 			name = TelnyxWebRTCDemo;
 			packageProductDependencies = (
-				7D5143F758F1245A2597A150 /* telnyx-webrtc-ios */,
+				AA0F10DE0000000000000005 /* telnyx-webrtc-ios */,
 				C99FAA67F1B933B6CD2237FD /* FirebaseCore */,
 				37382ACCA72D9155D769DFAC /* FirebaseAnalytics */,
 				F3BD7015BF4AC82B57E64F3B /* Reachability */,
@@ -1065,12 +1065,11 @@
 			);
 			mainGroup = B368BEB625EDDB610032AE52;
 			packageReferences = (
-				8A910A0B70683A95409468E1 /* XCRemoteSwiftPackageReference "telnyx-webrtc-ios" */,
+				AA0F10DE0000000000000004 /* XCLocalSwiftPackageReference "telnyx-webrtc-ios" */,
 				F298DFE6672D0F208BE55F99 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
 				AC96B0B621F15AFE8E4E4680 /* XCRemoteSwiftPackageReference "Reachability.swift" */,
 				1322F878AD99DCC76EC337BE /* XCRemoteSwiftPackageReference "Starscream" */,
 				5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "WebRTC" */,
-				AA0F10DE0000000000000002 /* XCRemoteSwiftPackageReference "telnyx-shared-module" */,
 			);
 			productRefGroup = B368BEC125EDDB610032AE52 /* Products */;
 			projectDirPath = "";
@@ -1761,22 +1760,6 @@
 				minimumVersion = 150.0.0;
 			};
 		};
-		8A910A0B70683A95409468E1 /* XCRemoteSwiftPackageReference "telnyx-webrtc-ios" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/team-telnyx/telnyx-webrtc-ios.git";
-			requirement = {
-				kind = exactVersion;
-				version = 4.2.4;
-			};
-		};
-		AA0F10DE0000000000000002 /* XCRemoteSwiftPackageReference "telnyx-shared-module" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/team-telnyx/telnyx-shared-module.git";
-			requirement = {
-				kind = exactVersion;
-				version = 0.2.8;
-			};
-		};
 		AC96B0B621F15AFE8E4E4680 /* XCRemoteSwiftPackageReference "Reachability.swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/ashleymills/Reachability.swift.git";
@@ -1795,6 +1778,13 @@
 		};
 /* End XCRemoteSwiftPackageReference section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		AA0F10DE0000000000000004 /* XCLocalSwiftPackageReference "telnyx-webrtc-ios" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ".";
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		37382ACCA72D9155D769DFAC /* FirebaseAnalytics */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -1803,7 +1793,7 @@
 		};
 		AA0F10DE0000000000000001 /* TelnyxSharedModule */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = AA0F10DE0000000000000002 /* XCRemoteSwiftPackageReference "telnyx-shared-module" */;
+			package = AA0F10DE0000000000000004 /* XCLocalSwiftPackageReference "telnyx-webrtc-ios" */;
 			productName = TelnyxSharedModule;
 		};
 		50F1DD89B7257240D9BEE44B /* WebRTC */ = {
@@ -1811,9 +1801,9 @@
 			package = 5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "WebRTC" */;
 			productName = WebRTC;
 		};
-		7D5143F758F1245A2597A150 /* telnyx-webrtc-ios */ = {
+		AA0F10DE0000000000000005 /* telnyx-webrtc-ios */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 8A910A0B70683A95409468E1 /* XCRemoteSwiftPackageReference "telnyx-webrtc-ios" */;
+			package = AA0F10DE0000000000000004 /* XCLocalSwiftPackageReference "telnyx-webrtc-ios" */;
 			productName = "telnyx-webrtc-ios";
 		};
 		9A81CEDB45F0CFA46BD870FC /* Starscream */ = {

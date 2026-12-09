@@ -22,6 +22,9 @@ let package = Package(
         .library(
             name: "telnyx-webrtc-ios",
             targets: ["TelnyxRTC"]),
+        .library(
+            name: "TelnyxSharedModule",
+            targets: ["TelnyxSharedModule"]),
     ],
     dependencies: [
         .package(url: "https://github.com/daltoniam/Starscream.git", from: "4.0.8"),
