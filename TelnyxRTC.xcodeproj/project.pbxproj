@@ -128,6 +128,7 @@
 		AA0001002F3E0004000000C1 /* CallReportV2TerminationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */; };
 		AA0001002F3E0005000000C1 /* CallReportV2ErrorEventsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */; };
 		AA0001002F3E0006000000C1 /* CallReportV2IngressOverflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0006000000C0 /* CallReportV2IngressOverflowTests.swift */; };
+		AA0001002F3E0007000000C1 /* CallReportV2CallTimingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0007000000C0 /* CallReportV2CallTimingsTests.swift */; };
 		AA0118010000000000000001 /* PushPendingCallEndedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0118010000000000000000 /* PushPendingCallEndedTests.swift */; };
 		AA0119010000000000000001 /* IncomingPushIdStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */; };
 		F2CA11010000000000000001 /* CallReportV2.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2CA11020000000000000001 /* CallReportV2.swift */; };
@@ -359,6 +360,7 @@
 		AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2TerminationTests.swift; sourceTree = "<group>"; };
 		AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2ErrorEventsTests.swift; sourceTree = "<group>"; };
 		AA0001002F3E0006000000C0 /* CallReportV2IngressOverflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2IngressOverflowTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0007000000C0 /* CallReportV2CallTimingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2CallTimingsTests.swift; sourceTree = "<group>"; };
 		AA0118010000000000000000 /* PushPendingCallEndedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushPendingCallEndedTests.swift; sourceTree = "<group>"; };
 		AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncomingPushIdStoreTests.swift; sourceTree = "<group>"; };
 		F2CA11020000000000000001 /* CallReportV2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Observability/CallReportV2.swift; sourceTree = "<group>"; };
@@ -858,6 +860,7 @@
 				AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */,
 				AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */,
 				AA0001002F3E0006000000C0 /* CallReportV2IngressOverflowTests.swift */,
+				AA0001002F3E0007000000C0 /* CallReportV2CallTimingsTests.swift */,
 				AA0118010000000000000000 /* PushPendingCallEndedTests.swift */,
 				AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */,
 				AA0006812F3E000100000003 /* TelnyxCallTimingRecorderTests.swift */,
@@ -1257,6 +1260,7 @@
 				AA0001002F3E0004000000C1 /* CallReportV2TerminationTests.swift in Sources */,
 				AA0001002F3E0005000000C1 /* CallReportV2ErrorEventsTests.swift in Sources */,
 				AA0001002F3E0006000000C1 /* CallReportV2IngressOverflowTests.swift in Sources */,
+				AA0001002F3E0007000000C1 /* CallReportV2CallTimingsTests.swift in Sources */,
 				AA0118010000000000000001 /* PushPendingCallEndedTests.swift in Sources */,
 				AA0119010000000000000001 /* IncomingPushIdStoreTests.swift in Sources */,
 				A28400022F84000000000001 /* TurnServerConfigurationTests.swift in Sources */,

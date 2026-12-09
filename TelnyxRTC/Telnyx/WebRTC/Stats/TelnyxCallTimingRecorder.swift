@@ -29,6 +29,7 @@ enum CallTimingMilestone {
     case remoteSdpSet
     case iceGatheringComplete
     case iceConnected
+    case firstRemoteTrack
     case dtlsConnected
     case callAnsweredByRemote
     case callActive

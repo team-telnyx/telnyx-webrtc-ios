@@ -2180,7 +2180,7 @@ private final class NativeV2Call {
             sdp_sent_ms: t[.inviteSent] ?? t[.answerSent], first_ice_candidate_ms: t[.firstIceCandidate],
             first_srflx_or_relay_candidate_ms: t[.firstSrflxRelayCandidate], all_ice_candidates_gathered_ms: t[.iceGatheringComplete],
             remote_ringing_ms: t[.remoteRinging], early_media_ms: t[.earlyMedia], remote_answered_ms: t[.callAnsweredByRemote],
-            first_remote_track_ms: nil, remote_description_applied_ms: t[.remoteSdpSet], call_active_ms: t[.callActive],
+            first_remote_track_ms: t[.firstRemoteTrack], remote_description_applied_ms: t[.remoteSdpSet], call_active_ms: t[.callActive],
             ice_connected_ms: t[.iceConnected], dtls_connected_ms: t[.dtlsConnected], first_packet_received_ms: nil,
             extra: nil)), call: self, timestamp: timestamp, done: done)
     }

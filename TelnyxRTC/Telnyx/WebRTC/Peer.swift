@@ -961,6 +961,15 @@ extension Peer : RTCPeerConnectionDelegate {
         }
     }
 
+    /// Unified-plan remote track arrival (the `ontrack` counterpart): the first remote
+    /// audio receiver anchors the call-timings `first_remote_track_ms` milestone. The
+    /// SDK's remote stream handling stays on the legacy stream callbacks.
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        if rtpReceiver.track?.kind == "audio" {
+            timingRecorder?.record(.firstRemoteTrack)
+        }
+    }
+
     func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
         onNegotiationNeeded?()
         onNegotiationNeededForLog?()
@@ -1001,7 +1010,10 @@ extension Peer : RTCPeerConnectionDelegate {
         onPeerConnectionStateChange?(newState)
         onPeerConnectionStateChangeForLog?(newState)
         // The peer connection only reports connected once ICE and DTLS are both connected.
+        // The ICE-state callback can trail the aggregated state on iOS, so record the ICE
+        // milestone here as well; the recorder keeps whichever was recorded first.
         if newState == .connected {
+            timingRecorder?.record(.iceConnected)
             timingRecorder?.record(.dtlsConnected)
         }
         Logger.log.scoped(self).i(message: "Peer:: connection didChange peer connection state: [\(newState.telnyx_to_string().uppercased())]")
