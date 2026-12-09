@@ -409,11 +409,23 @@ public class TxClient {
 
         networkMonitor.cellularRadioMonitor.onObservation = { [weak self] context in
             Logger.log.i(message: "[CELLULAR-RADIO] \(context)")
+            guard let self = self else { return }
+            let radioGeneration = self.networkMonitor.cellularRadioMonitor.recoveryGeneration
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 for call in self.calls.values {
                     call.recordCellularRadioObservation(context)
                 }
+                let kind = context["kind"] as? String
+                guard kind == "radioTechnologyChanged" || kind == "dataServiceChanged",
+                      self.networkMonitor.cellularRadioMonitor.canRecover(generation: radioGeneration),
+                      self.calls.values.contains(where: { $0.callState == .ACTIVE || $0.callState == .HELD }),
+                      !self.calls.values.contains(where: {
+                          if case .RECONNECTING = $0.callState { return true }
+                          return false
+                      }) else { return }
+                self.signalingHealthMonitor.networkPathDidChange()
+                self.reconnectClient()
             }
         }
 

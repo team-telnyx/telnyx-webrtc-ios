@@ -2,7 +2,7 @@ import Foundation
 import CoreTelephony
 
 /// Observes the data subscription's reported radio technology, not physical cell identity.
-/// All state and callbacks are serialized by the lock; no radio event drives recovery.
+/// All observation state and callbacks are serialized by the lock.
 final class CellularRadioMonitor: NSObject {
     struct Sample {
         let service: String?
@@ -14,6 +14,7 @@ final class CellularRadioMonitor: NSObject {
     private let sampleProvider: (() -> Sample)?
     private var telephony: CTTelephonyNetworkInfo?
     private var observer: NSObjectProtocol?
+    private var generation: UInt = 0
     private var started = false
     private var isCellular = false
     private var previous: Sample?
@@ -44,6 +45,7 @@ final class CellularRadioMonitor: NSObject {
     func stop() {
         lock.lock()
         defer { lock.unlock() }
+        generation &+= 1
         started = false
         if let observer = observer { notificationCenter.removeObserver(observer) }
         observer = nil
@@ -61,10 +63,23 @@ final class CellularRadioMonitor: NSObject {
         defer { lock.unlock() }
         self.isCellular = isCellular
         if !isCellular {
+            generation &+= 1
             previous = nil
             lastWasUnavailable = false
         }
         observe()
+    }
+
+    var recoveryGeneration: UInt {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    func canRecover(generation: UInt) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return started && isCellular && self.generation == generation
     }
 
     private func observe() {
