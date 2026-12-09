@@ -292,6 +292,89 @@ class CallTimingsReportTests: XCTestCase {
         } ?? false)
     }
 
+    private func radioRecoveryFixture(state: CallState = .ACTIVE) -> (TxClient, Call) {
+        let client = TxClient()
+        client.networkMonitor.onNetworkStateChange = nil
+        client.networkMonitor.stopMonitoring()
+        drainRadioEvents()
+        let call = makeInboundCall()
+        client.calls[call.callInfo!.callId] = call
+        call.updateCallState(callState: state)
+        client.networkMonitor.cellularRadioMonitor.start()
+        client.networkMonitor.cellularRadioMonitor.updatePath(isCellular: true)
+        return (client, call)
+    }
+
+    private func drainRadioEvents() {
+        let drained = expectation(description: "radio events handled on main")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
+    }
+
+    func testRadioTechnologyChangeStartsExistingReconnectPath() {
+        let (client, call) = radioRecoveryFixture()
+        client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": "radioTechnologyChanged"])
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .RECONNECTING(reason: .networkSwitch))
+    }
+
+    func testDataSubscriptionChangeRecoversHeldCall() {
+        let (client, call) = radioRecoveryFixture(state: .HELD)
+        client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": "dataServiceChanged"])
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .RECONNECTING(reason: .networkSwitch))
+    }
+
+    func testBaselineAndUnavailableDoNotReconnect() {
+        let (client, call) = radioRecoveryFixture()
+        for kind in ["baseline", "unavailable"] {
+            client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": kind])
+        }
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .ACTIVE)
+    }
+
+    func testQueuedRadioChangeIsDiscardedAfterLeavingCellularAndReturning() {
+        let (client, call) = radioRecoveryFixture()
+        let radio = client.networkMonitor.cellularRadioMonitor
+        radio.onObservation?(["kind": "radioTechnologyChanged"])
+        radio.updatePath(isCellular: false)
+        radio.updatePath(isCellular: true)
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .ACTIVE)
+    }
+
+    func testQueuedRadioChangeIsDiscardedAfterMonitoringRestart() {
+        let (client, call) = radioRecoveryFixture()
+        let radio = client.networkMonitor.cellularRadioMonitor
+        radio.onObservation?(["kind": "radioTechnologyChanged"])
+        radio.stop()
+        radio.start()
+        radio.updatePath(isCellular: true)
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .ACTIVE)
+    }
+
+    func testRadioChangeDoesNotReconnectRingingCall() {
+        let (client, call) = radioRecoveryFixture(state: .RINGING)
+        client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": "radioTechnologyChanged"])
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .RINGING)
+    }
+
+    func testAdditionalRadioChangesDoNotRestartInProgressRecovery() {
+        let (client, call) = radioRecoveryFixture()
+        let radio = client.networkMonitor.cellularRadioMonitor
+        radio.onObservation?(["kind": "radioTechnologyChanged"])
+        radio.onObservation?(["kind": "dataServiceChanged"])
+        drainRadioEvents()
+        let reconnectEntries = call.callReportCollector?.getLogs().filter {
+            $0.message == "Call state changed" && String(describing: $0.context).lowercased().contains("reconnecting")
+        } ?? []
+        XCTAssertEqual(call.callState, .RECONNECTING(reason: .networkSwitch))
+        XCTAssertEqual(reconnectEntries.count, 1)
+    }
+
     func testInboundCallAddsCallTimingsBlockWhenActiveAndDtlsConnected() {
         let call = makeInboundCall()
 
