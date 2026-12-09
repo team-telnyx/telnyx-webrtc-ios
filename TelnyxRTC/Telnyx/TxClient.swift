@@ -2949,6 +2949,7 @@ extension TxClient : SocketDelegate {
                 Logger.log.scoped(self).i(message: "Reconnect TimeOut : after \(self.txConfig?.reconnectTimeout ?? TxConfig.DEFAULT_TIMEOUT) secs")
                 
                 self.reconnectTimeoutTimer = nil
+                let generation = self.connectionGeneration
                 self.updateActiveCallsState(callState: CallState.DONE(reason: nil))
                 guard self.connectionGeneration == generation else { return }
                 self.disconnect()
