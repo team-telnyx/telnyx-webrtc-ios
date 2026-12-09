@@ -1259,8 +1259,8 @@ Questions? Comments? Building something rad? <a href="https://joinslack.telnyx.c
 
 ### Call Report V2
 
-The SDK consumes the published `TelnyxSharedModule` 0.2.4 release (CocoaPods and
-SwiftPM) for Call Report V2. V1 call reports stay independent and the existing
+The SDK consumes the published `TelnyxSharedModule` 0.2.8 release (Swift Package
+Manager) for Call Report V2. V1 call reports stay independent and the existing
 iOS 12 deployment target is unchanged. V2 runs on iOS 13+ only and is enabled by
 default alongside V1 call reports: set `TxConfig.enableCallReportsV2 = false` to
 opt out. The shared runtime is
