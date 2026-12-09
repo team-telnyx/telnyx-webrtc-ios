@@ -46,6 +46,10 @@ final class CallReportV2ErrorEventsTests: XCTestCase {
     }
 
     #if canImport(TelnyxSharedModule)
+    /// The coded error event reaches the capture: the owner queue must drain (the
+    /// drain hook is the real completion signal for every queued observation) before
+    /// the frames snapshot, and the assertions run on the test thread after the wait
+    /// so a slow runner can never attribute this test's failures to a later test.
     func testErrorEventCarriesCodedInfo() {
         var config = TxConfig(sipUser: "probe", password: "not-a-real-password")
         config.enableCallReportsV2 = true
@@ -53,17 +57,27 @@ final class CallReportV2ErrorEventsTests: XCTestCase {
         let report = CallReportV2()
         report.configure(config, environment: "development")
         report.error(TxError.callFailed(reason: .reconnectFailed), isFatal: true)
+        let drained = expectation(description: "owner queue drained")
+        report.whenDrainedForTesting { drained.fulfill() }
+        wait(for: [drained], timeout: 30)
+        var events: [[String: Any]] = []
+        let lock = NSLock()
         let expectation = expectation(description: "captured error event")
         report.capturedFrames { frames in
-            let events = self.decode(frames)
-            let errorEvent = events.first { $0["name"] as? String == "error" }?["payload"] as? [String: Any]
-            let info = errorEvent?["error"] as? [String: Any]
-            XCTAssertEqual(info?["name"] as? String, "TxError")
-            XCTAssertEqual(info?["code"] as? String, "44000")
-            XCTAssertEqual((errorEvent?["is_fatal"] as? NSNumber)?.boolValue, true)
+            lock.lock()
+            events = self.decode(frames)
+            lock.unlock()
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 5)
+        wait(for: [expectation], timeout: 10)
+        lock.lock()
+        let decoded = events
+        lock.unlock()
+        let errorEvent = decoded.first { $0["name"] as? String == "error" }?["payload"] as? [String: Any]
+        let info = errorEvent?["error"] as? [String: Any]
+        XCTAssertEqual(info?["name"] as? String, "TxError")
+        XCTAssertEqual(info?["code"] as? String, "44000")
+        XCTAssertEqual((errorEvent?["is_fatal"] as? NSNumber)?.boolValue, true)
     }
     #endif
 }

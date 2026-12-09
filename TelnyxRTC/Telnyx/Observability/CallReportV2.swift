@@ -536,6 +536,26 @@ internal final class CallReportV2 {
         if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.enqueueTestBarrier(release) }
         #endif
     }
+    /// Test-only trivial operation on the live owner: occupies the bounded queue
+    /// without a runtime round trip, so a test can fill it to the cap cheaply.
+    internal func enqueueNoOpForTesting() {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.enqueueNoOpForTesting() }
+        #endif
+    }
+    /// Test-only drain completion on the live owner: the completion runs when the
+    /// owner queue has fully drained - every queued operation completed and any
+    /// overflow-drop report observed. Without a live owner there is nothing to drain.
+    internal func whenDrainedForTesting(_ completion: @escaping () -> Void) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            guard let owner = owner as? NativeV2Owner else { completion(); return }
+            owner.whenDrainedForTesting(completion)
+            return
+        }
+        #endif
+        completion()
+    }
     #endif
 }
 
@@ -1275,6 +1295,7 @@ private final class NativeV2Owner {
     private var busy = false
     private let ingressLock = NSLock()
     private var ingressDrops: Int64 = 0
+    private var drainedWaiters: [() -> Void] = []
     private var stopped = false
     private var loginType: LoginType
     private var generation: Int64 = 0
@@ -1466,8 +1487,15 @@ private final class NativeV2Owner {
             busy = false
             let drops = ingressDrops
             ingressDrops = 0
+            if drops > 0 {
+                ingressLock.unlock()
+                reportDropped(drops)
+                return
+            }
+            let waiters = drainedWaiters
+            drainedWaiters.removeAll()
             ingressLock.unlock()
-            if drops > 0 { reportDropped(drops) }
+            waiters.forEach { $0() }
             return
         }
         let next = pending.removeFirst()
@@ -1494,6 +1522,30 @@ private final class NativeV2Owner {
     /// so a test can fill the queue deterministically.
     func enqueueTestBarrier(_ release: @escaping () -> Void) {
         enqueue { done in release(); done() }
+    }
+    /// Test-only trivial operation: occupies the bounded queue without a runtime
+    /// round trip, so a test can fill it to the cap and drain it cheaply.
+    internal func enqueueNoOpForTesting() {
+        enqueue { done in done() }
+    }
+    /// Test-only drain completion: the completion runs when the queue has fully
+    /// drained - every queued operation completed and any overflow-drop report
+    /// observed. Delivered synchronously when already idle, otherwise by the drain
+    /// on the owner queue. A signal for tests; production behavior never depends on it.
+    internal func whenDrainedForTesting(_ completion: @escaping () -> Void) {
+        ingressLock.lock()
+        if stopped {
+            ingressLock.unlock()
+            completion()
+            return
+        }
+        if !busy && pending.isEmpty && ingressDrops == 0 {
+            ingressLock.unlock()
+            completion()
+            return
+        }
+        drainedWaiters.append(completion)
+        ingressLock.unlock()
     }
     #endif
     func stop() {

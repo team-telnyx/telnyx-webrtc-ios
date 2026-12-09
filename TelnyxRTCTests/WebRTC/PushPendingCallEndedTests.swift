@@ -272,7 +272,9 @@ final class PushPendingCallEndedTests: XCTestCase {
     }
 
     /// The classification reaches the wire: a 486 BYE on a push-pending call
-    /// reports `end_reason: busy` in the captured terminal record.
+    /// reports `end_reason: busy` in the captured terminal record. The assertions
+    /// run on the test thread after the wait, so a slow runner can never attribute
+    /// this test's failures to a later test.
     @available(iOS 13.0, *)
     func testBusyByeReportsBusyOnTheWire() throws {
         var config = TxConfig(sipUser: "probe", password: "not-a-real-password")
@@ -285,19 +287,26 @@ final class PushPendingCallEndedTests: XCTestCase {
         client.onMessageReceived(message: bye(callId: callId, cause: "USER_BUSY", causeCode: 17, sipCode: 486))
         waitForTerminalFlush()
 
+        let lock = NSLock()
+        var events: [[String: Any]] = []
         let framesExpectation = expectation(description: "captured call_ended")
         report.capturedFrames { frames in
-            let events = frames.compactMap { frame -> [String: Any]? in
+            lock.lock()
+            events = frames.compactMap { frame -> [String: Any]? in
                 guard let data = frame.data(using: .utf8),
                       let rpc = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
                 return rpc["params"] as? [String: Any]
             }
-            let ended = events.first { $0["name"] as? String == "call_ended" }?["payload"] as? [String: Any]
-            XCTAssertEqual(ended?["end_reason"] as? String, "busy")
-            XCTAssertEqual((ended?["answered"] as? NSNumber)?.boolValue, false)
+            lock.unlock()
             framesExpectation.fulfill()
         }
         wait(for: [framesExpectation], timeout: 5)
+        lock.lock()
+        let decoded = events
+        lock.unlock()
+        let ended = decoded.first { $0["name"] as? String == "call_ended" }?["payload"] as? [String: Any]
+        XCTAssertEqual(ended?["end_reason"] as? String, "busy")
+        XCTAssertEqual((ended?["answered"] as? NSNumber)?.boolValue, false)
     }
     #endif
 
