@@ -2837,14 +2837,13 @@ extension TxClient: CallProtocol {
             if localHangups[signalingCallId] == nil {
                 localHangupOrder.append(signalingCallId)
             }
-            }
             localHangups[signalingCallId] = LocalHangup(
                 causeCode: causeCode,
                 byePending: localHangups[signalingCallId]?.byePending == true
                     || call.socket?.isConnected != true
             )
             if localHangups[signalingCallId]?.byePending == true {
-                Logger.log.i(message: "TxClient:: Stored pending BYE for call [\(signalingCallId)]")
+                Logger.log.scoped(self).i(message: "TxClient:: Stored pending BYE for call [\(signalingCallId)]")
             }
             if localHangupOrder.count > Self.LOCAL_HANGUPS_LIMIT {
                 localHangups.removeValue(forKey: localHangupOrder.removeFirst())
