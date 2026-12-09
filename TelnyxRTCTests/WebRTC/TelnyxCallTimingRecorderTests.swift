@@ -276,6 +276,22 @@ class CallTimingsReportTests: XCTestCase {
             .filter { $0.hasPrefix("[CallTimings]") }
     }
 
+    func testClientCellularRadioObservationReachesCallReport() {
+        let client = TxClient()
+        let call = makeInboundCall(callReportLogLevel: "info")
+        client.calls[call.callInfo!.callId] = call
+        let context: [String: Any] = [
+            "kind": "radioTechnologyChanged", "previousRadioTechnology": "NR", "radioTechnology": "NRNSA"
+        ]
+        let forwarded = expectation(description: "radio observation forwarded on main")
+        client.networkMonitor.cellularRadioMonitor.onObservation?(context)
+        DispatchQueue.main.async { forwarded.fulfill() }
+        wait(for: [forwarded], timeout: 1)
+        XCTAssertTrue(call.callReportCollector?.getLogs().contains {
+            $0.message == "Cellular radio observed"
+        } ?? false)
+    }
+
     func testInboundCallAddsCallTimingsBlockWhenActiveAndDtlsConnected() {
         let call = makeInboundCall()
 

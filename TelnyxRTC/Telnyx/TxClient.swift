@@ -407,6 +407,16 @@ public class TxClient {
         // Start monitoring audio route changes
         setupAudioRouteChangeMonitoring()
 
+        networkMonitor.cellularRadioMonitor.onObservation = { [weak self] context in
+            Logger.log.i(message: "[CELLULAR-RADIO] \(context)")
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                for call in self.calls.values {
+                    call.recordCellularRadioObservation(context)
+                }
+            }
+        }
+
         // Set up a closure to handle network state changes
         networkMonitor.onNetworkStateChange = { [weak self] state in
             guard let self = self else { return }

@@ -3,6 +3,7 @@ import Foundation
 import SystemConfiguration
 
 class NetworkMonitor {
+    let cellularRadioMonitor: CellularRadioMonitor
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "NetworkMonitorQueue")
     
@@ -19,11 +20,16 @@ class NetworkMonitor {
     // Closure to notify when network state changes
     var onNetworkStateChange: ((NetworkState) -> Void)?
     
-    init() {
+    init(cellularRadioMonitor: CellularRadioMonitor = CellularRadioMonitor()) {
+        self.cellularRadioMonitor = cellularRadioMonitor
         // Set up the path update handler
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self = self else { return }
             
+            self.cellularRadioMonitor.updatePath(isCellular:
+                path.status == .satisfied && path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi)
+            )
+
             let newState: NetworkState
             
             if path.status == .satisfied {
@@ -88,11 +94,13 @@ class NetworkMonitor {
     
     // Start monitoring
     func startMonitoring() {
+        cellularRadioMonitor.start()
         monitor.start(queue: queue)
     }
     
     // Stop monitoring
     func stopMonitoring() {
+        cellularRadioMonitor.stop()
         monitor.cancel()
     }
 }
