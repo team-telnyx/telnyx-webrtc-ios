@@ -1342,7 +1342,223 @@ internal enum NativeV2MediaSnapshot {
     }
 }
 
+/// JS `readRtpParameters` / `_codecArea` / `_pairArea` / `_audioArea` facts the stats report
+/// does not carry: they ride in the matching media event's `extra` (codec: mid, SSRCs and
+/// the sender/receiver RTP parameters; candidate_pair: the selected pair's state; audio:
+/// the transceiver directions and the local/remote track states).
+enum NativeV2RtpFacts {
+    static func direction(_ value: RTCRtpTransceiverDirection) -> String {
+        switch value {
+        case .sendRecv: return "sendrecv"
+        case .sendOnly: return "sendonly"
+        case .recvOnly: return "recvonly"
+        case .inactive: return "inactive"
+        case .stopped: return "stopped"
+        @unknown default: return "inactive"
+        }
+    }
+    static func priority(_ value: RTCPriority) -> String {
+        switch value {
+        case .veryLow: return "very-low"
+        case .low: return "low"
+        case .medium: return "medium"
+        case .high: return "high"
+        @unknown default: return "low"
+        }
+    }
+    /// The W3C `priority` string for libwebrtc's relative bitrate priority (1.0 = low).
+    static func bitratePriority(_ value: Double) -> String? {
+        guard value.isFinite, value > 0 else { return nil }
+        if value < 1 { return "very-low" }
+        if value < 2 { return "low" }
+        if value < 4 { return "medium" }
+        return "high"
+    }
+    /// JS `codecList`: Chrome's mime/clock/channels/payload type and the fmtp line.
+    static func codecs(_ codecs: [RTCRtpCodecParameters]) -> [[String: Any]] {
+        codecs.compactMap { codec in
+            guard !codec.name.isEmpty else { return nil }
+            var row: [String: Any] = ["mime_type": "\(codec.kind.isEmpty ? "audio" : codec.kind)/\(codec.name)",
+                                      "payload_type": Int(codec.payloadType)]
+            row["clock_rate"] = codec.clockRate
+            row["channels"] = codec.numChannels
+            let fmtp = codec.parameters.compactMap { key, value -> String? in
+                guard let key = key as? String else { return nil }
+                return "\(key)=\(value)"
+            }.sorted().joined(separator: ";")
+            if !fmtp.isEmpty { row["sdp_fmtp_line"] = fmtp }
+            return row
+        }
+    }
+    /// JS `readRtpParameters`: empty lists and an empty object are omitted.
+    static func parameters(_ params: RTCRtpParameters, sender: Bool) -> [String: Any]? {
+        var result: [String: Any] = [:]
+        let codecRows = codecs(params.codecs)
+        if !codecRows.isEmpty { result["codecs"] = codecRows }
+        let extensions = params.headerExtensions.map { $0.uri }.filter { !$0.isEmpty }
+        if !extensions.isEmpty { result["header_extensions"] = extensions }
+        result["rtcp_reduced_size"] = params.rtcp.isReducedSize
+        if sender {
+            let encodings: [[String: Any]] = params.encodings.map { encoding in
+                var row: [String: Any] = ["active": encoding.isActive,
+                                          "network_priority": priority(encoding.networkPriority)]
+                row["max_bitrate_bps"] = encoding.maxBitrateBps
+                row["priority"] = bitratePriority(encoding.bitratePriority)
+                if let rid = encoding.rid, !rid.isEmpty { row["rid"] = rid }
+                return row
+            }
+            if !encodings.isEmpty { result["encodings"] = encodings }
+        }
+        return result.isEmpty ? nil : result
+    }
+    static func audioTransceiver(_ peer: RTCPeerConnection?) -> RTCRtpTransceiver? {
+        peer?.transceivers.first { $0.mediaType == .audio && !$0.isStopped }
+    }
+    /// call_codec_changed.extra: mid, ssrc_in/out (inbound/outbound-rtp) and the RTP parameters.
+    static func codecExtra(rows: [String: [String: Any]], transceiver: RTCRtpTransceiver?) -> [String: Any] {
+        func audio(_ row: [String: Any]) -> Bool { (row["kind"] as? String ?? row["mediaType"] as? String) == "audio" }
+        var extra: [String: Any] = [:]
+        if let mid = transceiver?.mid, !mid.isEmpty { extra["mid"] = mid }
+        extra["ssrc_in"] = rows.values.first { $0["type"] as? String == "inbound-rtp" && audio($0) }?["ssrc"] as? NSNumber
+        extra["ssrc_out"] = rows.values.first { $0["type"] as? String == "outbound-rtp" && audio($0) }?["ssrc"] as? NSNumber
+        if let transceiver = transceiver {
+            extra["send_parameters"] = parameters(transceiver.sender.parameters, sender: true)
+            extra["receive_parameters"] = parameters(transceiver.receiver.parameters, sender: false)
+        }
+        return extra
+    }
+    /// call_candidate_pair_changed.extra: the selected pair's W3C state and nomination.
+    static func pairExtra(rows: [String: [String: Any]]) -> [String: Any] {
+        let transport = rows.values.first { $0["type"] as? String == "transport" && $0["selectedCandidatePairId"] != nil }
+        guard let pair = (transport?["selectedCandidatePairId"] as? String).flatMap({ rows[$0] }) else { return [:] }
+        var extra: [String: Any] = [:]
+        extra["pair_state"] = pair["state"] as? String
+        if let nominated = pair["nominated"] as? NSNumber, CFGetTypeID(nominated) == CFBooleanGetTypeID() {
+            extra["pair_nominated"] = nominated.boolValue
+        }
+        return extra
+    }
+    /// call_audio_changed typed `muted`/`direction` and extra requested_direction, the local
+    /// track's ready state and the remote track (JS `_audioArea`; iOS has no HTML playback
+    /// element and no OS-mute signal, so `playback` and `system_muted` stay absent).
+    static func audio(_ transceiver: RTCRtpTransceiver?) -> (fields: [String: Any], extra: [String: Any]) {
+        guard let transceiver = transceiver else { return ([:], [:]) }
+        var fields: [String: Any] = [:]
+        var extra: [String: Any] = ["requested_direction": direction(transceiver.direction)]
+        var current = RTCRtpTransceiverDirection.inactive
+        if transceiver.currentDirection(&current) { fields["direction"] = direction(current) }
+        if let track = transceiver.sender.track {
+            fields["muted"] = !track.isEnabled
+            extra["input_ready_state"] = track.readyState == .live ? "live" : "ended"
+        }
+        if let remote = transceiver.receiver.track {
+            extra["remote_track"] = ["enabled": remote.isEnabled,
+                                     "ready_state": remote.readyState == .live ? "live" : "ended"]
+        }
+        return (fields, extra)
+    }
+    private static func signalingState(_ value: RTCSignalingState) -> String {
+        switch value {
+        case .stable: return "stable"
+        case .haveLocalOffer: return "have-local-offer"
+        case .haveLocalPrAnswer: return "have-local-pranswer"
+        case .haveRemoteOffer: return "have-remote-offer"
+        case .haveRemotePrAnswer: return "have-remote-pranswer"
+        case .closed: return "closed"
+        @unknown default: return "closed"
+        }
+    }
+    private static func gatheringState(_ value: RTCIceGatheringState) -> String {
+        switch value {
+        case .new: return "new"
+        case .gathering: return "gathering"
+        case .complete: return "complete"
+        @unknown default: return "new"
+        }
+    }
+    /// JS `stripUrlCredentials`: a `user:pass@` in a server URL never leaves the device.
+    static func stripUrlCredentials(_ url: String) -> String {
+        url.replacingOccurrences(of: "^([A-Za-z][A-Za-z0-9+.-]*:(?://)?)[^@/?]*@", with: "$1", options: .regularExpression)
+    }
+    /// JS `readPeerConfiguration`: servers as url + has_credential, the policies and the pool size.
+    static func peerConfiguration(_ config: RTCConfiguration) -> [String: Any] {
+        var result: [String: Any] = [:]
+        result["ice_servers"] = config.iceServers.flatMap { server in
+            server.urlStrings.filter { !$0.isEmpty }.map { url -> [String: Any] in
+                ["url": stripUrlCredentials(url), "has_credential": !(server.credential ?? "").isEmpty]
+            }
+        }
+        switch config.iceTransportPolicy {
+        case .all: result["ice_transport_policy"] = "all"
+        case .relay: result["ice_transport_policy"] = "relay"
+        case .noHost: result["ice_transport_policy"] = "nohost"
+        case .none: result["ice_transport_policy"] = "none"
+        @unknown default: break
+        }
+        switch config.bundlePolicy {
+        case .balanced: result["bundle_policy"] = "balanced"
+        case .maxCompat: result["bundle_policy"] = "max-compat"
+        case .maxBundle: result["bundle_policy"] = "max-bundle"
+        @unknown default: break
+        }
+        switch config.rtcpMuxPolicy {
+        case .negotiate: result["rtcp_mux_policy"] = "negotiate"
+        case .require: result["rtcp_mux_policy"] = "require"
+        @unknown default: break
+        }
+        result["ice_candidate_pool_size"] = Int(config.iceCandidatePoolSize)
+        result["sdp_semantics"] = config.sdpSemantics == .unifiedPlan ? "unified-plan" : "plan-b"
+        return result
+    }
+    /// call_peer_state_changed.extra (JS `_peerArea`): transport roles/cipher and certificate
+    /// algorithms from the stats, the signaling and gathering states and the configuration.
+    static func peerExtra(rows: [String: [String: Any]], peer: RTCPeerConnection?) -> [String: Any] {
+        let transport = rows.values.first { $0["type"] as? String == "transport" && $0["selectedCandidatePairId"] != nil }
+            ?? rows.values.first { $0["type"] as? String == "transport" }
+        var extra: [String: Any] = [:]
+        extra["ice_role"] = transport?["iceRole"] as? String
+        extra["dtls_role"] = transport?["dtlsRole"] as? String
+        extra["dtls_cipher"] = transport?["dtlsCipher"] as? String
+        for (side, key) in [("local", "localCertificateId"), ("remote", "remoteCertificateId")] {
+            extra["\(side)_certificate_algorithm"] = (transport?[key] as? String).flatMap { rows[$0]?["fingerprintAlgorithm"] as? String }
+        }
+        if let peer = peer {
+            extra["signaling_state"] = signalingState(peer.signalingState)
+            extra["ice_gathering_state"] = gatheringState(peer.iceGatheringState)
+            extra["peer_configuration"] = peerConfiguration(peer.configuration)
+        }
+        return extra
+    }
+    /// ice_candidate.extra (JS `parseCandidate().extra` + sdp_mid/sdp_m_line_index).
+    static func candidateExtra(_ candidate: RTCIceCandidate) -> [String: Any] {
+        var line = candidate.sdp.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line.hasPrefix("a=") { line.removeFirst(2) }
+        if line.hasPrefix("candidate:") { line.removeFirst("candidate:".count) }
+        let parts = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        var attrs: [String: String] = [:]
+        var index = 6
+        while index + 1 < parts.count { attrs[parts[index]] = parts[index + 1]; index += 2 }
+        var extra: [String: Any] = [:]
+        for (name, key) in [("candidate_generation", "generation"), ("network_id", "network-id"), ("network_cost", "network-cost")] {
+            if let value = attrs[key].flatMap(Double.init), value.isFinite { extra[name] = value }
+        }
+        if let mid = candidate.sdpMid, !mid.isEmpty { extra["sdp_mid"] = mid }
+        extra["sdp_m_line_index"] = Int(candidate.sdpMLineIndex)
+        return extra
+    }
+}
+
 #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+@available(iOS 13.0, *)
+extension NativeV2RtpFacts {
+    /// One area's media record as the KMP media event (nil when it does not decode).
+    static func mediaEvent(_ payload: [String: Any]) -> EventPayload? {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return try? AppleV2Values.shared.mediaChanged(json: json)
+    }
+}
+
 @available(iOS 13.0, *)
 private final class NativeV2Owner {
     let runtime: V2Runtime
@@ -2498,15 +2714,18 @@ private final class NativeV2Call {
     func candidate(_ candidate: RTCIceCandidate, remote: Bool = false) {
         guard let parsed = NativeV2MediaSnapshot.candidate(candidate.sdp) else { return }
         let timestamp = NativeV2Owner.timestamp()
+        let extraFields = NativeV2RtpFacts.candidateExtra(candidate)
+        let serverUrl = candidate.serverUrl.map(NativeV2RtpFacts.stripUrlCredentials).flatMap { $0.isEmpty ? nil : $0 }
         owner.enqueue { done in
             if remote { self.remoteCandidates += 1 } else { self.localCandidates += 1 }
+            let extra = NativeV2RawCallOptions.kotlinOptions(extraFields)
             self.owner.observe(EventPayload.IceCandidate(value: IceCandidatePayload(candidate_type: Self.candidateType(parsed.candidateType),
                 protocol: parsed.transportProtocol == "udp" ? .udp : .tcp, relay_protocol: nil, network_type: nil,
                 foundation: parsed.foundation, priority: KotlinDouble(double: parsed.priority),
                 tcp_type: Self.tcpType(parsed.tcpType), address: parsed.address,
-                port: KotlinDouble(double: parsed.port), url: nil, side: remote ? .remote : .local,
+                port: KotlinDouble(double: parsed.port), url: remote ? nil : serverUrl, side: remote ? .remote : .local,
                 ice_generation: self.iceGeneration, component: parsed.component == "rtp" ? .rtp : .rtcp,
-                since_gathering_started_ms: nil, signaled: nil, extra: nil)), call: self, timestamp: timestamp, done: done)
+                since_gathering_started_ms: nil, signaled: nil, extra: extra.isEmpty ? nil : extra)), call: self, timestamp: timestamp, done: done)
         }
     }
 
@@ -2712,21 +2931,37 @@ private final class NativeV2Call {
         // split into records with an empty `changed` list, which have no protobuf event.
         let initial = previousMedia.isEmpty
         if !media.isEmpty && !changed.isEmpty && !(initial && media["sending"] == nil) {
-            var payload: [String: Any]
-            if initial {
-                payload = media
-            } else {
-                payload = [:]
-                for (key, change) in fieldChanges where changed.contains(change) { payload[key] = media[key] }
-                if changed.contains(where: { ["sending", "input_device", "output_device", "echo"].contains($0) }) {
-                    payload["sending"] = media["sending"]
-                }
-            }
-            payload["changed"] = initial ? ["initial"] + changed : changed
+            // One record per area (codec, candidate_pair, peer state, audio): the KMP
+            // splitter copies a record's `extra` to every area it splits into, and the JS
+            // area extras (RTP parameters, pair state, track states) belong to one area.
+            let transceiver = NativeV2RtpFacts.audioTransceiver(latestPeer)
+            let audioFacts = NativeV2RtpFacts.audio(transceiver)
+            let areas: [(String, [String])] = [("codec", ["codec"]), ("candidate_pair", ["candidate_pair"]),
+                                               ("peer", ["dtls_state"]), ("audio", ["sending", "input_device", "output_device", "echo"])]
             previousMedia.merge(media, uniquingKeysWith: { _, new in new })
-            if let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8),
-               let event = try? AppleV2Values.shared.mediaChanged(json: json) {
-                owner.enqueue { done in self.owner.observe(event, call: self, timestamp: timestamp, done: done) }
+            for (area, changes) in areas {
+                let areaChanges = changed.filter { changes.contains($0) }
+                guard !areaChanges.isEmpty else { continue }
+                var payload: [String: Any] = [:]
+                for (key, change) in fieldChanges where changes.contains(change) && (initial || areaChanges.contains(change)) {
+                    payload[key] = media[key]
+                }
+                var extra: [String: Any] = [:]
+                switch area {
+                case "codec": extra = NativeV2RtpFacts.codecExtra(rows: rows, transceiver: transceiver)
+                case "candidate_pair": extra = NativeV2RtpFacts.pairExtra(rows: rows)
+                case "peer": extra = NativeV2RtpFacts.peerExtra(rows: rows, peer: latestPeer)
+                case "audio":
+                    payload["sending"] = media["sending"]
+                    payload.merge(audioFacts.fields, uniquingKeysWith: { current, _ in current })
+                    extra = audioFacts.extra
+                default: break
+                }
+                if !extra.isEmpty { payload["extra"] = extra }
+                payload["changed"] = initial ? ["initial"] + areaChanges : areaChanges
+                if let event = NativeV2RtpFacts.mediaEvent(payload) {
+                    owner.enqueue { done in self.owner.observe(event, call: self, timestamp: timestamp, done: done) }
+                }
             }
         }
         let pairId = rows.values.first { $0["type"] as? String == "transport" && $0["selectedCandidatePairId"] != nil }?["selectedCandidatePairId"] as? String

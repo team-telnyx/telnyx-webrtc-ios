@@ -417,6 +417,124 @@ final class CallReportV2MetadataTests: XCTestCase {
                        "a UDP candidate never reports tcp_type")
     }
 
+    // MARK: - W39 task 8: JS area extras (codec RTP parameters, pair state, audio tracks)
+
+    func testPairAndCodecExtrasComeFromTheSelectedPairAndAudioStreams() {
+        let rows: [String: [String: Any]] = [
+            "tr": ["type": "transport", "selectedCandidatePairId": "pair"],
+            "pair": ["type": "candidate-pair", "state": "succeeded", "nominated": NSNumber(value: true)],
+            "in": ["type": "inbound-rtp", "kind": "audio", "ssrc": NSNumber(value: 1111)],
+            "out": ["type": "outbound-rtp", "kind": "audio", "ssrc": NSNumber(value: 2222)],
+        ]
+        let pair = NativeV2RtpFacts.pairExtra(rows: rows)
+        XCTAssertEqual(pair["pair_state"] as? String, "succeeded")
+        XCTAssertEqual(pair["pair_nominated"] as? Bool, true)
+        let codec = NativeV2RtpFacts.codecExtra(rows: rows, transceiver: nil)
+        XCTAssertEqual((codec["ssrc_in"] as? NSNumber)?.intValue, 1111)
+        XCTAssertEqual((codec["ssrc_out"] as? NSNumber)?.intValue, 2222)
+        XCTAssertNil(codec["send_parameters"], "no transceiver, no RTP parameters")
+        XCTAssertTrue(NativeV2RtpFacts.pairExtra(rows: ["tr": ["type": "transport"]]).isEmpty,
+                      "no selected pair, no pair extra")
+    }
+
+    func testRtpParametersAndAudioFactsFromALocalAudioTransceiver() {
+        let factory = RTCPeerConnectionFactory()
+        let config = RTCConfiguration(); config.sdpSemantics = .unifiedPlan
+        guard let peer = factory.peerConnection(with: config,
+            constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil), delegate: nil) else {
+            return XCTFail("local peer")
+        }
+        defer { peer.close() }
+        let track = factory.audioTrack(with: factory.audioSource(with: nil), trackId: "w39-audio")
+        track.isEnabled = false
+        peer.add(track, streamIds: ["w39"])
+        let transceiver = NativeV2RtpFacts.audioTransceiver(peer)
+        XCTAssertNotNil(transceiver)
+        let audio = NativeV2RtpFacts.audio(transceiver)
+        XCTAssertEqual(audio.fields["muted"] as? Bool, true, "the app mutes by disabling the track")
+        XCTAssertNil(audio.fields["direction"], "no negotiated direction before the answer")
+        XCTAssertEqual(audio.extra["requested_direction"] as? String, "sendrecv")
+        XCTAssertEqual(audio.extra["input_ready_state"] as? String, "live")
+        XCTAssertEqual((audio.extra["remote_track"] as? [String: Any])?["ready_state"] as? String, "live")
+        let send = NativeV2RtpFacts.parameters(transceiver!.sender.parameters, sender: true)
+        let encoding = (send?["encodings"] as? [[String: Any]])?.first
+        XCTAssertEqual(encoding?["active"] as? Bool, true)
+        XCTAssertEqual(encoding?["priority"] as? String, "low", "libwebrtc's default bitrate priority 1.0")
+        XCTAssertEqual(encoding?["network_priority"] as? String, "low")
+        XCTAssertNotNil(send?["rtcp_reduced_size"] as? Bool)
+    }
+
+    func testCandidateExtraCarriesJsAttributesAndMid() {
+        let candidate = RTCIceCandidate(sdp: "candidate:842163049 1 udp 1677729535 203.0.113.7 61000 typ srflx raddr 0.0.0.0 rport 0 generation 0 ufrag abcd network-id 1 network-cost 10",
+                                        sdpMLineIndex: 0, sdpMid: "0")
+        let extra = NativeV2RtpFacts.candidateExtra(candidate)
+        XCTAssertEqual(extra["candidate_generation"] as? Double, 0)
+        XCTAssertEqual(extra["network_id"] as? Double, 1)
+        XCTAssertEqual(extra["network_cost"] as? Double, 10)
+        XCTAssertEqual(extra["sdp_mid"] as? String, "0")
+        XCTAssertEqual(extra["sdp_m_line_index"] as? Int, 0)
+        XCTAssertEqual(NativeV2RtpFacts.stripUrlCredentials("turn:user:secret@turn.example.com:3478?transport=tcp"),
+                       "turn:turn.example.com:3478?transport=tcp", "no URL credential leaves the device")
+        XCTAssertEqual(NativeV2RtpFacts.stripUrlCredentials("stun:stun.telnyx.com:3478"), "stun:stun.telnyx.com:3478")
+    }
+
+    func testPeerExtraCarriesRolesCertificatesAndConfiguration() {
+        let factory = RTCPeerConnectionFactory()
+        let config = RTCConfiguration(); config.sdpSemantics = .unifiedPlan
+        config.iceServers = [RTCIceServer(urlStrings: ["turn:turn.example.com:3478"], username: "u", credential: "never-reported"),
+                             RTCIceServer(urlStrings: ["stun:stun.example.com:3478"])]
+        guard let peer = factory.peerConnection(with: config,
+            constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil), delegate: nil) else {
+            return XCTFail("local peer")
+        }
+        defer { peer.close() }
+        let rows: [String: [String: Any]] = [
+            "tr": ["type": "transport", "selectedCandidatePairId": "pair", "iceRole": "controlling", "dtlsRole": "client",
+                   "dtlsCipher": "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "localCertificateId": "lc", "remoteCertificateId": "rc"],
+            "lc": ["type": "certificate", "fingerprintAlgorithm": "sha-256"],
+            "rc": ["type": "certificate", "fingerprintAlgorithm": "sha-256"],
+        ]
+        let extra = NativeV2RtpFacts.peerExtra(rows: rows, peer: peer)
+        XCTAssertEqual(extra["ice_role"] as? String, "controlling")
+        XCTAssertEqual(extra["dtls_role"] as? String, "client")
+        XCTAssertNotNil(extra["dtls_cipher"] as? String)
+        XCTAssertEqual(extra["local_certificate_algorithm"] as? String, "sha-256")
+        XCTAssertEqual(extra["remote_certificate_algorithm"] as? String, "sha-256")
+        XCTAssertEqual(extra["signaling_state"] as? String, "stable")
+        XCTAssertEqual(extra["ice_gathering_state"] as? String, "new")
+        let configuration = extra["peer_configuration"] as? [String: Any]
+        let servers = configuration?["ice_servers"] as? [[String: Any]]
+        XCTAssertEqual(servers?.count, 2)
+        XCTAssertEqual(servers?.first?["has_credential"] as? Bool, true)
+        XCTAssertEqual(servers?.last?["has_credential"] as? Bool, false)
+        XCTAssertFalse("\(extra)".contains("never-reported"), "credentials never reach the report")
+        XCTAssertNotNil(configuration?["bundle_policy"] as? String)
+        XCTAssertNotNil(configuration?["rtcp_mux_policy"] as? String)
+        XCTAssertNotNil(configuration?["ice_transport_policy"] as? String)
+        XCTAssertNotNil(configuration?["ice_candidate_pool_size"] as? Int)
+    }
+
+    @available(iOS 13.0, *)
+    func testPerAreaMediaRecordsDecodeWithTheirExtras() {
+        let codec: [String: Any] = [
+            "changed": ["initial", "codec"],
+            "codec_in": ["mime_type": "audio/opus", "clock_rate": 48000, "channels": 2, "payload_type": 111],
+            "extra": ["mid": "0", "ssrc_in": 1111,
+                      "send_parameters": ["codecs": [["mime_type": "audio/opus", "payload_type": 111,
+                                                      "sdp_fmtp_line": "minptime=10;useinbandfec=1"]],
+                                          "header_extensions": ["urn:ietf:params:rtp-hdrext:ssrc-audio-level"],
+                                          "rtcp_reduced_size": true,
+                                          "encodings": [["active": true, "priority": "low", "network_priority": "low"]]]],
+        ]
+        XCTAssertNotNil(NativeV2RtpFacts.mediaEvent(codec), "the codec record with its RTP-parameter extra decodes")
+        let audio: [String: Any] = [
+            "changed": ["sending"], "sending": true, "muted": false, "direction": "sendrecv",
+            "extra": ["requested_direction": "sendrecv", "input_ready_state": "live",
+                      "remote_track": ["enabled": true, "ready_state": "live"]],
+        ]
+        XCTAssertNotNil(NativeV2RtpFacts.mediaEvent(audio), "the audio record with typed muted/direction decodes")
+    }
+
     // MARK: - Effective ICE server count (already-correct parity regression)
 
     func testServerConfigurationExpandsEffectiveIceServers() {
