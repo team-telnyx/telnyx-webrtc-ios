@@ -1862,6 +1862,13 @@ public class TxClient: ScopedSDKLogSource {
                     socketToAppCallId.removeValue(forKey: call.signalingCallId)
                 }
                 self.calls.removeValue(forKey: callUUID)
+                // A live (already-invited) call removed here never reaches the disconnect's
+                // retirement, so its report never ended (W32 decline gap). Retire it now:
+                // BYE USER_BUSY and call_ended rejected. The app already got DONE from the
+                // decline login, so the call's delegate is detached first (no second DONE),
+                // and the decline was already reported as the call action.
+                call.delegate = nil
+                call.hangup(origin: .connectionTeardown)
             }
             
             // Only reset push variables if socket is already connected
