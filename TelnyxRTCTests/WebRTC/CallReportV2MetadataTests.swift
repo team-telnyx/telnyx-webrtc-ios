@@ -875,6 +875,25 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertTrue(offline.allSatisfy { $0.value is NSNumber })
     }
 
+    /// The raw_client_options are the app-provided options with credentials redacted
+    /// by the shared sanitizer; no password, token or JWT ever leaves the device.
+    func testRawClientOptionsRedactCredentials() {
+        let options = NativeV2RawCallOptions.clientOptions(config(sipUser: "gencredFixtureUser", password: "s3cret-password", token: nil))
+        XCTAssertEqual(options["password"] as? String, "[REDACTED]")
+        XCTAssertEqual(options["sipUser"] as? String, "gencredFixtureUser")
+        XCTAssertEqual(options["debug"] as? Bool, false)
+        let tokenConfig = config(sipUser: nil, password: nil, token: "secret-token-value")
+        let tokenOptions = NativeV2RawCallOptions.clientOptions(tokenConfig)
+        XCTAssertEqual(tokenOptions["token"] as? String, "[REDACTED]")
+    }
+
+    private func config(sipUser: String?, password: String?, token: String?, ringtone: String? = nil) -> TxConfig {
+        var config = TxConfig(sipUser: sipUser ?? "", password: password ?? "")
+        if let token = token { config = TxConfig(token: token) }
+        config.ringtone = ringtone
+        return config
+    }
+
     func testAllNativeMetadataDictionariesSerializeSafely() throws {
         let facts = makeFacts(machine: "iPhone15,3").toJson()
         let observation = NativeV2PlayoutDiagnostic.observe([

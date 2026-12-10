@@ -1211,7 +1211,8 @@ internal enum NativeV2StartupPayloads {
                                 forceRelayCandidate: Bool, pushWhenActive: Bool, pushProvider: String,
                                 telemetryEnabled: Bool, facts: [String: Any],
                                 iceServers: [[String: Any]] = [],
-                                region: String = Region.auto.rawValue) -> [String: Any] {
+                                region: String = Region.auto.rawValue,
+                                rawClientOptions: [String: Any] = [:]) -> [String: Any] {
         let options: [String: Any] = [
             "login": login ?? NSNull(),
             "debug": debug,
@@ -1235,7 +1236,7 @@ internal enum NativeV2StartupPayloads {
             "log_level": "info",
             "telemetry_enabled": telemetryEnabled,
         ]
-        return startupPayload(options: options, facts: facts)
+        return startupPayload(options: options, facts: facts, rawClientOptions: rawClientOptions)
     }
 
     static func created(durationMs: Double, sdkInstanceId: String, facts: [String: Any],
@@ -1249,8 +1250,9 @@ internal enum NativeV2StartupPayloads {
         return withExtra(payload, facts: extra)
     }
 
-    private static func startupPayload(options: [String: Any], facts: [String: Any]) -> [String: Any] {
-        withExtra(["options": options, "raw_client_options": [String: Any]()], facts: facts)
+    private static func startupPayload(options: [String: Any], facts: [String: Any],
+                                       rawClientOptions: [String: Any] = [:]) -> [String: Any] {
+        withExtra(["options": options, "raw_client_options": rawClientOptions], facts: facts)
     }
 
     private static func withExtra(_ payload: [String: Any], facts: [String: Any]) -> [String: Any] {
@@ -1376,6 +1378,40 @@ internal enum NativeV2RawCallOptions {
     static func optionString(_ options: [String: Any], _ key: String) -> String? {
         guard let value = options[key] as? String, !value.isEmpty else { return nil }
         return value
+    }
+
+    /// The app-provided client options as `sdk_creation_started.raw_client_options`:
+    /// the whole TxConfig with credentials redacted by the shared sanitizer (password,
+    /// token and token-like keys keep only `[REDACTED]`; JWT/Bearer text is scrubbed in
+    /// place), so the report never carries a credential.
+    static func clientOptions(_ config: TxConfig) -> [String: Any] {
+        var options: [String: Any] = [
+            "sipUser": config.sipUser ?? "",
+            "debug": config.debug,
+            "reconnectClient": config.reconnectClient,
+            "enableMissedCallNotifications": config.enableMissedCallNotifications,
+            "forceRelayCandidate": config.forceRelayCandidate,
+            "enableQualityMetrics": config.enableQualityMetrics,
+            "sendWebRTCStatsViaSocket": config.sendWebRTCStatsViaSocket,
+            "reconnectTimeout": config.reconnectTimeout,
+            "useTrickleIce": config.useTrickleIce,
+            "enableCallReports": config.enableCallReports,
+            "callReportInterval": config.callReportInterval,
+            "callReportLogLevel": config.callReportLogLevel,
+            "callReportMaxLogEntries": config.callReportMaxLogEntries,
+            "pushWhenActive": config.pushWhenActive,
+            "enableCallReportsV2": config.enableCallReportsV2,
+            "captureCallReportsV2Only": config.captureCallReportsV2Only,
+        ]
+        if let password = config.password, !password.isEmpty { options["password"] = password }
+        if let token = config.token, !token.isEmpty { options["token"] = token }
+        if let ringtone = config.ringtone, !ringtone.isEmpty { options["ringtone"] = ringtone }
+        if let ringBackTone = config.ringBackTone, !ringBackTone.isEmpty { options["ringBackTone"] = ringBackTone }
+        if let pushEnvironment = config.pushEnvironment { options["pushEnvironment"] = pushEnvironment.rawValue }
+        if let pushConfig = config.pushNotificationConfig {
+            options["pushNotificationConfig"] = ["pushNotificationProvider": pushConfig.pushNotificationProvider]
+        }
+        return sanitized(options)
     }
     /// The JS `preferred_codecs` shape: `"mime/clock/channels"` with the channel
     /// part present only when it carries more than one channel.
@@ -2351,6 +2387,14 @@ private final class NativeV2Owner {
         return String(cString: value)
     }
 
+    /// The app-provided client options as `sdk_creation_started.raw_client_options`:
+    /// the whole TxConfig with credentials redacted by the shared sanitizer (password,
+    /// token and token-like keys keep only `[REDACTED]`; JWT/Bearer text is scrubbed in
+    /// place), so the report never carries a credential.
+    private static func rawClientOptions(_ config: TxConfig) -> [String: Any] {
+        NativeV2RawCallOptions.clientOptions(config)
+    }
+
     func creationStarted(_ config: TxConfig, iceServers: [[String: Any]] = [], region: String = Region.auto.rawValue) {
         // Facts and timestamp are captured synchronously at the observation point, before
         // the async enqueue; the Kotlin-owned typed decode runs once and any failure is
@@ -2365,7 +2409,8 @@ private final class NativeV2Owner {
             forceRelayCandidate: config.forceRelayCandidate,
             pushWhenActive: config.pushWhenActive,
             pushProvider: config.pushNotificationConfig == nil ? "none" : "apns",
-            telemetryEnabled: !captureOnly, facts: facts, iceServers: iceServers, region: region)
+            telemetryEnabled: !captureOnly, facts: facts, iceServers: iceServers, region: region,
+            rawClientOptions: Self.rawClientOptions(config))
         guard let event = NativeV2Owner.startupEvent(payload, factory: { try AppleV2Values.shared.sdkCreationStarted(json: $0) }) else { return }
         enqueue { done in self.observe(event, timestamp: timestamp, done: done) }
     }
