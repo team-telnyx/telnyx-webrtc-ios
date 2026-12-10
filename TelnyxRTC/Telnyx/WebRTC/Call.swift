@@ -937,6 +937,10 @@ public class Call: ScopedSDKLogSource {
                 // The system completion runs on an arbitrary queue; call state lives on main.
                 let handle = {
                     guard let self else { return }
+                    // Prompt race: the call can end (local hangup, remote BYE, CallKit end)
+                    // while the system prompt is up. That attempt is over and its report is
+                    // final, so a late answer records nothing and never ends the call again.
+                    guard !self.didTerminalize else { return }
                     self.callReportV2Call?.mediaPermission(granted: granted, afterRecovery: false)
                     // The invite is already on the wire here, so the server leg must be released.
                     guard granted else { self.endCallForMicrophoneDenial(inviteSent: true); return }

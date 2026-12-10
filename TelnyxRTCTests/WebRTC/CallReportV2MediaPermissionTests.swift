@@ -152,6 +152,43 @@ final class CallReportV2MediaPermissionTests: XCTestCase {
         XCTAssertEqual(granted(records.first?["payload"] as? [String: Any]), true)
     }
 
+    /// Prompt race: the user hangs up while the system mic prompt is still up and then
+    /// denies. The ended attempt records nothing more: no media_permission, no 42001 error,
+    /// no second end, nothing after call_ended.
+    @available(iOS 13.0, *)
+    func testPromptAnsweredAfterHangupRecordsNothingPostTerminal() throws {
+        configureCapture()
+        let callId = UUID()
+        let call = makeOutboundCall(callId: callId)
+        CallMicrophonePermission.setTestingProbe(.undetermined)
+        var pending: ((Bool) -> Void)?
+        let requestExpectation = expectation(description: "permission requested")
+        CallMicrophonePermission.setTestingRequest { completion in
+            pending = completion
+            requestExpectation.fulfill()
+        }
+
+        call.newCall(callerName: "Probe", callerNumber: "+100",
+                     destinationNumber: "+199", clientState: nil)
+        wait(for: [requestExpectation], timeout: 5)
+        call.hangup()
+        pending?(false)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        let events = waitForFrames(report)
+
+        XCTAssertTrue(permissionEvents(in: events).isEmpty, "a late answer is not part of the ended attempt")
+        XCTAssertTrue(events.filter { $0["name"] as? String == "error" }.isEmpty, "no 42001 after the hangup")
+        let names = events.compactMap { $0["name"] as? String }
+        XCTAssertEqual(names.filter { $0 == "call_ended" }.count, 1, "the call ends once")
+        if let end = events.firstIndex(where: { $0["name"] as? String == "call_ended" }) {
+            // Session facts (devices, logs) may follow; nothing stamped with this call may.
+            let after = events[(end + 1)...].filter {
+                ($0["ids"] as? [String: Any])?["call_id"] as? String == callId.uuidString.lowercased()
+            }.compactMap { $0["name"] as? String }.filter { !["call_timings", "call_summary"].contains($0) }
+            XCTAssertTrue(after.isEmpty, "nothing call-scoped after call_ended: \(after)")
+        }
+    }
+
     @available(iOS 13.0, *)
     func testInboundAnswerEmitsMediaPermission() throws {
         configureCapture()
