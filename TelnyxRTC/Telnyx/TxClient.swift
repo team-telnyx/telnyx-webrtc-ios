@@ -817,11 +817,41 @@ public class TxClient: ScopedSDKLogSource {
                 DispatchQueue.main.async {
                     self?.reconnectClient(forceRelayCandidateForRecovery: forceRelay)
                 }
+            },
+            onWarning: { [weak self] call, warning in
+                self?.reportRecoveryWarning(warning, on: call)
             }
         )
-    }()
+    }
 
-    
+    /// JS warningPayload (VSDK-393): the recovery warnings ride the call's own report
+    /// with the SDK name, message and the event's `reason`/`source`.
+    private func reportRecoveryWarning(_ warning: SignalingHealthMonitor.RecoveryWarning, on call: Call) {
+        let code: Double
+        let name: String
+        let sdkName: String
+        let message: String
+        var extra: [String: Any] = [:]
+        switch warning {
+        case .mediaRecoveryRequired(let reason):
+            code = 36004
+            name = "media_recovery_required"
+            sdkName = "MEDIA_RECOVERY_REQUIRED"
+            message = "Media recovery required"
+            extra["reason"] = reason
+        case .signalingRecoveryRequired(let reason, let source):
+            code = 36003
+            name = "signaling_recovery_required"
+            sdkName = "SIGNALING_RECOVERY_REQUIRED"
+            message = "Signaling recovery required"
+            extra["reason"] = reason
+            if let source = source { extra["source"] = source }
+        }
+        extra["sdk_name"] = sdkName
+        extra["message"] = message
+        call.recoveryWarningTarget?.warning(code: code, name: name, extra: extra)
+    }
+
     // New properties for improved push flow
     private var storedTxConfig: TxConfig?
     private var storedServerConfiguration: TxServerConfiguration?

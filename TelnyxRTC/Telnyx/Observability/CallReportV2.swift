@@ -756,11 +756,17 @@ internal final class CallReportV2Call {
         #endif
     }
     func warning(code: Double, name: String) {
+        warning(code: code, name: name, extra: nil)
+    }
+    /// A `call_warning` with the JS `warningPayload` extra (the SDK name and message,
+    /// plus the event's own fields such as the recovery `reason`/`source`).
+    func warning(code: Double, name: String, extra: [String: Any]?) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *), let call = native as? NativeV2Call {
             let timestamp = NativeV2Owner.timestamp()
             call.owner.enqueue { done in
-                call.owner.observe(EventPayload.CallWarning(value: CallWarningPayload(code: code, name: name, metric: nil, value: nil, threshold: nil, extra: nil)),
+                call.owner.observe(EventPayload.CallWarning(value: CallWarningPayload(code: code, name: name, metric: nil, value: nil, threshold: nil,
+                    extra: NativeV2RawCallOptions.kotlinOptions(extra ?? [:]))),
                     call: call, timestamp: timestamp, done: done)
             }
         }

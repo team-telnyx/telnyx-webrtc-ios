@@ -282,6 +282,9 @@ public class Call: ScopedSDKLogSource {
     /// reporter this call already owns; it never creates, selects, or mutates another
     /// call, and it is nil when the call has no live V2 capture.
     internal var nativePushCallTarget: CallReportV2Call? { callReportV2Call }
+    /// Internal, telemetry-only view of this call's existing V2 capture for the
+    /// signaling-recovery warnings the health monitor raises about this call.
+    internal var recoveryWarningTarget: CallReportV2Call? { callReportV2Call }
 
     /// Records the outbound invite's JSON-RPC reply on this call's V2 capture
     /// (requesting -> trying). Called by TxClient once the reply's id matches `pendingInviteId`.
