@@ -368,10 +368,11 @@ internal final class CallReportV2 {
     /// keeps the app-facing error while skipping the V2 record (used when every call
     /// already recorded its own terminal network_lost and the client-level error would
     /// land call-less right after `call_ended`).
-    func error(_ error: TxError, isFatal: Bool = false, recordInReport: Bool = true, rpcId: String? = nil) {
+    func error(_ error: TxError, isFatal: Bool = false, recordInReport: Bool = true, rpcId: String? = nil,
+               call: CallReportV2Call? = nil) {
         guard recordInReport else { return }
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
-        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.error(error, isFatal: isFatal, rpcId: rpcId) }
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.error(error, isFatal: isFatal, call: call?.native as? NativeV2Call, rpcId: rpcId) }
         #endif
     }
     func nativeFact(_ fact: String, fields: [String: Any] = [:], timestamp: String? = nil) {
@@ -2222,7 +2223,10 @@ private final class NativeV2Owner {
     /// A coded `error` event from a real `TxError`: the SDK error type's name,
     /// its code family, and the message, with the server code preserved when the
     /// error carries one. The log-mirrored error path (`recordLog`) stays as is.
-    func error(_ error: TxError, isFatal: Bool, rpcId: String? = nil) {
+    /// A known call routes the error through that call's report (JS stamps the
+    /// call_id of the call the error belongs to); untokenized errors raised while
+    /// calls are live fan out to every call (JS stamps the active call_id).
+    func error(_ error: TxError, isFatal: Bool, call: NativeV2Call? = nil, rpcId: String? = nil) {
         let timestamp = Self.timestamp()
         let info = error.telemetryErrorInfo
         enqueue { done in
@@ -2230,10 +2234,13 @@ private final class NativeV2Owner {
             // gateway_check_failed event only, never also an `error` event. The inbound
             // frame was observed first (Socket records before TxClient handles it).
             if let rpcId = rpcId, self.answeredFailureRpcIds.contains(rpcId) { done(); return }
-            // An untokenized (client/session) error raised while calls are live belongs to
-            // those calls' reports (recorder fan-out), like JS stamping the active call_id.
-            self.observeShared(EventPayload.Error(value: ErrorPayload.Sdk(error: info, is_fatal: isFatal, details: nil, extra: nil)),
-                               timestamp: timestamp, done: done)
+            if let call = call {
+                self.observe(EventPayload.Error(value: ErrorPayload.Sdk(error: info, is_fatal: isFatal, details: nil, extra: nil)),
+                             call: call, timestamp: timestamp, done: done)
+            } else {
+                self.observeShared(EventPayload.Error(value: ErrorPayload.Sdk(error: info, is_fatal: isFatal, details: nil, extra: nil)),
+                                   timestamp: timestamp, done: done)
+            }
         }
     }
     func recordLog(_ fact: NativeV2BufferedLog, call: NativeV2Call? = nil) {

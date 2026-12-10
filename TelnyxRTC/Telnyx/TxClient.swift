@@ -2355,6 +2355,14 @@ extension TxClient {
         return nil
     }
 
+    /// The call a signaling error frame belongs to: the frame's callID when it carries
+    /// one, otherwise the call whose invite (or answer) request the frame replies to.
+    private func call(forErrorId rpcId: String, params: [String: Any]?) -> Call? {
+        if let callIDString = params?["callID"] as? String, let callId = UUID(uuidString: callIDString),
+           let call = call(forSocketCallId: callId) { return call }
+        return self.calls.values.first { $0.pendingInviteId == rpcId }
+    }
+
     /// Creates a new Call and starts the call sequence, negotiate the ICE Candidates and sends the invite.
     ///
     /// This method initiates an outbound call to the specified destination. The call will go through
@@ -3290,7 +3298,7 @@ extension TxClient : SocketDelegate {
 
             // Use the existing ServerErrorReason.signalingServerError approach
             let err = TxError.serverError(reason: .signalingServerError(message: message, code: code))
-            self.callReportV2.error(err, rpcId: vertoMessage.id)
+            self.callReportV2.error(err, call: self.call(forErrorId: vertoMessage.id, params: vertoMessage.params)?.nativePushCallTarget, rpcId: vertoMessage.id)
             self.delegate?.onClientError(error: err)
             guard connectionGeneration == messageGeneration else { return }
         }
