@@ -902,4 +902,53 @@ final class CallReportV2MetadataTests: XCTestCase {
             XCTAssertEqual(Set(roundTrip.keys), Set(payload.keys))
         }
     }
+
+    /// OVN-IOS-1: an error reply is attributed to the call whose request it answers through
+    /// the request's `dialogParams.callID` (late candidate replies after BYE included).
+    func testDialogRequestCallIdFromOutboundRequestOnly() throws {
+        let candidate = #"{"jsonrpc":"2.0","id":"rpc-1","method":"telnyx_rtc.candidate","params":{"candidate":"c","#
+            + #""dialogParams":{"callID":"9b2f0c2e-1111-2222-3333-444455556666"}}}"#
+        let request = try XCTUnwrap(CallReportV2.dialogRequest(candidate))
+        XCTAssertEqual(request.rpcId, "rpc-1")
+        XCTAssertEqual(request.callId, "9b2f0c2e-1111-2222-3333-444455556666")
+        // A reply (no method), a call-less request and non-JSON text carry no call.
+        XCTAssertNil(CallReportV2.dialogRequest(#"{"jsonrpc":"2.0","id":"rpc-1","result":{"dialogParams":{"callID":"x"}}}"#))
+        XCTAssertNil(CallReportV2.dialogRequest(#"{"jsonrpc":"2.0","id":"rpc-2","method":"login","params":{"login":"u"}}"#))
+        XCTAssertNil(CallReportV2.dialogRequest(#"{"jsonrpc":"2.0","id":"","method":"telnyx_rtc.bye","params":{"dialogParams":{"callID":"x"}}}"#))
+        XCTAssertNil(CallReportV2.dialogRequest("not json \"dialogParams\""))
+    }
+
+    /// OVN-IOS-1 (FIX-FRIDAY totals): JS extractStats sums every candidate pair's counters
+    /// into `pairs.*`, which the reducer turns into call_ended totals pair_*/ice_*.
+    func testNumbersSumEveryCandidatePairIntoPairs() {
+        let rows: [String: [String: Any]] = [
+            "T": ["type": "transport", "selectedCandidatePairId": "CP1", "bytesSent": 900],
+            "CP1": ["type": "candidate-pair", "bytesSent": 500, "requestsSent": 3, "consentRequestsSent": 2],
+            "CP2": ["type": "candidate-pair", "bytesSent": 100, "requestsSent": 4, "state": "failed"],
+            "IN": ["type": "inbound-rtp", "kind": "audio", "packetsReceived": 7],
+        ]
+        let numbers = NativeV2MediaSnapshot.numbers(rows)
+        XCTAssertEqual(numbers["pair.bytesSent"], 500, "pair.* stays the selected pair")
+        XCTAssertEqual(numbers["pairs.bytesSent"], 600)
+        XCTAssertEqual(numbers["pairs.requestsSent"], 7)
+        XCTAssertEqual(numbers["pairs.consentRequestsSent"], 2)
+        XCTAssertNil(numbers["pairs.responsesReceived"], "absent everywhere stays absent")
+        XCTAssertNil(numbers["pairs.state"])
+        XCTAssertEqual(NativeV2MediaSnapshot.pairCounters.count, 11)
+    }
+
+    /// OVN-IOS-1 (FIX-FRIDAY input_settings): the measured session rate and input channels
+    /// ride call_audio_changed.input_settings; nothing is assumed without a live input.
+    func testInputSettingsFromMeasuredSessionOnly() throws {
+        let settings = try XCTUnwrap(NativeV2RtpFacts.inputSettings(sampleRate: 48000, inputChannels: 1))
+        XCTAssertEqual(settings["sample_rate"] as? Double, 48000)
+        XCTAssertEqual(settings["channel_count"] as? Double, 1)
+        XCTAssertNil(settings["echo_cancellation"], "VPIO processing is not readable: never assumed")
+        XCTAssertNil(NativeV2RtpFacts.inputSettings(sampleRate: 0, inputChannels: 0))
+        XCTAssertNil(NativeV2RtpFacts.inputSettings(sampleRate: .nan, inputChannels: 0))
+        XCTAssertEqual(NativeV2RtpFacts.inputSettings(sampleRate: 0, inputChannels: 2)?["channel_count"] as? Double, 2)
+        // The Kotlin decode accepts the area payload with input_settings.
+        let audio: [String: Any] = ["changed": ["sending"], "sending": true, "input_settings": settings]
+        XCTAssertNotNil(NativeV2RtpFacts.mediaEvent(audio))
+    }
 }

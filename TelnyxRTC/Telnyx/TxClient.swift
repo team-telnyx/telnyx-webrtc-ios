@@ -2372,6 +2372,9 @@ extension TxClient {
     private func call(forErrorId rpcId: String, params: [String: Any]?) -> Call? {
         if let callIDString = params?["callID"] as? String, let callId = UUID(uuidString: callIDString),
            let call = call(forSocketCallId: callId) { return call }
+        // The callID of the request this frame answers (candidate, modify, bye, ...).
+        if let callIDString = callReportV2.requestCallId(rpcId: rpcId), let callId = UUID(uuidString: callIDString),
+           let call = call(forSocketCallId: callId) { return call }
         return self.calls.values.first { $0.pendingInviteId == rpcId }
     }
     /// Creates a new Call and starts the call sequence, negotiate the ICE Candidates and sends the invite.
@@ -3311,9 +3314,15 @@ extension TxClient : SocketDelegate {
 
             // Use the existing ServerErrorReason.signalingServerError approach
             let err = TxError.serverError(reason: .signalingServerError(message: message, code: code))
+            let errorCall = self.call(forErrorId: vertoMessage.id, params: vertoMessage.params)
+            // A late reply to a request of a call that is already gone (trickle candidates
+            // answered "Session not found" after BYE) belongs to no live call: JS records no
+            // `error` event for it, so it stays out of the report instead of landing call-less.
+            let orphaned = errorCall == nil && self.callReportV2.requestCallId(rpcId: vertoMessage.id) != nil
             self.callReportV2.error(err,
+                                    recordInReport: !orphaned,
                                     rpcId: vertoMessage.id,
-                                    call: self.call(forErrorId: vertoMessage.id, params: vertoMessage.params)?.nativePushCallTarget)
+                                    call: errorCall?.nativePushCallTarget)
             self.delegate?.onClientError(error: err)
             guard connectionGeneration == messageGeneration else { return }
         }

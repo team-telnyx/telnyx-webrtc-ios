@@ -475,8 +475,42 @@ internal final class CallReportV2 {
     }
     func signaling(_ text: String, outbound: Bool) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
-        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.signaling(text, outbound: outbound) }
+        if #available(iOS 13.0, *), let owner = owner as? NativeV2Owner {
+            if outbound, let request = Self.dialogRequest(text) { noteRequestCall(rpcId: request.rpcId, callId: request.callId) }
+            owner.signaling(text, outbound: outbound)
+        }
         #endif
+    }
+    /// Outbound dialog requests by rpc id -> their `dialogParams.callID` (bounded), so an
+    /// error reply can be attributed to the call whose request it answers, also after that
+    /// call is gone (e.g. trickle candidates answered "Session not found" after BYE).
+    private var requestCallIds: [String: String] = [:]
+    private var requestCallIdOrder: [String] = []
+    private static let requestCallIdLimit = 256
+    private func noteRequestCall(rpcId: String, callId: String) {
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        if requestCallIds[rpcId] == nil {
+            requestCallIdOrder.append(rpcId)
+            if requestCallIdOrder.count > Self.requestCallIdLimit { requestCallIds.removeValue(forKey: requestCallIdOrder.removeFirst()) }
+        }
+        requestCallIds[rpcId] = callId
+    }
+    /// The `dialogParams.callID` of the outbound request with this rpc id, if one was sent.
+    func requestCallId(rpcId: String?) -> String? {
+        guard let rpcId = rpcId, !rpcId.isEmpty else { return nil }
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        return requestCallIds[rpcId]
+    }
+    /// The rpc id and `params.dialogParams.callID` of an outbound JSON-RPC request; nil for
+    /// replies, call-less requests and non-JSON text.
+    static func dialogRequest(_ text: String) -> (rpcId: String, callId: String)? {
+        guard text.contains("\"dialogParams\""), let data = text.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              object["method"] is String, let rpcId = object["id"] as? String, !rpcId.isEmpty,
+              let params = object["params"] as? [String: Any],
+              let dialog = params["dialogParams"] as? [String: Any],
+              let callId = dialog["callID"] as? String, !callId.isEmpty else { return nil }
+        return (rpcId, callId)
     }
     func context(voiceSdkId: String?, sessionId: String?) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
@@ -1549,8 +1583,20 @@ internal enum NativeV2MediaSnapshot {
         }
         copyNumbers(pair, prefix: "pair", into: &result)
         copyNumbers(transport, prefix: "tr", into: &result)
+        // JS extractStats `pairs.*`: every candidate pair's counters summed (not only the
+        // selected pair), which the reducer's call_ended totals read for pair_*/ice_*.
+        for row in rows.values where row["type"] as? String == "candidate-pair" {
+            for field in pairCounters {
+                if let value = finiteNumber(row[field]) { result["pairs." + field, default: 0] += value }
+            }
+        }
         return result
     }
+    /// JS PAIR_COUNTERS: the `count` rows read from `pair.*` (KMP V2Stats rows).
+    static let pairCounters = ["requestsSent", "responsesReceived", "bytesSent", "bytesReceived", "packetsSent",
+                               "packetsReceived", "packetsDiscardedOnSend", "bytesDiscardedOnSend",
+                               "requestsReceived", "responsesSent", "consentRequestsSent",
+    ]
     private static func copyNumbers(_ row: [String: Any]?, prefix: String, into result: inout [String: Double]) {
         row?.forEach { key, value in
             if let number = finiteNumber(value) { result[prefix + "." + key] = number }
@@ -1697,6 +1743,19 @@ enum NativeV2RtpFacts {
         }
         return extra
     }
+    /// call_audio_changed `input_settings` as applied (JS `track.getSettings()`): the
+    /// session's measured hardware sample rate and input channel count. The stock iOS ADM
+    /// (VoiceProcessingIO) exposes no read of its echo cancellation / AGC / noise
+    /// suppression, so those stay absent rather than assumed. Nil without a live input.
+    static func inputSettings(session: AVAudioSession) -> [String: Any]? {
+        inputSettings(sampleRate: session.sampleRate, inputChannels: session.inputNumberOfChannels)
+    }
+    static func inputSettings(sampleRate: Double, inputChannels: Int) -> [String: Any]? {
+        var settings: [String: Any] = [:]
+        if sampleRate.isFinite, sampleRate > 0 { settings["sample_rate"] = sampleRate }
+        if inputChannels > 0 { settings["channel_count"] = Double(inputChannels) }
+        return settings.isEmpty ? nil : settings
+    }
     /// call_audio_changed typed `muted`/`direction` and extra requested_direction, the local
     /// track's ready state and the remote track (JS `_audioArea`; iOS has no HTML playback
     /// element and no OS-mute signal, so `playback` and `system_muted` stay absent).
@@ -1709,6 +1768,9 @@ enum NativeV2RtpFacts {
         if let track = transceiver.sender.track {
             fields["muted"] = !track.isEnabled
             extra["input_ready_state"] = track.readyState == .live ? "live" : "ended"
+            if track.readyState == .live, let settings = inputSettings(session: AVAudioSession.sharedInstance()) {
+                fields["input_settings"] = settings
+            }
         }
         if let remote = transceiver.receiver.track {
             extra["remote_track"] = ["enabled": remote.isEnabled,
