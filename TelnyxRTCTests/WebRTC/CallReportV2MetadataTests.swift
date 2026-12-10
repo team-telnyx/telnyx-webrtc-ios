@@ -640,9 +640,9 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertEqual(payload["creation_duration_ms"] as? Double, 42.0)
         XCTAssertEqual(payload["sdk_instances"] as? [String], ["instance-id"])
         let extra = try XCTUnwrap(payload["extra"] as? [String: Any])
-        XCTAssertEqual(extra["startup"] as? [String: Any], facts["startup"] as? [String: Any])
+        XCTAssertEqual(extra["startup"] as? NSDictionary, facts["startup"] as? NSDictionary)
         XCTAssertEqual(extra["microphone_permission"] as? String, "granted")
-        XCTAssertEqual(extra["devices"] as? [Any], [])
+        XCTAssertEqual((extra["devices"] as? [Any])?.count, 0)
     }
 
     /// The startup media facts keep the JS vocabulary: permission answers are
@@ -662,10 +662,10 @@ final class CallReportV2MetadataTests: XCTestCase {
             inputs: [("mic-id", "iPhone Microphone"), ("mic-id", "duplicate")],
             outputs: [("speaker-id", "Receiver")])
         XCTAssertEqual(rows.count, 2)
-        XCTAssertEqual(rows.first.map { $0["device_id"] as? String }, "mic-id")
-        XCTAssertEqual(rows.first.map { $0["kind"] as? String }, "audioinput")
-        XCTAssertEqual(rows.first?.keys, Set(["device_id", "kind", "label"]))
-        XCTAssertEqual(rows.last.map { $0["kind"] as? String }, "audiooutput")
+        XCTAssertEqual(rows.first?["device_id"] as? String, "mic-id")
+        XCTAssertEqual(rows.first?["kind"] as? String, "audioinput")
+        XCTAssertEqual(rows.first.map { Set($0.keys) }, Set(["device_id", "kind", "label"]))
+        XCTAssertEqual(rows.last?["kind"] as? String, "audiooutput")
     }
 
     /// The `rtp_capabilities` rows keep the JS `RTCRtpCapabilities` shape: every
@@ -679,18 +679,18 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertEqual(codec?["clock_rate"] as? Double, 48000)
         XCTAssertEqual(codec?["channels"] as? Double, 2)
         XCTAssertEqual(codec?["sdp_fmtp_line"] as? String, "minptime=10")
-        XCTAssertEqual(NativeV2StartupMedia.codecRow(mime: "", clock: nil, channels: nil, parameters: [:]), nil)
+        XCTAssertNil(NativeV2StartupMedia.codecRow(mime: "", clock: nil, channels: nil, parameters: [:]))
 
         let direction = NativeV2StartupMedia.capabilityRows(codecs: [try XCTUnwrap(codec)],
                                                             headerExtensions: ["urn:ietf:params:rtp-hdre:ssrc:audio-level"])
-        XCTAssertEqual(Set(try XCTUnwrap(direction).keys), Set(["codecs", "header_extensions"]))
+        XCTAssertEqual(Set(direction.keys), Set(["codecs", "header_extensions"]))
         XCTAssertEqual(direction["header_extensions"] as? [String], ["urn:ietf:params:rtp-hdre:ssrc:audio-level"])
 
         let all = NativeV2StartupMedia.rtpCapabilities(audioSend: direction, audioReceive: nil,
                                                        videoSend: nil, videoReceive: direction)
         XCTAssertEqual(Set(try XCTUnwrap(all).keys), Set(["audio_send", "video_receive"]))
-        XCTAssertEqual(NativeV2StartupMedia.rtpCapabilities(audioSend: nil, audioReceive: nil,
-                                                            videoSend: nil, videoReceive: nil), nil)
+        XCTAssertNil(NativeV2StartupMedia.rtpCapabilities(audioSend: nil, audioReceive: nil,
+                                                          videoSend: nil, videoReceive: nil))
     }
 
     /// Login semantics are preserved through the producer: any provided login value
@@ -742,20 +742,20 @@ final class CallReportV2MetadataTests: XCTestCase {
     /// a stats value that already grew is never decreased; the move itself is detected
     /// by either candidate record differing from the last sent pair.
     func testPairChangeCountTracksMoves() {
-        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 0, moved: false, hadPrevious: false, reported: 1), 1)
-        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 1, moved: true, hadPrevious: true, reported: 1), 2)
-        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 4, moved: false, hadPrevious: true, reported: 1), 4)
-        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 4, moved: false, hadPrevious: true, reported: 7), 7)
-        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 0, moved: true, hadPrevious: false, reported: nil), 1)
+        XCTAssertEqual(NativeV2PairTracking.advancedPairChangeCount(count: 0, moved: false, hadPrevious: false, reported: 1), 1)
+        XCTAssertEqual(NativeV2PairTracking.advancedPairChangeCount(count: 1, moved: true, hadPrevious: true, reported: 1), 2)
+        XCTAssertEqual(NativeV2PairTracking.advancedPairChangeCount(count: 4, moved: false, hadPrevious: true, reported: 1), 4)
+        XCTAssertEqual(NativeV2PairTracking.advancedPairChangeCount(count: 4, moved: false, hadPrevious: true, reported: 7), 7)
+        XCTAssertEqual(NativeV2PairTracking.advancedPairChangeCount(count: 0, moved: true, hadPrevious: false, reported: nil), 1)
 
         let local: [String: Any] = ["address": "10.0.0.1", "port": 1]
         let movedRemote: [String: Any] = ["address": "10.0.0.2", "port": 2]
         let otherRemote: [String: Any] = ["address": "10.0.0.3", "port": 3]
-        XCTAssertTrue(NativeV2Call.pairMoved(previousLocal: local, previousRemote: movedRemote,
+        XCTAssertTrue(NativeV2PairTracking.pairMoved(previousLocal: local, previousRemote: movedRemote,
                                              local: local, remote: otherRemote))
-        XCTAssertFalse(NativeV2Call.pairMoved(previousLocal: local, previousRemote: movedRemote,
+        XCTAssertFalse(NativeV2PairTracking.pairMoved(previousLocal: local, previousRemote: movedRemote,
                                               local: local, remote: movedRemote))
-        XCTAssertFalse(NativeV2Call.pairMoved(previousLocal: nil, previousRemote: movedRemote,
+        XCTAssertFalse(NativeV2PairTracking.pairMoved(previousLocal: nil, previousRemote: movedRemote,
                                               local: local, remote: otherRemote))
     }
 
@@ -788,9 +788,9 @@ final class CallReportV2MetadataTests: XCTestCase {
     /// The credential-stripped ICE server rows keep the JS `toIceServerInfo` shape and
     /// never carry usernames or passwords.
     func testIceServerRowsStripCredentials() {
-        let servers = [RTCIceServer(urlStrings: ["stun:stun.telnyx.com:3478"], credential: nil),
+        let servers = [RTCIceServer(urlStrings: ["stun:stun.telnyx.com:3478"]),
                        RTCIceServer(urlStrings: ["turn:turn.telnyx.com:3478?transport=udp",
-                                                 "turn:user:secret@turn.telnyx.com:443"], credential: "hush")]
+                                                 "turn:user:secret@turn.telnyx.com:443"], username: "u", credential: "hush")]
         let rows = NativeV2RtpFacts.iceServerRows(servers)
         XCTAssertEqual(rows.count, 3)
         XCTAssertEqual(rows[0]["url"] as? String, "stun:stun.telnyx.com:3478")

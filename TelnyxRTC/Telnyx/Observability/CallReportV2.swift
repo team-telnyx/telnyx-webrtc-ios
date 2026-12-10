@@ -1769,6 +1769,32 @@ enum NativeV2RtpFacts {
     }
 }
 
+/// JS pair tracking (`_lastPair`, `wireKey`, `pair_changes`) kept as pure helpers.
+internal enum NativeV2PairTracking {
+    /// The selected pair moved when either side's candidate record differs from the
+    /// last sent pair event's record.
+    static func pairMoved(previousLocal: [String: Any]?, previousRemote: [String: Any]?,
+                          local: [String: Any]?, remote: [String: Any]?) -> Bool {
+        guard let previousLocal = previousLocal, let previousRemote = previousRemote,
+              let local = local, let remote = remote else { return false }
+        return !NSDictionary(dictionary: local).isEqual(to: previousLocal)
+            || !NSDictionary(dictionary: remote).isEqual(to: previousRemote)
+    }
+
+    /// The call's running pair-change count: the first observed pair counts 1, each
+    /// later move adds 1, and a stats value that already grew is never decreased.
+    static func advancedPairChangeCount(count: Double, moved: Bool, hadPrevious: Bool,
+                                        reported: Double?) -> Double {
+        var advanced = count
+        if moved {
+            advanced += 1
+        } else if !hadPrevious {
+            advanced = max(count, 1)
+        }
+        return max(advanced, reported ?? 0)
+    }
+}
+
 #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
 @available(iOS 13.0, *)
 extension NativeV2RtpFacts {
@@ -3000,29 +3026,6 @@ private final class NativeV2Call {
         }
     }
 
-    /// JS pair-move detection: the selected pair moved when either side's candidate
-    /// record differs from the last sent pair event's record (JS `wireKey`).
-    static func pairMoved(previousLocal: [String: Any]?, previousRemote: [String: Any]?,
-                          local: [String: Any]?, remote: [String: Any]?) -> Bool {
-        guard let previousLocal = previousLocal, let previousRemote = previousRemote,
-              let local = local, let remote = remote else { return false }
-        return !NSDictionary(dictionary: local).isEqual(to: previousLocal)
-            || !NSDictionary(dictionary: remote).isEqual(to: previousRemote)
-    }
-
-    /// The call's running pair-change count: the first observed pair counts 1, each
-    /// later move adds 1, and a stats value that already grew is never decreased.
-    static func advancedPairChangeCount(count: Double, moved: Bool, hadPrevious: Bool,
-                                        reported: Double?) -> Double {
-        var advanced = count
-        if moved {
-            advanced += 1
-        } else if !hadPrevious {
-            advanced = max(count, 1)
-        }
-        return max(advanced, reported ?? 0)
-    }
-
     private static func candidateType(_ value: String) -> IceCandidateCandidateType {
         switch value {
         case "srflx": return .srflx
@@ -3329,9 +3332,9 @@ private final class NativeV2Call {
         var pairMoved = false
         if let local = media["local_candidate"] as? [String: Any], let remote = media["remote_candidate"] as? [String: Any] {
             let reported = NativeV2MediaSnapshot.finiteNumber(media["pair_changes"])
-            pairMoved = Self.pairMoved(previousLocal: previousPairLocal, previousRemote: previousPairRemote,
+            pairMoved = NativeV2PairTracking.pairMoved(previousLocal: previousPairLocal, previousRemote: previousPairRemote,
                                        local: local, remote: remote)
-            pairChangeCount = Self.advancedPairChangeCount(count: pairChangeCount, moved: pairMoved,
+            pairChangeCount = NativeV2PairTracking.advancedPairChangeCount(count: pairChangeCount, moved: pairMoved,
                                                            hadPrevious: previousPairLocal != nil, reported: reported)
             previousPairLocal = local
             previousPairRemote = remote
