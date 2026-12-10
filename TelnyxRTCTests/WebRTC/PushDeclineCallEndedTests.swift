@@ -117,13 +117,14 @@ final class PushDeclineCallEndedTests: XCTestCase {
         XCTAssertTrue(client.calls.isEmpty)
 
         let events = waitForFrames(report)
-        let ended = events.first { $0["name"] as? String == "call_ended" }?["payload"] as? [String: Any]
+        let endedEvent = events.first { $0["name"] as? String == "call_ended" }
+        let ended = endedEvent?["payload"] as? [String: Any]
         XCTAssertEqual(ended?["end_reason"] as? String, "rejected")
         XCTAssertEqual(ended?["cause"] as? String, "USER_BUSY")
         XCTAssertEqual((ended?["cause_code"] as? NSNumber)?.doubleValue ?? 0, 17.0, accuracy: 0.01)
         XCTAssertEqual((ended?["answered"] as? NSNumber)?.boolValue, false)
         XCTAssertEqual((ended?["last_state"] as? String) ?? "", "ringing")
-        XCTAssertEqual((ended?["ids"] as? [String: Any])?["call_id"] as? String ?? "",
+        XCTAssertEqual((endedEvent?["ids"] as? [String: Any])?["call_id"] as? String ?? "",
                        callId.uuidString.lowercased())
         // The terminal BYE went out while the socket was still up, before the disconnect
         // closed it.

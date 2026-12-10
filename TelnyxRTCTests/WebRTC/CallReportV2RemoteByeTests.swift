@@ -5,6 +5,7 @@
 //  Copyright © 2026 Telnyx LLC. All rights reserved.
 //
 
+import WebRTC
 import XCTest
 @testable import TelnyxRTC
 
@@ -87,6 +88,10 @@ final class CallReportV2RemoteByeTests: XCTestCase {
         CallMicrophonePermission.setTestingProbe(.granted)
         call.newCall(callerName: "Probe", callerNumber: "+100",
                      destinationNumber: "+199", clientState: nil)
+        // Real ICE gathering is not deterministic on CI: detach the peer and complete the
+        // negotiation directly, which sends the invite.
+        call.peer?.delegate = nil
+        call.onNegotiationEnded(sdp: RTCSessionDescription(type: .offer, sdp: "v=0"))
         return call
     }
 
