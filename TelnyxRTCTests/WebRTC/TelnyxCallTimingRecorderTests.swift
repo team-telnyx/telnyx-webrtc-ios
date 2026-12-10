@@ -9,6 +9,52 @@ import XCTest
 import WebRTC
 @testable import TelnyxRTC
 
+final class IceRestartDiagnosticsTests: XCTestCase {
+    func testComparesCompleteUfragsWithoutSerializingSecrets() throws {
+        let attempt = IceRestartDiagnosticAttempt(localSDP: "a=ice-ufrag:abc+old/=\r\n", remoteSDP: "a=ice-ufrag:remote")
+        let context = attempt.context(phase: "remoteSDPApplied", localSDP: "a=ice-ufrag:abc+new/=\r\na=ice-pwd:secret", remoteSDP: "a=ice-ufrag:remote")
+        XCTAssertEqual(context["localUfragChanged"] as? Bool, true)
+        XCTAssertEqual(context["remoteUfragChanged"] as? Bool, false)
+        let json = String(data: try JSONSerialization.data(withJSONObject: context), encoding: .utf8)!
+        XCTAssertFalse(json.contains("abc+"))
+        XCTAssertFalse(json.contains("secret"))
+    }
+
+    func testMissingUfragsAreUnknownNotChanges() {
+        let attempt = IceRestartDiagnosticAttempt(localSDP: nil, remoteSDP: "a=ice-ufrag:old")
+        let context = attempt.context(phase: "remoteSDPApplied", localSDP: "a=ice-ufrag:new", remoteSDP: nil)
+        XCTAssertNil(context["localUfragChanged"])
+        XCTAssertNil(context["remoteUfragChanged"])
+        XCTAssertEqual(context["remoteUfragAvailable"] as? Bool, false)
+    }
+
+    func testMultipleMediaUfragsAreComparedIndependentOfOrdering() {
+        let attempt = IceRestartDiagnosticAttempt(localSDP: "a=ice-ufrag:audio\na=ice-ufrag:video", remoteSDP: nil)
+        let same = attempt.context(phase: "test", localSDP: "a=ice-ufrag:video\na=ice-ufrag:audio", remoteSDP: nil)
+        let changed = attempt.context(phase: "test", localSDP: "a=ice-ufrag:audio\na=ice-ufrag:video2", remoteSDP: nil)
+        XCTAssertEqual(same["localUfragChanged"] as? Bool, false)
+        XCTAssertEqual(changed["localUfragChanged"] as? Bool, true)
+    }
+
+    func testAttemptIdentityIsIsolatedAndStableAcrossPhases() {
+        let first = IceRestartDiagnosticAttempt(localSDP: nil, remoteSDP: nil)
+        let second = IceRestartDiagnosticAttempt(localSDP: nil, remoteSDP: nil)
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertEqual(first.context(phase: "beforeRestart", localSDP: nil, remoteSDP: nil)["restartAttemptId"] as? String, first.id)
+        XCTAssertEqual(first.context(phase: "remoteSDPApplied", localSDP: nil, remoteSDP: nil)["restartAttemptId"] as? String, first.id)
+    }
+
+    func testCountersAreAllowlistedFiniteAndJSONSafe() throws {
+        let sample = IceRestartDiagnosticAttempt.safeSample(type: "inbound-rtp", values: ["packetsReceived": NSNumber(value: 12), "jitter": NSNumber(value: Double.nan), "ip": "private" as NSString, "credential": "secret" as NSString])!
+        XCTAssertEqual(sample["packetsReceived"] as? Int, 12)
+        XCTAssertNil(sample["jitter"])
+        XCTAssertNil(sample["ip"])
+        XCTAssertNil(sample["credential"])
+        XCTAssertNoThrow(try JSONSerialization.data(withJSONObject: sample))
+        XCTAssertNil(IceRestartDiagnosticAttempt.safeSample(type: "local-candidate", values: [:]))
+    }
+}
+
 /// Row pattern the portal uses to parse `[CallTimings]` lines, anchored to the full row.
 private let callTimingsRowPattern = try! NSRegularExpression(
     pattern: #"^\[CallTimings\]\[(outbound|inbound)\]\[(trickle|standard)\]\s{2}(.+?)\s{2,}([\d.]+ms|-)\s{2,}([\d.]+ms)$"#
