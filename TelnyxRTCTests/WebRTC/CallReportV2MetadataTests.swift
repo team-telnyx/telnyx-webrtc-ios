@@ -814,12 +814,13 @@ final class CallReportV2MetadataTests: XCTestCase {
     /// `ice_candidate.relay_protocol` follows the JS `candidate.relayProtocol`: only a
     /// relay candidate carries one, and the TURN URL's transport parameter decides the
     /// udp/tcp/tls vocabulary.
+    @available(iOS 13.0, *)
     func testIceCandidateRelayProtocolFromSdpAndTurnUrl() {
         let host = RTCIceCandidate(sdp: "candidate:842163049 1 udp 1677729535 192.168.0.1 61540 typ host generation 0 ufrag EsGO",
-                                   sdpMid: nil, sdpMLineIndex: 0)
+                                   sdpMLineIndex: 0, sdpMid: nil)
         XCTAssertNil(NativeV2RtpFacts.relayProtocol(host))
         let srflx = RTCIceCandidate(sdp: "candidate:842163049 1 udp 1677729535 12.34.56.78 61540 typ srflx",
-                                    sdpMid: nil, sdpMLineIndex: 0)
+                                    sdpMLineIndex: 0, sdpMid: nil)
         XCTAssertNil(NativeV2RtpFacts.relayProtocol(srflx))
         XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "udp", serverUrl: nil), .udp)
         XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "tcp", serverUrl: nil), .tcp)
