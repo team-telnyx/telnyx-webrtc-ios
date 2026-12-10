@@ -1921,37 +1921,6 @@ internal enum NativeV2SocketFacts {
     }
 }
 
-/// The SDK error-code facts the V2 `error` records carry, shared by the mirrored
-/// error-log path.
-internal enum NativeV2ErrorFacts {
-    /// The SDK error code a mirrored error log carries when one is known: an embedded
-    /// `code: NNNNN` (the SDK/verto 4xxxx call-control families) is reported verbatim,
-    /// otherwise the SDK family base of the emitting path rides through (Peer/Call
-    /// paths are call control, Socket paths the socket family), matching the `TxError`
-    /// mapping. `nil` when neither applies.
-    static func mirroredCode(_ message: String) -> String? {
-        if let match = embeddedCode(in: message) { return match }
-        if message.hasPrefix("Peer") || message.hasPrefix("Call::") { return "44000" }
-        if message.hasPrefix("Socket") { return "45000" }
-        return nil
-    }
-
-    /// The first `code: NNNNN` value in the message that falls into the SDK's 4xxxx
-    /// error-code families; server codes (-32000, HTTP 4xx) never qualify.
-    private static func embeddedCode(in message: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: "code\\s*[:=]\\s*(-?\\d+)\\b",
-            options: [.caseInsensitive]) else { return nil }
-        let range = NSRange(message.startIndex..., in: message)
-        for match in regex.matches(in: message, options: [], range: range) {
-            let nsRange = match.range(at: 1)
-            guard let swiftRange = Range(nsRange, in: message), let code = Int(String(message[swiftRange])),
-                (40000..<50000).contains(code) else { continue }
-            return String(code)
-        }
-        return nil
-    }
-}
-
 @available(iOS 13.0, *)
 private final class NativeV2Owner {
     let runtime: V2Runtime
@@ -2358,17 +2327,9 @@ private final class NativeV2Owner {
         case .general: category = .general
         }
         enqueue { done in
-            if fact.level == .error {
-                let error = ErrorInfo(name: "NativeSDKError", message: fact.message,
-                                      code: NativeV2ErrorFacts.mirroredCode(fact.message),
-                                      server_code: nil, server_message: nil, stack: nil)
-                self.observe(EventPayload.Error(value: ErrorPayload.Sdk(error: error, is_fatal: false, details: nil, extra: nil)),
-                    call: call, timestamp: fact.timestamp) {
-                    self.observe(EventPayload.Logs(value: TelnyxSharedModule.LogEntry(level: level, category: category,
-                        message: fact.message, details: nil, extra: nil)), call: call, timestamp: fact.timestamp, done: done)
-                }
-                return
-            }
+            // JS `forwardSdkLog`: an error-level SDK line is a `logs` entry (category
+            // `error`), never an `error` event; error events come only from coded SDK
+            // errors (TxError path), so every emitted error carries its SDK code.
             self.observe(EventPayload.Logs(value: TelnyxSharedModule.LogEntry(level: level, category: category,
                 message: fact.message, details: nil, extra: nil)), call: call, timestamp: fact.timestamp, done: done)
         }

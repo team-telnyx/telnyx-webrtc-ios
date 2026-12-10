@@ -9,7 +9,7 @@ import XCTest
 @testable import TelnyxRTC
 
 /// Coded `error` events raised from real `TxError` values (name/code/message with
-/// the SDK code families), in addition to the log-mirrored error path.
+/// the SDK code families); error-level SDK log lines stay `logs` (JS parity).
 @available(iOS 13.0, *)
 final class CallReportV2ErrorEventsTests: XCTestCase {
 

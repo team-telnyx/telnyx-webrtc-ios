@@ -837,20 +837,6 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertNil(NativeV2SocketFacts.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket?other=1"))
     }
 
-    /// A mirrored error log carries its SDK/verto code when one is known: an embedded
-    /// `code: NNNNN` wins verbatim, otherwise the SDK family base of the emitting path
-    /// rides through (matching the TxError mapping).
-    func testMirroredErrorCodeFollowsTheSDKTaxonomy() {
-        XCTAssertEqual(NativeV2ErrorFacts.mirroredCode("[TRICKLE-ICE] Peer:: ❌ Failed to add remote candidate: The remote description was invalid"),
-                       "44000")
-        XCTAssertEqual(NativeV2ErrorFacts.mirroredCode("Call:: Error setting remote description: bad sdp"), "44000")
-        XCTAssertEqual(NativeV2ErrorFacts.mirroredCode("Socket:: not connected..."), "45000")
-        XCTAssertEqual(NativeV2ErrorFacts.mirroredCode("TxClient:: something failed (code: 46002)"), "46002")
-        XCTAssertNil(NativeV2ErrorFacts.mirroredCode("TxClient:: gateway rejected (code: -32000)"))
-        XCTAssertNil(NativeV2ErrorFacts.mirroredCode("TelnyxCallReportCollector: Not retrying (client error 429)"))
-        XCTAssertNil(NativeV2ErrorFacts.mirroredCode("Failed to set audio session active: Error Domain=NSOSStatusErrorDomain Code=560559021"))
-    }
-
     /// The call_timings extras keep the first mark per field; later observations never
     /// move an establishment timing.
     func testTimingExtrasMarkOnce() {
