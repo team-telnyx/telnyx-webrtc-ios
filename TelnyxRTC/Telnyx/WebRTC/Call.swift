@@ -286,6 +286,8 @@ public class Call: ScopedSDKLogSource {
     /// Records the outbound invite's JSON-RPC reply on this call's V2 capture
     /// (requesting -> trying). Called by TxClient once the reply's id matches `pendingInviteId`.
     internal func recordInviteReply() {
+        // A reply that lands after the call ended must not move its report back to trying.
+        guard !didTerminalize else { return }
         callReportV2Call?.inviteReply()
     }
 
