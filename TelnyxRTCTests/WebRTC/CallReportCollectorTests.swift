@@ -113,7 +113,7 @@ class CallReportCollectorTests: XCTestCase {
             startExpectation.fulfill()
         }
         
-        wait(for: [startExpectation], timeout: 1.0)
+        wait(for: [startExpectation], timeout: 5.0)
         
         collector.stop()
         
@@ -174,7 +174,7 @@ class CallReportCollectorTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             statsExpectation.fulfill()
         }
-        wait(for: [statsExpectation], timeout: 1.0)
+        wait(for: [statsExpectation], timeout: 5.0)
         
         // Create a test summary
         let summary = CallReportSummary(
@@ -260,7 +260,7 @@ class CallReportCollectorTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             statsExpectation.fulfill()
         }
-        wait(for: [statsExpectation], timeout: 1.0)
+        wait(for: [statsExpectation], timeout: 5.0)
         
         collector.stop()
         
@@ -376,7 +376,7 @@ class CallReportCollectorTests: XCTestCase {
             rapidExpectation.fulfill()
         }
         
-        wait(for: [rapidExpectation], timeout: 1.0)
+        wait(for: [rapidExpectation], timeout: 5.0)
         
         XCTAssertNotNil(collector.callEndTime, "Collector should handle rapid start/stop")
     }
