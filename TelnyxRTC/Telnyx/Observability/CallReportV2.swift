@@ -2111,7 +2111,11 @@ private final class NativeV2Owner {
             guard let recovering = recovering else { beginSegment(); return }
             // A recovery attach replaces the live call segment (JS `sdk:attach-recovery`):
             // the old segment ends network_lost with NORMAL_CLEARING before the lease is reissued.
-            recovering.endAsRecoveredSegment(owner: self, endedAt: ProcessInfo.processInfo.systemUptime, done: done, continuation: beginSegment)
+            // beginSegment owns `done`: releasing the queue when the old segment ends would let
+            // the reattached call's next state run before its call_started/recovering records
+            // (and would release it twice).
+            recovering.endAsRecoveredSegment(owner: self, endedAt: ProcessInfo.processInfo.systemUptime, done: {},
+                                             continuation: beginSegment)
         }
         return call
     }
