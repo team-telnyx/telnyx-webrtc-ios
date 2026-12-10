@@ -2873,7 +2873,7 @@ private final class NativeV2Owner {
                         mic_id_provided: false, speaker_id_provided: nil, camera_id_provided: nil, is_reattach: reattach)
                     let raw = Self.rawCallOptions(options)
                     let sdkOptions = self.callSdkOptions()
-                    var extraFields: [String: Any] = [:]
+                    var extraFields: [String: Any] = ["online": self.onlineNow]
                     self.factsLock.lock(); let iceRows = self.iceServerRows; self.factsLock.unlock()
                     if !iceRows.isEmpty { extraFields["ice_servers"] = iceRows }
                     self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: callOptions,
