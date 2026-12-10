@@ -1437,8 +1437,8 @@ extension Call {
             )
         }
 
-        peer.onIceConnectionStateChangeForLog = { [weak self, weak reportV2] state in
-            reportV2?.iceState(state)
+        peer.onIceConnectionStateChangeForLog = { [weak self, weak reportV2] state, connectionState in
+            reportV2?.iceState(state, peerConnectionState: connectionState)
             self?.callReportCollector?.addLogEntry(
                 level: "info",
                 message: Self.callReportTimestampedMessage("ICE Connection State"),
@@ -1446,8 +1446,9 @@ extension Call {
             )
         }
 
-        peer.onPeerConnectionStateChangeForLog = { [weak self] state in
+        peer.onPeerConnectionStateChangeForLog = { [weak self, weak reportV2] state, iceState in
             guard let self = self else { return }
+            reportV2?.peerConnectionState(state, iceState: iceState)
             let currentState = state.telnyx_to_string()
             self.callReportCollector?.addLogEntry(
                 level: "info",

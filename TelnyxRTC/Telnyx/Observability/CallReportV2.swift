@@ -766,9 +766,17 @@ internal final class CallReportV2Call {
         }
         #endif
     }
-    func iceState(_ state: RTCIceConnectionState) {
+    func iceState(_ state: RTCIceConnectionState, peerConnectionState: RTCPeerConnectionState) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
-        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.iceState(state) }
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.iceState(state, peerConnectionState: peerConnectionState) }
+        #endif
+    }
+    /// JS `_checkPeerState`: the aggregated peer-connection state rides on
+    /// `call_peer_state_changed` next to the ICE state, with the previous values for the
+    /// states that changed since the last event.
+    func peerConnectionState(_ state: RTCPeerConnectionState, iceState: RTCIceConnectionState) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.peerConnectionState(state, iceState: iceState) }
         #endif
     }
     /// JS `media_permission`: the microphone permission answer for one call attempt,
@@ -1685,6 +1693,17 @@ enum NativeV2RtpFacts {
         }
     }
 
+    /// call_peer_state_changed extra from the live peer (JS `_checkPeerState`): the
+    /// signaling and gathering states and the configuration; the roles and certificate
+    /// algorithms ride only with the stats read.
+    static func peerCallbackExtra(_ peer: RTCPeerConnection?) -> [String: Any] {
+        guard let peer = peer else { return [:] }
+        var extra: [String: Any] = [:]
+        extra["signaling_state"] = signaling(peer.signalingState)
+        extra["ice_gathering_state"] = gathering(peer.iceGatheringState)
+        extra["peer_configuration"] = peerConfiguration(peer.configuration)
+        return extra
+    }
     /// JS `readPeerConfiguration`: servers as url + has_credential, the policies and the pool size.
     static func peerConfiguration(_ config: RTCConfiguration) -> [String: Any] {
         var result: [String: Any] = [:]
@@ -2914,6 +2933,7 @@ private final class NativeV2Call {
     private let sampleQueue = DispatchQueue(label: "com.telnyx.v2.stats")
     private var sampling = false
     private var previousMedia: [String: Any] = [:]
+    private let peerStateTracker = NativeV2PeerStateTracker()
     /// JS pair tracking: the running count of selected-pair changes (JS totals the
     /// transport's `selectedCandidatePairChanges` over every pair the call used; the
     /// native value is trusted when it grows) and the last sent pair, whose candidates
@@ -3018,28 +3038,142 @@ private final class NativeV2Call {
         default: return nil
         }
     }
-    func iceState(_ state: RTCIceConnectionState) {
-        let mapped: CallMediaChangedPayloadIceState
-        switch state {
-        case .new: mapped = .theNew
-        case .checking: mapped = .checking
-        case .connected: mapped = .connected
-        case .completed: mapped = .completed
-        case .disconnected: mapped = .disconnected
-        case .failed: mapped = .failed
-        case .closed: mapped = .closed
-        case .count: return
-        @unknown default: return
-        }
+    /// JS `_checkPeerState`: the peer connection's states ride on `call_peer_state_changed`
+    /// together — the ICE state change also carries the current aggregated connection
+    /// state, and the previous values of the states that changed since the last event.
+    /// Runs on the peer callback queue; the tracker is lock-protected (peer callbacks and
+    /// the stats sampler land on different queues).
+    func iceState(_ state: RTCIceConnectionState, peerConnectionState: RTCPeerConnectionState) {
+        peerStateEvent(ice: NativeV2PeerStates.iceConnection(state),
+                       peerConnection: NativeV2PeerStates.connection(peerConnectionState))
+    }
+
+    /// JS `connectionstatechange`: the aggregated connection state change carries the
+    /// current ICE state beside it.
+    func peerConnectionState(_ state: RTCPeerConnectionState, iceState: RTCIceConnectionState) {
+        peerStateEvent(ice: NativeV2PeerStates.iceConnection(iceState),
+                       peerConnection: NativeV2PeerStates.connection(state))
+    }
+
+    private func peerStateEvent(ice: String?, peerConnection: String?) {
+        guard ice != nil || peerConnection != nil else { return }
         let timestamp = NativeV2Owner.timestamp()
-        owner.enqueue { done in
-            self.owner.observe(EventPayload.CallMediaChanged(value: CallMediaChangedPayload(changed: [.iceState],
-                codec_in: nil, codec_out: nil, target_bitrate_bps: nil, local_candidate: nil, remote_candidate: nil,
-                previous_local_candidate: nil, previous_remote_candidate: nil, pair_changes: nil, ice_state: mapped,
-                dtls_state: nil, srtp_cipher: nil, dtls_version: nil, sending: nil, input_device: nil,
-                output_device_label: nil, input_device_count: nil, output_device_count: nil,
-                echo_return_loss_db: nil, echo_return_loss_enhancement_db: nil, extra: nil)), call: self,
-                timestamp: timestamp, done: done)
+        observePeerArea(ice: ice, peerConnection: peerConnection, dtls: nil, srtpCipher: nil, dtlsVersion: nil,
+                        extra: NativeV2RtpFacts.peerCallbackExtra(latestPeer), timestamp: timestamp)
+    }
+
+    /// One `call_peer_state_changed` emission from the peer-area states: the tracker is
+    /// applied first (gating and `previous_*`), then the event carries every known
+    /// state beside the extra. `nil` values keep the tracker's last known value.
+    private func observePeerArea(ice: String?, peerConnection: String?, dtls: String?,
+                                 srtpCipher: String?, dtlsVersion: String?,
+                                 extra: [String: Any]?, timestamp: String) {
+        let applied = peerStateTracker.apply(ice: ice, dtls: dtls, peerConnection: peerConnection,
+                                             srtpCipher: srtpCipher, dtlsVersion: dtlsVersion)
+        guard applied.changed else { return }
+        let current = peerStateTracker.current
+        var changed: [MediaChange] = []
+        if applied.previousIce != nil { changed.append(.iceState) }
+        if applied.previousDtls != nil { changed.append(.dtlsState) }
+        var areaExtra = extra ?? [:]
+        if applied.previousPeerConnection != nil {
+            var changedKinds = areaExtra["changed"] as? [String] ?? []
+            changedKinds.append("peer_state")
+            areaExtra["changed"] = changedKinds
+        }
+        let payload = CallMediaChangedPayload(changed: changed, codec_in: nil, codec_out: nil,
+            target_bitrate_bps: nil, local_candidate: nil, remote_candidate: nil,
+            previous_local_candidate: nil, previous_remote_candidate: nil, pair_changes: nil,
+            ice_state: Self.iceState(current["ice_state"]), dtls_state: Self.dtlsState(current["dtls_state"]),
+            srtp_cipher: current["srtp_cipher"], dtls_version: current["dtls_version"], sending: nil,
+            input_device: nil, output_device_label: nil, input_device_count: nil, output_device_count: nil,
+            echo_return_loss_db: nil, echo_return_loss_enhancement_db: nil,
+            extra: areaExtra.isEmpty ? nil : NativeV2RawCallOptions.kotlinOptions(areaExtra),
+            peer_connection_state: current["peer_connection_state"],
+            previous_peer_connection_state: applied.previousPeerConnection,
+            previous_ice_state: Self.iceState(applied.previousIce),
+            previous_dtls_state: Self.dtlsState(applied.previousDtls),
+            muted: nil, system_muted: nil, direction: nil, input_settings: nil)
+        owner.enqueue { done in self.owner.observe(EventPayload.CallMediaChanged(value: payload), call: self,
+            timestamp: timestamp, done: done) }
+    }
+
+    /// The KMP ice-state enum for a W3C state string; nil when unknown.
+    private static func iceState(_ value: String?) -> CallMediaChangedPayloadIceState? {
+        switch value {
+        case "new": return .theNew
+        case "checking": return .checking
+        case "connected": return .connected
+        case "completed": return .completed
+        case "disconnected": return .disconnected
+        case "failed": return .failed
+        case "closed": return .closed
+        default: return nil
+        }
+    }
+
+    /// The KMP dtls-state enum for a W3C state string; nil when unknown.
+    private static func dtlsState(_ value: String?) -> CallMediaChangedPayloadDtlsState? {
+        switch value {
+        case "new": return .theNew
+        case "connecting": return .connecting
+        case "connected": return .connected
+        case "closed": return .closed
+        case "failed": return .failed
+        default: return nil
+        }
+    }
+
+    /// JS `_checkPeerState` per-call tracker of the last recorded peer-connection
+    /// states (the ones `previous_*` refer to). The peer callbacks and the stats
+    /// sampler land on different queues, so access is lock-protected.
+    private final class NativeV2PeerStateTracker {
+        struct Applied {
+            var changed = false
+            var previousIce: String?
+            var previousDtls: String?
+            var previousPeerConnection: String?
+        }
+
+        private let lock = NSLock()
+        private var ice: String?
+        private var dtls: String?
+        private var peerConnection: String?
+        private var srtpCipher: String?
+        private var dtlsVersion: String?
+
+        var current: [String: String] {
+            lock.lock(); defer { lock.unlock() }
+            var values: [String: String] = [:]
+            if let ice = ice { values["ice_state"] = ice }
+            if let dtls = dtls { values["dtls_state"] = dtls }
+            if let peerConnection = peerConnection { values["peer_connection_state"] = peerConnection }
+            if let srtpCipher = srtpCipher { values["srtp_cipher"] = srtpCipher }
+            if let dtlsVersion = dtlsVersion { values["dtls_version"] = dtlsVersion }
+            return values
+        }
+
+        /// Records the given values (`nil` keeps the last one) and returns the previous
+        /// values of the states that changed (JS `previous_*` semantics); `changed` is
+        /// true when any of the five peer-area values differs from the last record.
+        func apply(ice: String?, dtls: String?, peerConnection: String?,
+                   srtpCipher: String?, dtlsVersion: String?) -> Applied {
+            lock.lock(); defer { lock.unlock() }
+            var applied = Applied()
+            if let ice = ice, ice != self.ice { applied.previousIce = self.ice; applied.changed = true }
+            self.ice = ice ?? self.ice
+            if let dtls = dtls, dtls != self.dtls { applied.previousDtls = self.dtls; applied.changed = true }
+            self.dtls = dtls ?? self.dtls
+            if let peerConnection = peerConnection, peerConnection != self.peerConnection {
+                applied.previousPeerConnection = self.peerConnection
+                applied.changed = true
+            }
+            self.peerConnection = peerConnection ?? self.peerConnection
+            if let srtpCipher = srtpCipher, srtpCipher != self.srtpCipher { applied.changed = true }
+            self.srtpCipher = srtpCipher ?? self.srtpCipher
+            if let dtlsVersion = dtlsVersion, dtlsVersion != self.dtlsVersion { applied.changed = true }
+            self.dtlsVersion = dtlsVersion ?? self.dtlsVersion
+            return applied
         }
     }
     func milestone(_ milestone: CallTimingMilestone, elapsed: Double) {
@@ -3204,7 +3338,7 @@ private final class NativeV2Call {
         var changed: [String] = []
         let fieldChanges: [(String, String)] = [("codec_in", "codec"), ("codec_out", "codec"), ("target_bitrate_bps", "codec"),
                               ("pair_changes", "candidate_pair"), ("echo_return_loss_db", "echo"), ("echo_return_loss_enhancement_db", "echo"), ("local_candidate", "candidate_pair"),
-                              ("remote_candidate", "candidate_pair"), ("dtls_state", "dtls_state"), ("srtp_cipher", "dtls_state"), ("dtls_version", "dtls_state"), ("sending", "sending"),
+                              ("remote_candidate", "candidate_pair"), ("sending", "sending"),
                               ("input_device_count", "input_device"),
                               ("output_device_label", "output_device"), ("output_device_count", "output_device")]
         for (key, change) in fieldChanges {
@@ -3217,13 +3351,13 @@ private final class NativeV2Call {
         // split into records with an empty `changed` list, which have no protobuf event.
         let initial = previousMedia.isEmpty
         if !media.isEmpty && !changed.isEmpty && !(initial && media["sending"] == nil) {
-            // One record per area (codec, candidate_pair, peer state, audio): the KMP
-            // splitter copies a record's `extra` to every area it splits into, and the JS
-            // area extras (RTP parameters, pair state, track states) belong to one area.
+            // One record per area (codec, candidate_pair, audio): the KMP splitter copies
+            // a record's `extra` to every area it splits into, and the JS area extras
+            // (RTP parameters, pair state, track states) belong to one area.
             let transceiver = NativeV2RtpFacts.audioTransceiver(latestPeer)
             let audioFacts = NativeV2RtpFacts.audio(transceiver)
             let areas: [(String, [String])] = [("codec", ["codec"]), ("candidate_pair", ["candidate_pair"]),
-                                               ("peer", ["dtls_state"]), ("audio", ["sending", "input_device", "output_device", "echo"])]
+                                               ("audio", ["sending", "input_device", "output_device", "echo"])]
             previousMedia.merge(media, uniquingKeysWith: { _, new in new })
             for (area, changes) in areas {
                 let areaChanges = changed.filter { changes.contains($0) }
@@ -3241,7 +3375,6 @@ private final class NativeV2Call {
                         if let previous = previousPairLocal { payload["previous_local_candidate"] = previous }
                         if let previous = previousPairRemote { payload["previous_remote_candidate"] = previous }
                     }
-                case "peer": extra = NativeV2RtpFacts.peerExtra(rows: rows, peer: latestPeer)
                 case "audio":
                     payload["sending"] = media["sending"]
                     payload.merge(audioFacts.fields, uniquingKeysWith: { current, _ in current })
@@ -3255,6 +3388,15 @@ private final class NativeV2Call {
                 }
             }
         }
+        // call_peer_state_changed: the connection/ICE states from the live peer and the
+        // DTLS facts from this stats snapshot (JS `_checkPeerState`, deduped per call).
+        observePeerArea(ice: latestPeer.map { NativeV2PeerStates.iceConnection($0.iceConnectionState) } ?? nil,
+                        peerConnection: latestPeer.map { NativeV2PeerStates.connection($0.connectionState) } ?? nil,
+                        dtls: media["dtls_state"] as? String,
+                        srtpCipher: media["srtp_cipher"] as? String,
+                        dtlsVersion: media["dtls_version"] as? String,
+                        extra: NativeV2RtpFacts.peerExtra(rows: rows, peer: latestPeer),
+                        timestamp: timestamp)
         let pairId = rows.values.first { $0["type"] as? String == "transport" && $0["selectedCandidatePairId"] != nil }?["selectedCandidatePairId"] as? String
         let snapshot = V2StatsSnapshot(numbers: numbers, pairId: pairId,
             reportedPairChanges: numbers["tr.selectedCandidatePairChanges"])

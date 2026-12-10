@@ -158,11 +158,13 @@ class Peer : NSObject, WebRTCEventHandler, ScopedSDKLogSource {
     /// This includes failures outside the ICE transport itself, such as DTLS.
     var onPeerConnectionStateChange: ((RTCPeerConnectionState) -> Void)?
 
-    // Call-report logging closures (separate from WebRTCStatsReporter callbacks)
+    // Call-report logging closures (separate from WebRTC stats callbacks). Each pair
+    // callback also carries the peer connection's other state, so the V2 peer event can
+    // report the connection and ICE states together like the JS peer area.
     var onSignalingStateChangeForLog: ((RTCSignalingState) -> Void)?
     var onIceGatheringStateChangeForLog: ((RTCIceGatheringState) -> Void)?
-    var onIceConnectionStateChangeForLog: ((RTCIceConnectionState) -> Void)?
-    var onPeerConnectionStateChangeForLog: ((RTCPeerConnectionState) -> Void)?
+    var onIceConnectionStateChangeForLog: ((RTCIceConnectionState, RTCPeerConnectionState) -> Void)?
+    var onPeerConnectionStateChangeForLog: ((RTCPeerConnectionState, RTCIceConnectionState) -> Void)?
     var onNegotiationNeededForLog: (() -> Void)?
     var onIceCandidateForLog: ((RTCIceCandidate) -> Void)?
     var onIceCandidateErrorForLog: ((RTCIceCandidateErrorEvent) -> Void)?
@@ -979,7 +981,7 @@ extension Peer : RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         onIceConnectionChange?(newState)
         onIceConnectionStateChange?(newState)
-        onIceConnectionStateChangeForLog?(newState)
+        onIceConnectionStateChangeForLog?(newState, peerConnection.connectionState)
         if newState == .connected || newState == .completed {
             timingRecorder?.record(.iceConnected)
         }
@@ -1008,7 +1010,7 @@ extension Peer : RTCPeerConnectionDelegate {
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
         onPeerConnectionStateChange?(newState)
-        onPeerConnectionStateChangeForLog?(newState)
+        onPeerConnectionStateChangeForLog?(newState, peerConnection.iceConnectionState)
         // The peer connection only reports connected once ICE and DTLS are both connected.
         // The ICE-state callback can trail the aggregated state on iOS, so record the ICE
         // milestone here as well; the recorder keeps whichever was recorded first.
