@@ -57,7 +57,8 @@ final class CellularRadioMonitorTests: XCTestCase {
         XCTAssertEqual(events[0]["kind"] as? String, "baseline")
     }
 
-    func testDataSimChangeIsNotReportedAsRadioHandover() {
+    func testDataSimChangeIsNotReportedAsRadioHandover() throws {
+        guard #available(iOS 13.0, *) else { throw XCTSkip("Data-service delegate requires iOS 13") }
         let monitor = makeMonitor()
         defer { monitor.stop() }
         monitor.updatePath(isCellular: true)
