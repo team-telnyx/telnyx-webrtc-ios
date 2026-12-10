@@ -65,7 +65,7 @@ final class CallReportV2IngressOverflowTests: XCTestCase {
         let total = NativeV2Ingress.maxPendingOperations + overflow
         for _ in 0..<(total - overflow) { report.enqueueNoOpForTesting() }
         for index in 0..<overflow {
-            report.recordLog(level: .info, message: "probe-\(index)", category: .connection)
+            report.recordLog(level: .info, message: "probe-\(index)")
         }
 
         let state = report.ingressStateForTesting()

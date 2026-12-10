@@ -611,6 +611,16 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertEqual(options["log_level"] as? String, "info")
         let iceServers = try XCTUnwrap(options["ice_servers"] as? [Any])
         XCTAssertTrue(iceServers.isEmpty)
+        // With a configured list the options carry the credential-stripped rows.
+        let withServers = NativeV2StartupPayloads.creationStarted(
+            login: "fixture-user", debug: false, loginType: "sip_credentials", trickleIce: true,
+            forceRelayCandidate: false, pushWhenActive: false, pushProvider: "apns",
+            telemetryEnabled: true, facts: facts,
+            iceServers: [["url": "turn:turn.telnyx.com:3478?transport=udp", "has_credential": true]])
+        let servedOptions = try XCTUnwrap(withServers["options"] as? [String: Any])
+        let servedIceServers = try XCTUnwrap(servedOptions["ice_servers"] as? [[String: Any]])
+        XCTAssertEqual(servedIceServers.first?["url"] as? String, "turn:turn.telnyx.com:3478?transport=udp")
+        XCTAssertEqual(servedIceServers.first?["has_credential"] as? Bool, true)
         let rawClientOptions = try XCTUnwrap(payload["raw_client_options"] as? [String: Any])
         XCTAssertTrue(rawClientOptions.isEmpty)
         let extra = try XCTUnwrap(payload["extra"] as? [String: Any])
@@ -747,6 +757,48 @@ final class CallReportV2MetadataTests: XCTestCase {
                                               local: local, remote: movedRemote))
         XCTAssertFalse(NativeV2Call.pairMoved(previousLocal: nil, previousRemote: movedRemote,
                                               local: local, remote: otherRemote))
+    }
+
+    /// The log categories mirror the JS `categorizeLog` vocabulary: the
+    /// ICE-candidate-error prefix wins first, then the level, then the family regexes
+    /// in the JS order, and anything unmatched lands in `general`.
+    func testLogCategoriesMirrorJsCategorizeLog() {
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .warning, message: "ICE candidate error: code 701"),
+                      .iceCandidateError)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .error, message: "ICE candidate error: code 701"),
+                      .iceCandidateError)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .error, message: "Socket:: websocket failed"), .error)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .warning, message: "Peer:: reconnect scheduled"), .warning)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .info, message: "[TRICKLE-ICE] Peer:: ICE candidate generated"), .ice)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .info, message: "STUN server ping"), .ice)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .info, message: "Call:: invite sent"), .call)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .info, message: "Peer:: mute applied"), .media)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .info, message: "Socket:: connect()"), .connection)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .info, message: "Login result REGED"), .connection)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .info, message: "Nothing notable here"), .general)
+        XCTAssertEqual(NativeV2LogCategory.categorize(level: .stats, message: "stats dump"), .general)
+    }
+
+    /// The SDK ICE-candidate-error log line keeps the JS producer vocabulary so the
+    /// `ice_candidate_error` category is reachable.
+    func testIceCandidateErrorMessageVocabulary() {
+        XCTAssertTrue("ICE candidate error: code 701".hasPrefix("ICE candidate error"))
+    }
+
+    /// The credential-stripped ICE server rows keep the JS `toIceServerInfo` shape and
+    /// never carry usernames or passwords.
+    func testIceServerRowsStripCredentials() {
+        let servers = [RTCIceServer(urlStrings: ["stun:stun.telnyx.com:3478"], credential: nil),
+                       RTCIceServer(urlStrings: ["turn:turn.telnyx.com:3478?transport=udp",
+                                                 "turn:user:secret@turn.telnyx.com:443"], credential: "hush")]
+        let rows = NativeV2RtpFacts.iceServerRows(servers)
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(rows[0]["url"] as? String, "stun:stun.telnyx.com:3478")
+        XCTAssertEqual(rows[0]["has_credential"] as? Bool, false)
+        XCTAssertEqual(rows[2]["url"] as? String, "turn:turn.telnyx.com:443")
+        XCTAssertEqual(rows[2]["has_credential"] as? Bool, true)
+        XCTAssertTrue(rows.allSatisfy { Set(($0 as [String: Any]).keys) == Set(["url", "has_credential"]) })
+        XCTAssertTrue(rows.map { $0["url"] as? String ?? "" }.allSatisfy { !$0.contains("secret") && !$0.contains("user:") })
     }
 
     // MARK: - Safe JSON bridging

@@ -11,7 +11,7 @@ import Starscream
 
 class Socket: ScopedSDKLogSource {
     func recordSDKLog(level: LogLevel, message: String) {
-        callReportV2?.recordLog(level: level, message: message, category: .connection)
+        callReportV2?.recordLog(level: level, message: message)
     }
     
     weak var delegate: SocketDelegate?

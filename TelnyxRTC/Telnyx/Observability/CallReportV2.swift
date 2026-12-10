@@ -9,7 +9,47 @@ import TelnyxSharedModule
 
 /// Thin native ownership adapter. The shared runtime owns schema, capture, metrics and transport.
 /// Absent the explicitly linked local shared artifact (or on iOS 12), V1 remains the only reporter.
-internal enum NativeV2LogCategory { case connection, call, media }
+/// The categories mirror the JS `categorizeLog` (logs.ts) vocabulary.
+internal enum NativeV2LogCategory: CaseIterable {
+    case connection, call, media
+    case ice, iceCandidateError, telemetry, warning, error, general
+
+    /// JS `categorizeLog`: a rough keyword guess per SDK log line; the backend
+    /// re-derives categories anyway. The ICE-candidate-error prefix wins first, then
+    /// the level, then the family regexes in the JS order.
+    static func categorize(level: LogLevel, message: String) -> NativeV2LogCategory {
+        if message.hasPrefix("ICE candidate error") { return .iceCandidateError }
+        if level == .error { return .error }
+        if level == .warning { return .warning }
+        if matches(iceRegex, message) { return .ice }
+        if matches(callRegex, message), !matches(socketRegex, message) {
+            return matches(mediaRegex, message) ? .media : .call
+        }
+        if matches(mediaRegex, message) { return .media }
+        if matches(connectionRegex, message) { return .connection }
+        return .general
+    }
+
+    private static var iceRegex = try? NSRegularExpression(
+        pattern: "\\bICE\\b|candidate|ice(Connection|Gathering)State|gathering|\\bSTUN\\b|\\bTURN\\b",
+        options: [.caseInsensitive])
+    private static var mediaRegex = try? NSRegularExpression(
+        pattern: "getUserMedia|\\btrack\\b|tracks|\\bmute|unmute|device|microphone|speaker|\\bcamera|RTCPeer|PeerConnection|\\bSDP\\b|localDescription|remoteDescription|\\bstream\\b|\\bmedia\\b|audio",
+        options: [.caseInsensitive])
+    private static var connectionRegex = try? NSRegularExpression(
+        pattern: "socket|connect|login|logged|gateway|REGED|session|token|telnyx_rtc|voice_sdk_id|region|\\bping\\b|keepalive|network",
+        options: [.caseInsensitive])
+    private static var callRegex = try? NSRegularExpression(
+        pattern: "\\bcall\\b|calls\\b|callId|hangup|hang up|invite|answer|\\bbye\\b|attach|ringing|ringback|ringtone|\\bhold\\b|unhold|dtmf|recover",
+        options: [.caseInsensitive])
+    private static var socketRegex = try? NSRegularExpression(
+        pattern: "socket|websocket", options: [.caseInsensitive])
+
+    private static func matches(_ regex: NSRegularExpression?, _ text: String) -> Bool {
+        guard let regex = regex else { return false }
+        return regex.firstMatch(in: text, options: [], range: NSRange(text.startIndex..., in: text)) != nil
+    }
+}
 private struct NativeV2BufferedLog {
     let level: LogLevel
     let message: String
@@ -251,12 +291,13 @@ internal final class CallReportV2 {
             #endif
         }
     }
-    func recordLog(level: LogLevel, message: String, category: NativeV2LogCategory) {
+    func recordLog(level: LogLevel, message: String) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) {
             guard message.utf8.count <= 64 * 1024 else { return }
             let fact = NativeV2BufferedLog(level: level, message: message,
-                category: category, timestamp: NativeV2Owner.timestamp())
+                category: NativeV2LogCategory.categorize(level: level, message: message),
+                timestamp: NativeV2Owner.timestamp())
             ownerLock.lock(); defer { ownerLock.unlock() }
             guard telemetryAllowed else { return }
             if let owner = nativeOwner as? NativeV2Owner { owner.recordLog(fact) }
@@ -657,12 +698,13 @@ private final class V2TerminalFlushBackgroundHold {
 internal final class CallReportV2Call {
     fileprivate var native: AnyObject?
     var isEnabled: Bool { native != nil }
-    func recordLog(level: LogLevel, message: String, media: Bool = false) {
+    func recordLog(level: LogLevel, message: String) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *), let call = native as? NativeV2Call {
             guard message.utf8.count <= 64 * 1024 else { return }
             call.owner.recordLog(NativeV2BufferedLog(level: level, message: message,
-                category: media ? .media : .call, timestamp: NativeV2Owner.timestamp()), call: call)
+                category: NativeV2LogCategory.categorize(level: level, message: message),
+                timestamp: NativeV2Owner.timestamp()), call: call)
         }
         #endif
     }
@@ -1988,7 +2030,7 @@ private final class NativeV2Owner {
         let details = NativeV2RawCallOptions.kotlinOptions(["dropped_pending": drops])
         let timestamp = Self.timestamp()
         enqueue { done in
-            self.observe(EventPayload.Logs(value: TelnyxSharedModule.LogEntry(level: .warn, category: .connection,
+            self.observe(EventPayload.Logs(value: TelnyxSharedModule.LogEntry(level: .warn, category: .telemetry,
                 message: "Telemetry events dropped", details: details, extra: nil)), timestamp: timestamp, done: done)
         }
     }
@@ -2081,7 +2123,17 @@ private final class NativeV2Owner {
         default: level = .info
         }
         let category: LogCategory
-        switch fact.category { case .connection: category = .connection; case .call: category = .call; case .media: category = .media }
+        switch fact.category {
+        case .connection: category = .connection
+        case .call: category = .call
+        case .media: category = .media
+        case .ice: category = .ice
+        case .iceCandidateError: category = .iceCandidateError
+        case .telemetry: category = .telemetry
+        case .warning: category = .warning
+        case .error: category = .error
+        case .general: category = .general
+        }
         enqueue { done in
             if fact.level == .error {
                 let error = ErrorInfo(name: "NativeSDKError", message: fact.message, code: nil, server_code: nil, server_message: nil, stack: nil)

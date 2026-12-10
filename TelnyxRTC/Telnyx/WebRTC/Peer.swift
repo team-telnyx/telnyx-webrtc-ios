@@ -24,7 +24,7 @@ protocol PeerDelegate: AnyObject {
 class Peer : NSObject, WebRTCEventHandler, ScopedSDKLogSource {
     private weak var callReportV2Call: CallReportV2Call?
     func recordSDKLog(level: LogLevel, message: String) {
-        callReportV2Call?.recordLog(level: level, message: message, media: true)
+        callReportV2Call?.recordLog(level: level, message: message)
     }
 
     /// Queue for handling audio operations to ensure thread safety
@@ -1184,7 +1184,7 @@ extension Peer : RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didFailToGatherIceCandidate event: RTCIceCandidateErrorEvent) {
         callReportV2Call?.warning(code: Double(event.errorCode), name: "ICE_CANDIDATE_ERROR")
         onIceCandidateErrorForLog?(event)
-        Logger.log.scoped(self).w(message: "Peer:: failed to gather ICE candidate (code: \(event.errorCode), url: \(event.url))")
+        Logger.log.scoped(self).w(message: "ICE candidate error: code \(event.errorCode), url \(event.url)")
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {

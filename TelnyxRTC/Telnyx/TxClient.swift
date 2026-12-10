@@ -126,7 +126,7 @@ public extension Notification.Name {
 /// ```
 public class TxClient: ScopedSDKLogSource {
     internal func recordSDKLog(level: LogLevel, message: String) {
-        callReportV2.recordLog(level: level, message: message, category: .connection)
+        callReportV2.recordLog(level: level, message: message)
     }
     private let callReportV2InitStartedAt = ProcessInfo.processInfo.systemUptime
     /// Tracks the internal VoIP push handoff before a real incoming `Call` may exist.
