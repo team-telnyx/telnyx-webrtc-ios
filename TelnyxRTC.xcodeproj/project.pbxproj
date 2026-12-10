@@ -1034,7 +1034,7 @@
 			);
 			mainGroup = B368BEB625EDDB610032AE52;
 			packageReferences = (
-				8A910A0B70683A95409468E1 /* XCRemoteSwiftPackageReference "telnyx-webrtc-ios" */,
+				8A910A0B70683A95409468E1 /* XCLocalSwiftPackageReference "." */,
 				F298DFE6672D0F208BE55F99 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
 				AC96B0B621F15AFE8E4E4680 /* XCRemoteSwiftPackageReference "Reachability.swift" */,
 				1322F878AD99DCC76EC337BE /* XCRemoteSwiftPackageReference "Starscream" */,
@@ -1700,6 +1700,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		8A910A0B70683A95409468E1 /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		1322F878AD99DCC76EC337BE /* XCRemoteSwiftPackageReference "Starscream" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -1715,14 +1722,6 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 150.0.0;
-			};
-		};
-		8A910A0B70683A95409468E1 /* XCRemoteSwiftPackageReference "telnyx-webrtc-ios" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/team-telnyx/telnyx-webrtc-ios.git";
-			requirement = {
-				kind = exactVersion;
-				version = 4.2.4;
 			};
 		};
 		AC96B0B621F15AFE8E4E4680 /* XCRemoteSwiftPackageReference "Reachability.swift" */ = {
@@ -1756,7 +1755,7 @@
 		};
 		7D5143F758F1245A2597A150 /* telnyx-webrtc-ios */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 8A910A0B70683A95409468E1 /* XCRemoteSwiftPackageReference "telnyx-webrtc-ios" */;
+			package = 8A910A0B70683A95409468E1 /* XCLocalSwiftPackageReference "." */;
 			productName = "telnyx-webrtc-ios";
 		};
 		9A81CEDB45F0CFA46BD870FC /* Starscream */ = {

@@ -1,5 +1,5 @@
 {
-  "originHash" : "af43fb7190d393dcdf8b6bab8620a08e38acf0d62f3527490084a701b3d0bb97",
+  "originHash" : "0f5543aef30b6b69d927ea0eca573cf3cfd8aa8bb02e2dfa3817a038bda2e571",
   "pins" : [
     {
       "identity" : "abseil-cpp-binary",
@@ -143,15 +143,6 @@
       "state" : {
         "revision" : "fed2f76413026cb0ae90999a8c9116949dfe6aa6",
         "version" : "1.41.0"
-      }
-    },
-    {
-      "identity" : "telnyx-webrtc-ios",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/team-telnyx/telnyx-webrtc-ios.git",
-      "state" : {
-        "revision" : "a9f025237659aa1f769e2329331ac69a1557d783",
-        "version" : "4.2.4"
       }
     },
     {
