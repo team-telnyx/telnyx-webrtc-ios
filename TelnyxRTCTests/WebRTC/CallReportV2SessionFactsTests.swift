@@ -70,6 +70,7 @@ final class CallReportV2SessionFactsTests: XCTestCase {
         let call = report.begin(id: "live-call", outbound: true, reattach: false, trickleIce: true,
                                 forceRelay: false, iceServerCount: 1)
         report.socketClosed(code: 1006, local: false, reconnect: true, failed: true)
+        report.socketClosed(code: 1001, local: false, reconnect: true)
         report.error(TxError.socketConnectionFailed(reason: .socketNotConnected), isFatal: true)
         report.network(.noConnection)
         report.network(.noConnection)

@@ -38,6 +38,7 @@ final class CallReportV2RemoteByeTests: XCTestCase {
     }
 
     override func tearDown() {
+        CallMicrophonePermission.setTestingProbe(nil)
         for call in client.calls.values {
             call.peer?.dispose()
         }
@@ -83,13 +84,25 @@ final class CallReportV2RemoteByeTests: XCTestCase {
         let call = Call(callId: callId, sessionId: "session-1", socket: socket,
                         delegate: client, iceServers: [])
         client.calls[callId] = call
+        CallMicrophonePermission.setTestingProbe(.granted)
         call.newCall(callerName: "Probe", callerNumber: "+100",
                      destinationNumber: "+199", clientState: nil)
         return call
     }
 
-    private func inviteReply(for sentMessages: [String]) -> String? {
-        guard let invite = sentMessages.last,
+    /// The invite goes out asynchronously (offer + ICE gathering); pump the main run loop
+    /// until it is on the socket.
+    private func waitForInvite(timeout: TimeInterval = 15) -> String? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let invite = socket.sentMessages.first(where: { $0.contains("telnyx_rtc.invite") }) { return invite }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return nil
+    }
+
+    private func inviteReply() -> String? {
+        guard let invite = waitForInvite(),
               let data = invite.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = object["id"] as? String else { return nil }
@@ -111,7 +124,7 @@ final class CallReportV2RemoteByeTests: XCTestCase {
     @available(iOS 13.0, *)
     func testServerByeBeforeAnswerIsRemoteHangupWithNoErrorEvents() throws {
         let call = outboundCall()
-        let reply = try XCTUnwrap(inviteReply(for: socket.sentMessages))
+        let reply = try XCTUnwrap(inviteReply())
         client.onMessageReceived(message: reply)
         client.onMessageReceived(message: bye(callId: call.callInfo?.callId ?? UUID(),
                                               cause: "UNALLOCATED_NUMBER",
@@ -146,7 +159,7 @@ final class CallReportV2RemoteByeTests: XCTestCase {
     @available(iOS 13.0, *)
     func testInviteReplyDoesNotMoveATerminalizedCallBackToTrying() throws {
         let call = outboundCall()
-        let reply = try XCTUnwrap(inviteReply(for: socket.sentMessages))
+        let reply = try XCTUnwrap(inviteReply())
         call.endCall(terminationReason: CallTerminationReason(cause: "NORMAL_CLEARING", causeCode: 16),
                      remoteBye: false)
         client.onMessageReceived(message: reply)
