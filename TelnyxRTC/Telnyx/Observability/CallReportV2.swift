@@ -1839,7 +1839,8 @@ private final class NativeV2Owner {
             self.previousNetwork = (type, online)
             self.observeShared(EventPayload.NetworkChanged(value: NetworkChangedPayload(initial: previous == nil,
                 network_type: type, online: online, effective_type: nil,
-                downlink_mbps: nil, extra: nil)), timestamp: timestamp, done: done)
+                downlink_mbps: nil, extra: NativeV2RawCallOptions.kotlinOptions(["trigger": trigger]))),
+                timestamp: timestamp, done: done)
         }
     }
     func outputDevice(id: String, label: String) {
@@ -2173,6 +2174,24 @@ internal enum NativeV2RecoveryGiveUp {
     static let attachRecoveryCause = "NORMAL_CLEARING"
     static let attachRecoveryCauseCode = 16
     static let attachRecoveryInitiator = "sdk:attach-recovery"
+}
+
+/// Builds the terminal call_ended event. The shared module's `callEnded(payload:totals:)`
+/// replaces `extra` with its own totals block (nil when there are no totals), which drops
+/// SDK facts such as `hangup_initiator`; merge them back so both survive.
+internal enum NativeV2CallEnded {
+    static func event(_ payload: CallEndedPayload, totals: TelnyxSharedModule.V2StatsFields?) -> EventPayload {
+        let event = AppleV2Values.shared.callEnded(payload: payload, totals: totals)
+        guard let sdkExtra = payload.extra, !sdkExtra.isEmpty,
+              let ended = (event as? EventPayload.CallEnded)?.value else { return event }
+        var merged = ended.extra ?? [:]
+        for (key, value) in sdkExtra { merged[key] = value }
+        return EventPayload.CallEnded(value: ended.doCopy(end_reason: ended.end_reason, cause: ended.cause,
+            cause_code: ended.cause_code, sip_code: ended.sip_code, sip_reason: ended.sip_reason,
+            last_state: ended.last_state, answered: ended.answered, duration_ms: ended.duration_ms,
+            talk_ms: ended.talk_ms, metrics_samples: ended.metrics_samples, totals: ended.totals,
+            extra: merged))
+    }
 }
 
 /// Classify only facts available at the native termination boundary, following the
@@ -2579,7 +2598,7 @@ private final class NativeV2Call {
                                     talk_ms: self.answeredAt.map { KotlinDouble(double: (now - $0) * 1000) },
                                     metrics_samples: self.samples, totals: zero,
                                     extra: NativeV2RawCallOptions.kotlinOptions(extraFields))
-                                let event = AppleV2Values.shared.callEnded(payload: payload, totals: totals)
+                                let event = NativeV2CallEnded.event(payload, totals: totals)
                                 if !self.timingComplete {
                                     self.emitTimings(complete: false, timestamp: timestamp) {
                                         self.owner.observe(event, call: self, timestamp: timestamp) {
@@ -2657,7 +2676,7 @@ private final class NativeV2Call {
                 extra: NativeV2RawCallOptions.kotlinOptions([
                     "hangup_initiator": NativeV2RecoveryGiveUp.attachRecoveryInitiator,
                     "final_stats_source": "last_observed_snapshot"]))
-            let event = AppleV2Values.shared.callEnded(payload: payload, totals: totals)
+            let event = NativeV2CallEnded.event(payload, totals: totals)
             let complete = { done(); continuation() }
             if !self.timingComplete {
                 self.emitTimings(complete: false, timestamp: timestamp) {
