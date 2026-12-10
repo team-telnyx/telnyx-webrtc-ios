@@ -720,6 +720,12 @@ internal final class CallReportV2Call {
         if #available(iOS 13.0, *) { (native as? NativeV2Call)?.state(state) }
         #endif
     }
+    /// JS parity: the invite reply moves Requesting → Trying exactly once.
+    func inviteReply() {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.inviteReply() }
+        #endif
+    }
     func start(peer: RTCPeerConnection?) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) { (native as? NativeV2Call)?.start(peer) }
@@ -731,7 +737,7 @@ internal final class CallReportV2Call {
     /// live native capture exists, the chain runs under a bounded UIKit background task so the
     /// terminal frame is captured (and uploaded) before iOS suspends the app.
     func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool = false,
-                sdkInitiated: Bool = false, completion: @escaping () -> Void) {
+                sdkInitiated: Bool = false, remoteBye: Bool = false, completion: @escaping () -> Void) {
         #if DEBUG
         finishRequestCount += 1
         #endif
@@ -740,7 +746,7 @@ internal final class CallReportV2Call {
             guard !didFinish else { return }
             didFinish = true
             let hold = V2TerminalFlushBackgroundHold()
-            native.finish(peer: peer, reason: reason, local: local, sdkInitiated: sdkInitiated) {
+            native.finish(peer: peer, reason: reason, local: local, sdkInitiated: sdkInitiated, remoteBye: remoteBye) {
                 hold.release()
                 completion()
             }
@@ -2098,6 +2104,11 @@ private final class NativeV2Owner {
     }
 }
 
+/// A server-initiated `telnyx_rtc.bye` initiator fact (JS parity: `remote:telnyx_rtc.bye`).
+internal enum NativeV2RemoteBye {
+    static let initiator = "remote:telnyx_rtc.bye"
+}
+
 /// Recovery give-up facts shared by the native call-ended classification (JS parity).
 internal enum NativeV2RecoveryGiveUp {
     static let cause = "RECOVERY_ON_TIMER_EXPIRE"
@@ -2218,6 +2229,9 @@ private final class NativeV2Call {
     // when recovery gives up, and a recovery reattach ends it sdk:attach-recovery.
     private var recoveryExhausted = false
     private var lastNonTerminal: TelnyxSharedModule.CallState?
+    // JS parity: the call_state hangup and destroy are emitted once, before call_ended;
+    // a later DONE state must not produce a second hangup.
+    var terminalStatesEmitted = false
     private weak var latestPeer: RTCPeerConnection?
     private let playoutTracker = NativeV2PlayoutTracker()
     init(owner: NativeV2Owner, outbound: Bool) { self.owner = owner; self.outbound = outbound }
@@ -2324,6 +2338,11 @@ private final class NativeV2Call {
             case .RECONNECTING, .DROPPED: mapped = .recovering
             case .DONE: mapped = .hangup
             }
+            if self.terminalStatesEmitted, mapped == .hangup {
+                // The terminal call_states were emitted before call_ended; the DONE
+                // disposition that follows it must not repeat them.
+                done(); return
+            }
             let previous = self.previous
             if mapped == .hangup, previous == .recovering {
                 // Reconnection gave up on a recovering call (DONE): the segment ends
@@ -2335,6 +2354,22 @@ private final class NativeV2Call {
             }
             self.previous = mapped
             self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: mapped,
+                previous_state: previous, extra: nil)), call: self, timestamp: timestamp, done: done)
+        }
+    }
+    /// JS parity: the invite reply moves Requesting → Trying exactly once. A reply that
+    /// arrives after another transition must not move the call back.
+    func inviteReply() {
+        let timestamp = NativeV2Owner.timestamp()
+        owner.enqueue { done in
+            guard !self.terminalStatesEmitted,
+                  self.previous == .theNew || self.previous == .requesting || self.previous == nil else {
+                done(); return
+            }
+            let previous = self.previous
+            self.previous = .trying
+            self.lastNonTerminal = .trying
+            self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: .trying,
                 previous_state: previous, extra: nil)), call: self, timestamp: timestamp, done: done)
         }
     }
@@ -2441,7 +2476,8 @@ private final class NativeV2Call {
             }
         }
     }
-    func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool, sdkInitiated: Bool, completion: @escaping () -> Void) {
+    func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool, sdkInitiated: Bool,
+                remoteBye: Bool, completion: @escaping () -> Void) {
         let endedAt = ProcessInfo.processInfo.systemUptime
         let timestamp = NativeV2Owner.timestamp()
         sampleQueue.async {
@@ -2455,45 +2491,64 @@ private final class NativeV2Call {
                     if let report = report { self.sample(report, final: true) }
                     self.owner.enqueue { done in
                         guard let lease = self.lease else { done(); return }
-                        self.owner.runtime.callTotals(lease: lease) { totals, _ in
-                            let zero = CallTotals(in_packets: 0, in_bytes: 0, in_lost: 0, in_discarded: 0,
-                                in_samples: nil, in_concealed_samples: nil, in_concealment_events: nil,
-                                out_packets: 0, out_bytes: 0, out_retransmitted_packets: nil, out_nacks: nil,
-                                remote_lost: nil, rtt_avg_ms: nil, rtt_max_ms: nil, rtcp_rtt_avg_ms: nil, pair_changes: 0)
-                            let now = endedAt
-                            let exhausted = self.recoveryExhausted || self.previous == .recovering
-                            let endReason: CallEndReason = exhausted ? .networkLost
-                                : NativeV2Termination.classify(reason: reason, local: local,
-                                    outbound: self.outbound, answered: self.answeredAt != nil, sdkInitiated: sdkInitiated)
-                            let cause = exhausted ? NativeV2RecoveryGiveUp.cause : reason?.cause
-                            let causeCode = exhausted ? NativeV2RecoveryGiveUp.causeCode : reason?.causeCode
-                            let lastState: TelnyxSharedModule.CallState = exhausted
-                                ? (self.lastNonTerminal ?? .recovering) : (self.previous ?? .theNew)
-                            var extraFields: [String: Any] = [:]
-                            if exhausted { extraFields["hangup_initiator"] = NativeV2RecoveryGiveUp.initiator }
-                            let payload = CallEndedPayload(end_reason: endReason, cause: cause,
-                                cause_code: causeCode.map { KotlinDouble(double: Double($0)) },
-                                sip_code: reason?.sipCode.map { KotlinDouble(double: Double($0)) }, sip_reason: reason?.sipReason,
-                                last_state: lastState, answered: self.answeredAt != nil,
-                                duration_ms: (now - self.startTime) * 1000,
-                                talk_ms: self.answeredAt.map { KotlinDouble(double: (now - $0) * 1000) },
-                                metrics_samples: self.samples, totals: zero,
-                                extra: NativeV2RawCallOptions.kotlinOptions(extraFields))
-                            let event = AppleV2Values.shared.callEnded(payload: payload, totals: totals)
-                            if !self.timingComplete {
-                                self.emitTimings(complete: false, timestamp: timestamp) {
+                        // JS parity: the call_state hangup and destroy precede call_ended.
+                        let emitTerminalStates: (TelnyxSharedModule.CallTotals?) -> Void = { totals in
+                            let observeEnded: () -> Void = {
+                                let zero = CallTotals(in_packets: 0, in_bytes: 0, in_lost: 0, in_discarded: 0,
+                                    in_samples: nil, in_concealed_samples: nil, in_concealment_events: nil,
+                                    out_packets: 0, out_bytes: 0, out_retransmitted_packets: nil, out_nacks: nil,
+                                    remote_lost: nil, rtt_avg_ms: nil, rtt_max_ms: nil, rtcp_rtt_avg_ms: nil, pair_changes: 0)
+                                let now = endedAt
+                                let exhausted = self.recoveryExhausted || self.previous == .recovering
+                                let endReason: CallEndReason = exhausted ? .networkLost
+                                    : NativeV2Termination.classify(reason: reason, local: local,
+                                        outbound: self.outbound, answered: self.answeredAt != nil, sdkInitiated: sdkInitiated)
+                                let cause = exhausted ? NativeV2RecoveryGiveUp.cause : reason?.cause
+                                let causeCode = exhausted ? NativeV2RecoveryGiveUp.causeCode : reason?.causeCode
+                                let lastState: TelnyxSharedModule.CallState = exhausted
+                                    ? (self.lastNonTerminal ?? .recovering) : (self.previous ?? .theNew)
+                                var extraFields: [String: Any] = [:]
+                                if exhausted {
+                                    extraFields["hangup_initiator"] = NativeV2RecoveryGiveUp.initiator
+                                } else if remoteBye {
+                                    extraFields["hangup_initiator"] = NativeV2RemoteBye.initiator
+                                }
+                                let payload = CallEndedPayload(end_reason: endReason, cause: cause,
+                                    cause_code: causeCode.map { KotlinDouble(double: Double($0)) },
+                                    sip_code: reason?.sipCode.map { KotlinDouble(double: Double($0)) }, sip_reason: reason?.sipReason,
+                                    last_state: lastState, answered: self.answeredAt != nil,
+                                    duration_ms: (now - self.startTime) * 1000,
+                                    talk_ms: self.answeredAt.map { KotlinDouble(double: (now - $0) * 1000) },
+                                    metrics_samples: self.samples, totals: zero,
+                                    extra: NativeV2RawCallOptions.kotlinOptions(extraFields))
+                                let event = AppleV2Values.shared.callEnded(payload: payload, totals: totals)
+                                if !self.timingComplete {
+                                    self.emitTimings(complete: false, timestamp: timestamp) {
+                                        self.owner.observe(event, call: self, timestamp: timestamp) {
+                                            self.owner.removeLiveCall(self)
+                                            done()
+                                        }
+                                    }
+                                } else {
                                     self.owner.observe(event, call: self, timestamp: timestamp) {
                                         self.owner.removeLiveCall(self)
                                         done()
                                     }
                                 }
-                            } else {
-                                self.owner.observe(event, call: self, timestamp: timestamp) {
-                                    self.owner.removeLiveCall(self)
-                                    done()
+                            }
+                            guard self.previous != .hangup else { observeEnded() }
+                            self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: .hangup,
+                                previous_state: self.previous, extra: nil)), call: self, timestamp: timestamp) {
+                                self.previous = .hangup
+                                self.terminalStatesEmitted = true
+                                self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: .destroy,
+                                    previous_state: .hangup, extra: nil)), call: self, timestamp: timestamp) {
+                                    self.previous = .destroy
+                                    observeEnded()
                                 }
                             }
                         }
+                        self.owner.runtime.callTotals(lease: lease) { totals, _ in emitTerminalStates(totals) }
                     }
                     DispatchQueue.main.async(execute: completion)
                 }

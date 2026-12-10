@@ -711,6 +711,19 @@ public class TxClient: ScopedSDKLogSource {
     private var connectionGeneration: UInt = 0
     private var disconnectTerminations: [(callId: UUID, reason: CallTerminationReason?)]?
 
+    /// Calls that already reached their terminal flush (bounded, most recent last). A
+    /// CallKit end that arrives for one of these is a benign duplicate, not an error.
+    private var recentlyEndedCallIds: [UUID] = []
+    private static let recentlyEndedCallIdsLimit = 32
+
+    private func rememberEndedCallId(_ callId: UUID) {
+        guard !recentlyEndedCallIds.contains(callId) else { return }
+        recentlyEndedCallIds.append(callId)
+        if recentlyEndedCallIds.count > Self.recentlyEndedCallIdsLimit {
+            recentlyEndedCallIds.removeFirst()
+        }
+    }
+
     private func installSocket() {
         connectionGeneration &+= 1
         socket?.delegate = nil
@@ -1785,6 +1798,7 @@ public class TxClient: ScopedSDKLogSource {
         guard let placeholder = calls[callId], placeholder.direction == .ATTACH,
               placeholder.remoteSdp == "" else { return }
         calls.removeValue(forKey: callId)
+        rememberEndedCallId(callId)
         placeholder.delegate = nil
         placeholder.endCall(terminationReason: reason)
     }
@@ -1874,6 +1888,11 @@ public class TxClient: ScopedSDKLogSource {
             }
             endAction.fulfill()
             endAction.fulfill()
+        } else if recentlyEndedCallIds.contains(endAction.callUUID) {
+            // The call already reached its terminal flush (e.g. the server BYE came
+            // first): a CallKit end for it is benign and must not surface as an error.
+            Logger.log.scoped(self).w(message: "TxClient:: endCallFromCallkit - call already ended for \(endAction.callUUID)")
+            failEndCallAction(endAction)
         } else {
             Logger.log.scoped(self).e(message: "TxClient:: endCallFromCallkit failed - no call found for \(endAction.callUUID)")
             failEndCallAction(endAction)
@@ -2850,6 +2869,7 @@ extension TxClient: CallProtocol {
             }
         }
         self.calls.removeValue(forKey: callId)
+        rememberEndedCallId(callId)
         // Clean up reverse mapping if this was a push call with different signaling ID
         if call.signalingCallId != callId {
             socketToAppCallId.removeValue(forKey: call.signalingCallId)
@@ -3284,6 +3304,13 @@ extension TxClient : SocketDelegate {
             }
 
             guard let sessionId = result["sessid"] as? String, !sessionId.isEmpty else { return }
+            // The outbound invite's JSON-RPC reply: while a call is requesting, JS moves
+            // the report's call_state to trying. Matched by the invite's request id so a
+            // login result can never fabricate it.
+            for call in self.calls.values where call.pendingInviteId == vertoMessage.id {
+                call.callReportV2Call?.inviteReply()
+                call.pendingInviteId = nil
+            }
             // Only server-confirmed identity may be used by subsequent reconnects.
             // Only server-confirmed identity may be used by subsequent reconnects.
             self.sessionId = sessionId

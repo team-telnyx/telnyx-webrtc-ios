@@ -425,6 +425,11 @@ public class Call: ScopedSDKLogSource {
     /// Guards the terminalization so every end path finishes the V2 report exactly once.
     private var didTerminalize: Bool = false
 
+    /// The id of the last outbound INVITE sent for this call. The server's JSON-RPC
+    /// reply carries it and moves the report's call_state to trying (JS: invite reply
+    /// while Requesting → Trying).
+    internal var pendingInviteId: String? = nil
+
     /// The current state of the call. Possible values:
     /// - NEW: Call object created but not yet initiated
     /// - CONNECTING: Outbound call is being established
@@ -800,8 +805,9 @@ public class Call: ScopedSDKLogSource {
     /// `answered=false`), and the DONE state is reached through the normal path.
     /// No BYE is sent here: local ends use `hangup`, remote ends receive a BYE.
     /// `sdkInitiated` marks an SDK-initiated failure (e.g. a denied microphone), which
-    /// classifies the report as `failed` regardless of the cause.
-    internal func endCall(terminationReason: CallTerminationReason? = nil, sdkInitiated: Bool = false) {
+    /// classifies the report as `failed` regardless of the cause. `remoteBye` marks a
+    /// server-initiated `telnyx_rtc.bye`, whose initiator the report carries.
+    internal func endCall(terminationReason: CallTerminationReason? = nil, sdkInitiated: Bool = false, remoteBye: Bool = false) {
         guard !didTerminalize else {
             Logger.log.scoped(self).i(message: "Call:: endCall ignored - call already terminalized")
             return
@@ -844,7 +850,7 @@ public class Call: ScopedSDKLogSource {
         }
         if let report = self.callReportV2Call {
             report.finish(peer: endingPeer?.connection, reason: terminationReason, local: self.endedLocally,
-                          sdkInitiated: sdkInitiated, completion: dispose)
+                          sdkInitiated: sdkInitiated, remoteBye: remoteBye, completion: dispose)
         } else { dispose() }
     }
 
@@ -1061,6 +1067,12 @@ extension Call {
     /// emit nothing. Public signatures and behavior are otherwise identical.
     internal func hangup(origin: CallRequestOrigin) {
         Logger.log.scoped(self).i(message: "Call:: hangup()")
+        guard !didTerminalize else {
+            // The call is already terminal (e.g. the server BYE arrived first): a second
+            // BYE for a call the server has already ended only produces -32002 noise.
+            Logger.log.scoped(self).i(message: "Call:: hangup ignored - call already terminalized")
+            return
+        }
         guard let sessionId = self.sessionId else { return }
 
         // Telemetry for the request itself: only a genuine sdk_api request is reported
@@ -1824,6 +1836,7 @@ extension Call : PeerDelegate {
             
             let message = inviteMessage.encode() ?? ""
             self.socket?.sendMessage(message: message)
+            self.pendingInviteId = inviteMessage.id
             self.timingRecorder?.record(.inviteSent)
             self.updateCallState(callState: .CONNECTING)
             Logger.log.scoped(self).s(message: "Send invite >> \(message)")
@@ -1903,7 +1916,7 @@ extension Call {
             }
             
             // Close call with termination reason
-            self.endCall(terminationReason: terminationReason)
+            self.endCall(terminationReason: terminationReason, remoteBye: true)
             
             if(txClient.sendFileLogs){
                 FileLogger.shared.log("Call:: BYE \(message)")
