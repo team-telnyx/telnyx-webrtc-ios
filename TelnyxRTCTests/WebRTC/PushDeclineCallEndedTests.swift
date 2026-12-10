@@ -106,7 +106,7 @@ final class PushDeclineCallEndedTests: XCTestCase {
         client.calls[callId] = call
         call.updateCallState(callState: .RINGING)
 
-        let endAction = CXEndCallAction(callUUID: callId)
+        let endAction = CXEndCallAction(call: callId)
         client.endCallFromCallkit(endAction: endAction, callId: callId)
 
         // The decline_push login is sent now; the disconnect follows ~1s later and the
@@ -123,7 +123,7 @@ final class PushDeclineCallEndedTests: XCTestCase {
         XCTAssertEqual((ended?["cause_code"] as? NSNumber)?.doubleValue ?? 0, 17.0, accuracy: 0.01)
         XCTAssertEqual((ended?["answered"] as? NSNumber)?.boolValue, false)
         XCTAssertEqual((ended?["last_state"] as? String) ?? "", "ringing")
-        XCTAssertEqual((ended?["ids"] as? [String: Any])?["call_id"] ?? "",
+        XCTAssertEqual((ended?["ids"] as? [String: Any])?["call_id"] as? String ?? "",
                        callId.uuidString.lowercased())
         // The terminal BYE went out while the socket was still up, before the disconnect
         // closed it.

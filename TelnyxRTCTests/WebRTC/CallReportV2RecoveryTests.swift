@@ -81,7 +81,7 @@ final class CallReportV2RecoveryTests: XCTestCase {
         let original = report.begin(id: "recovered-call", outbound: true, reattach: false, trickleIce: true,
                                     forceRelay: false, iceServerCount: 1)
         original.state(.ACTIVE)
-        original.state(.DROPPED)
+        original.state(.DROPPED(reason: .networkLost))
         var events = waitForFrames(report)
         var names = events.map { $0["name"] as? String }
         XCTAssertFalse(names.contains("call_ended"),
@@ -112,7 +112,7 @@ final class CallReportV2RecoveryTests: XCTestCase {
             XCTFail("expected one call_ended and two call_started events")
         }
         XCTAssertTrue(events
-            .filter { ["call_started", "call_state", "call_ended"].contains($0["name"] ?? "") }
+            .filter { ["call_started", "call_state", "call_ended"].contains(($0["name"] as? String) ?? "") }
             .allSatisfy { callId(of: $0) == "recovered-call" })
     }
 
@@ -122,8 +122,8 @@ final class CallReportV2RecoveryTests: XCTestCase {
         let call = report.begin(id: "lost-call", outbound: false, reattach: false, trickleIce: true,
                                 forceRelay: false, iceServerCount: 1)
         call.state(.ACTIVE)
-        call.state(.DROPPED)
-        call.state(.DONE)
+        call.state(.DROPPED(reason: .networkLost))
+        call.state(.DONE())
         call.finish(peer: nil, reason: CallTerminationReason(cause: "NORMAL_CLEARING", causeCode: 16),
                     local: true, sdkInitiated: false) {}
         let events = waitForFrames(report)
@@ -144,8 +144,8 @@ final class CallReportV2RecoveryTests: XCTestCase {
         let call = report.begin(id: "exhausted-call", outbound: false, reattach: false, trickleIce: true,
                                 forceRelay: false, iceServerCount: 1)
         call.state(.ACTIVE)
-        call.state(.DROPPED)
-        call.state(.DONE)
+        call.state(.DROPPED(reason: .networkLost))
+        call.state(.DONE())
         call.finish(peer: nil, reason: CallTerminationReason(cause: "NORMAL_CLEARING", causeCode: 16),
                     local: true, sdkInitiated: false) {}
         // The reconnect-timeout client error is app-facing only: every recovering call

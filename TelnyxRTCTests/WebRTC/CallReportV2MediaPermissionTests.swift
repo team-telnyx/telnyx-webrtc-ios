@@ -239,7 +239,7 @@ private final class RecordingDelegate: NoopDelegate {
 
     override func onClientError(error: Error) { clientErrors.append(error) }
     override func onCallStateUpdated(callState: CallState, callId: UUID) {
-        if case .DONE = callState { doneEvents.append((callId, callState.getReason())) }
+        if case let .DONE(reason) = callState { doneEvents.append((callId, reason)) }
     }
 }
 

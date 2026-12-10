@@ -77,7 +77,7 @@ final class CallReportV2SessionFactsTests: XCTestCase {
         let events = waitForFrames(report)
 
         let network = events.filter { $0["name"] as? String == "network_changed" }
-        XCTAssertEqual(network.map(callId(of)), [nil, "live-call", "live-call"],
+        XCTAssertEqual(network.map { callId(of: $0) }, [nil, "live-call", "live-call"],
                        "the initial fact stays SDK-scoped; in-call transitions are stamped")
         let triggers = network.compactMap { (($0["payload"] as? [String: Any])?["extra"] as? [String: Any])?["trigger"] as? String }
         XCTAssertEqual(triggers, ["initial", "offline", "online"])
