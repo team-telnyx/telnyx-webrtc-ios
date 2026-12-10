@@ -2490,8 +2490,8 @@ private final class NativeV2Owner {
             guard self.lastInputId != id else { done(); return }; self.lastInputId = id
             // JS/Android parity: the device in use when the session (or call) starts is
             // announced once with `initial = true`; later reports carry false.
-            let initial = (inputDeviceAnnounced == false)
-            inputDeviceAnnounced = true
+            let initial = (self.inputDeviceAnnounced == false)
+            self.inputDeviceAnnounced = true
             self.observe(EventPayload.InputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
                 device_count: self.cachedRouteFacts().inputDeviceCount.map { KotlinDouble(double: $0) },
                 extra: nil, initial: KotlinBoolean(bool: initial))), timestamp: timestamp, done: done)
@@ -2535,8 +2535,8 @@ private final class NativeV2Owner {
             self.lastOutputId = id
             // device_count stays nil: currentRoute.outputs is the selected output, not an
             // inventory, and iOS has no public all-available-output inventory to measure.
-            let initial = (outputDeviceAnnounced == false)
-            outputDeviceAnnounced = true
+            let initial = (self.outputDeviceAnnounced == false)
+            self.outputDeviceAnnounced = true
             self.observe(EventPayload.OutputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
                 device_count: nil, extra: nil, initial: KotlinBoolean(bool: initial))), timestamp: timestamp, done: done)
         }
@@ -3308,7 +3308,7 @@ private final class NativeV2Call {
     private func markTimingExtra(_ field: String) {
         owner.enqueue { done in
             let elapsed = max(0, ProcessInfo.processInfo.systemUptime - startTime) * 1000
-            timingExtras = NativeV2MediaSnapshot.advancedTimingExtras(timingExtras, adding: field, elapsed: elapsed)
+            timingExtras = NativeV2RtpFacts.advancedTimingExtras(timingExtras, adding: field, elapsed: elapsed)
             done()
         }
     }
@@ -3535,7 +3535,7 @@ private final class NativeV2Call {
         guard state == .gathering else { return }
         let observedAt = ProcessInfo.processInfo.systemUptime
         owner.enqueue { done in
-            if gatheringStartedAt == nil { gatheringStartedAt = observedAt }
+            if self.gatheringStartedAt == nil { self.gatheringStartedAt = observedAt }
             done()
         }
     }

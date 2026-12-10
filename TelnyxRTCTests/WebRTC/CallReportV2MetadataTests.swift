@@ -840,10 +840,10 @@ final class CallReportV2MetadataTests: XCTestCase {
     /// The call_timings extras keep the first mark per field; later observations never
     /// move an establishment timing.
     func testTimingExtrasMarkOnce() {
-        XCTAssertEqual(NativeV2MediaSnapshot.advancedTimingExtras([:], adding: "ice_checking_ms", elapsed: 12.5), ["ice_checking_ms": 12.5])
-        XCTAssertEqual(NativeV2MediaSnapshot.advancedTimingExtras(["ice_checking_ms": 12.5], adding: "ice_checking_ms", elapsed: 40.0),
+        XCTAssertEqual(NativeV2RtpFacts.advancedTimingExtras([:], adding: "ice_checking_ms", elapsed: 12.5), ["ice_checking_ms": 12.5])
+        XCTAssertEqual(NativeV2RtpFacts.advancedTimingExtras(["ice_checking_ms": 12.5], adding: "ice_checking_ms", elapsed: 40.0),
                        ["ice_checking_ms": 12.5])
-        XCTAssertEqual(NativeV2MediaSnapshot.advancedTimingExtras(["ice_checking_ms": 12.5], adding: "peer_connecting_ms", elapsed: 9.0),
+        XCTAssertEqual(NativeV2RtpFacts.advancedTimingExtras(["ice_checking_ms": 12.5], adding: "peer_connecting_ms", elapsed: 9.0),
                        ["ice_checking_ms": 12.5, "peer_connecting_ms": 9.0])
     }
 
