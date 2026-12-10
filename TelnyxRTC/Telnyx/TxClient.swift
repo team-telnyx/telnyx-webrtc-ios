@@ -845,7 +845,7 @@ public class TxClient: ScopedSDKLogSource {
             sdkName = "SIGNALING_RECOVERY_REQUIRED"
             message = "Signaling recovery required"
             extra["reason"] = reason
-            if let source = source { extra["source"] = source }
+            extra["source"] = source
         }
         extra["sdk_name"] = sdkName
         extra["message"] = message
@@ -3312,8 +3312,8 @@ extension TxClient : SocketDelegate {
             // Use the existing ServerErrorReason.signalingServerError approach
             let err = TxError.serverError(reason: .signalingServerError(message: message, code: code))
             self.callReportV2.error(err,
-                                    call: self.call(forErrorId: vertoMessage.id, params: vertoMessage.params)?.nativePushCallTarget,
-                                    rpcId: vertoMessage.id)
+                                    rpcId: vertoMessage.id,
+                                    call: self.call(forErrorId: vertoMessage.id, params: vertoMessage.params)?.nativePushCallTarget)
             self.delegate?.onClientError(error: err)
             guard connectionGeneration == messageGeneration else { return }
         }
