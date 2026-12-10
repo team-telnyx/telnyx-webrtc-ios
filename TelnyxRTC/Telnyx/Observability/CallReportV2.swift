@@ -744,15 +744,19 @@ internal final class CallReportV2Call {
         }
         #endif
     }
-    func state(_ state: CallState) {
+    func state(_ state: CallState, peer: RTCPeerConnection? = nil) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
-        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.state(state) }
+        if #available(iOS 13.0, *), let call = native as? NativeV2Call {
+            call.state(state, peer: NativeV2PeerStates.read(peer))
+        }
         #endif
     }
     /// JS parity: the invite reply moves Requesting → Trying exactly once.
-    func inviteReply() {
+    func inviteReply(peer: RTCPeerConnection? = nil) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
-        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.inviteReply() }
+        if #available(iOS 13.0, *), let call = native as? NativeV2Call {
+            call.inviteReply(peer: NativeV2PeerStates.read(peer))
+        }
         #endif
     }
     func start(peer: RTCPeerConnection?) {
@@ -766,7 +770,8 @@ internal final class CallReportV2Call {
     /// live native capture exists, the chain runs under a bounded UIKit background task so the
     /// terminal frame is captured (and uploaded) before iOS suspends the app.
     func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool = false,
-                sdkInitiated: Bool = false, remoteBye: Bool = false, completion: @escaping () -> Void) {
+                sdkInitiated: Bool = false, remoteBye: Bool = false, initiator: String? = nil,
+                completion: @escaping () -> Void) {
         #if DEBUG
         finishRequestCount += 1
         #endif
@@ -775,7 +780,10 @@ internal final class CallReportV2Call {
             guard !didFinish else { return }
             didFinish = true
             let hold = V2TerminalFlushBackgroundHold()
-            native.finish(peer: peer, reason: reason, local: local, sdkInitiated: sdkInitiated, remoteBye: remoteBye) {
+            // JS `noteHangup`: the peer states are frozen when the end starts, before
+            // the final stats read and the peer disposal.
+            native.finish(peer: peer, reason: reason, local: local, sdkInitiated: sdkInitiated, remoteBye: remoteBye,
+                          initiator: initiator, hangupPeer: NativeV2PeerStates.read(peer)) {
                 hold.release()
                 completion()
             }
@@ -2170,6 +2178,84 @@ internal enum NativeV2RemoteBye {
     static let initiator = "remote:telnyx_rtc.bye"
 }
 
+/// The JS `hangup.initiator` vocabulary for the native end paths (BaseCall.ts /
+/// BrowserSession.ts): the app's own hangup, the client disconnect retiring live
+/// calls, and the SDK ending a call it cannot give media.
+internal enum NativeV2HangupInitiator {
+    static let appHangup = "app:call.hangup"
+    static let clientDisconnect = "app:client.disconnect"
+    static let mediaError = "sdk:media-error"
+
+    /// The recorded initiator for one terminal: a recovery give-up wins, then an
+    /// explicit initiator from the end path, then the remote BYE, then the app's own
+    /// hangup. A non-local end without a known origin carries none (JS: an absent
+    /// initiator), never a guessed one.
+    static func resolve(exhausted: Bool, explicit: String?, remoteBye: Bool, local: Bool) -> String? {
+        if exhausted { return NativeV2RecoveryGiveUp.initiator }
+        if let explicit = explicit, !explicit.isEmpty { return explicit }
+        if remoteBye { return NativeV2RemoteBye.initiator }
+        return local ? appHangup : nil
+    }
+}
+
+/// JS `readPeerStates`: the owning peer's signaling, ICE gathering, ICE connection
+/// and connection states as W3C strings, read from the live peer. A missing peer
+/// yields nil, never an invented state.
+internal enum NativeV2PeerStates {
+    static func read(_ peer: RTCPeerConnection?) -> [String: String]? {
+        guard let peer = peer else { return nil }
+        return [
+            "signaling_state": signaling(peer.signalingState),
+            "ice_gathering_state": gathering(peer.iceGatheringState),
+            "ice_connection_state": iceConnection(peer.iceConnectionState),
+            "connection_state": connection(peer.connectionState),
+        ].compactMapValues { $0 }
+    }
+    static func signaling(_ state: RTCSignalingState) -> String? {
+        switch state {
+        case .stable: return "stable"
+        case .haveLocalOffer: return "have-local-offer"
+        case .haveLocalPrAnswer: return "have-local-pranswer"
+        case .haveRemoteOffer: return "have-remote-offer"
+        case .haveRemotePrAnswer: return "have-remote-pranswer"
+        case .closed: return "closed"
+        @unknown default: return nil
+        }
+    }
+    static func gathering(_ state: RTCIceGatheringState) -> String? {
+        switch state {
+        case .new: return "new"
+        case .gathering: return "gathering"
+        case .complete: return "complete"
+        @unknown default: return nil
+        }
+    }
+    static func iceConnection(_ state: RTCIceConnectionState) -> String? {
+        switch state {
+        case .new: return "new"
+        case .checking: return "checking"
+        case .connected: return "connected"
+        case .completed: return "completed"
+        case .failed: return "failed"
+        case .disconnected: return "disconnected"
+        case .closed: return "closed"
+        case .count: return nil
+        @unknown default: return nil
+        }
+    }
+    static func connection(_ state: RTCPeerConnectionState) -> String? {
+        switch state {
+        case .new: return "new"
+        case .connecting: return "connecting"
+        case .connected: return "connected"
+        case .disconnected: return "disconnected"
+        case .failed: return "failed"
+        case .closed: return "closed"
+        @unknown default: return nil
+        }
+    }
+}
+
 /// Recovery give-up facts shared by the native call-ended classification (JS parity).
 internal enum NativeV2RecoveryGiveUp {
     static let cause = "RECOVERY_ON_TIMER_EXPIRE"
@@ -2180,21 +2266,15 @@ internal enum NativeV2RecoveryGiveUp {
     static let attachRecoveryInitiator = "sdk:attach-recovery"
 }
 
-/// Builds the terminal call_ended event. The shared module's `callEnded(payload:totals:)`
-/// replaces `extra` with its own totals block (nil when there are no totals), which drops
-/// SDK facts such as `hangup_initiator`; merge them back so both survive.
+/// Builds the terminal call_ended event. Since TelnyxSharedModule 0.2.11
+/// `AppleV2Values.callEnded(payload:totals:)` merges the host `extra`
+/// (hangup_initiator, peer, counters, ...) with the reducer's `extra.totals` on the
+/// Kotlin side. Swift never reads the returned `extra` back: Kotlin/Native bridges a
+/// nested `JsonObject` value as a Foundation map, which traps when force-cast to
+/// `JsonElement` (the 0.2.10 RemoteBye crash).
 internal enum NativeV2CallEnded {
     static func event(_ payload: CallEndedPayload, totals: TelnyxSharedModule.V2StatsFields?) -> EventPayload {
-        let event = AppleV2Values.shared.callEnded(payload: payload, totals: totals)
-        guard let sdkExtra = payload.extra, !sdkExtra.isEmpty,
-              let ended = (event as? EventPayload.CallEnded)?.value else { return event }
-        var merged = ended.extra ?? [:]
-        for (key, value) in sdkExtra { merged[key] = value }
-        return EventPayload.CallEnded(value: ended.doCopy(end_reason: ended.end_reason, cause: ended.cause,
-            cause_code: ended.cause_code, sip_code: ended.sip_code, sip_reason: ended.sip_reason,
-            last_state: ended.last_state, answered: ended.answered, duration_ms: ended.duration_ms,
-            talk_ms: ended.talk_ms, metrics_samples: ended.metrics_samples, totals: ended.totals,
-            extra: merged))
+        AppleV2Values.shared.callEnded(payload: payload, totals: totals)
     }
 }
 
@@ -2313,7 +2393,25 @@ private final class NativeV2Call {
     var terminalStatesEmitted = false
     private weak var latestPeer: RTCPeerConnection?
     private let playoutTracker = NativeV2PlayoutTracker()
+    // JS call_ended counters. Peer count and stats failures are owned by the sample
+    // queue; candidate counts and the state clock by the owner queue.
+    private var peerConnections = 0.0
+    private var statsFailures = 0.0
+    private var localCandidates = 0.0
+    private var remoteCandidates = 0.0
+    private var lastStateAt: Double?
     init(owner: NativeV2Owner, outbound: Bool) { self.owner = owner; self.outbound = outbound }
+
+    /// JS `onState` extra: elapsed time since the call started and since the previous
+    /// call_state, plus the owning peer's states when a peer exists. Runs on the owner
+    /// queue; `at` is the callback's own monotonic time.
+    func stateExtra(at: Double, peer: [String: String]?) -> [String: Kotlinx_serialization_jsonJsonElement] {
+        var extra: [String: Any] = ["since_call_started_ms": max(0, at - startTime) * 1000]
+        if let last = lastStateAt { extra["since_previous_state_ms"] = max(0, at - last) * 1000 }
+        lastStateAt = at
+        if let peer = peer, !peer.isEmpty { extra["peer"] = peer }
+        return NativeV2RawCallOptions.kotlinOptions(extra)
+    }
 
     func nativeFact(_ fact: String, fields: [String: Any]) {
         // Direct delegation: NativeV2Owner.nativeFact owns the enqueue and its done; an
@@ -2327,6 +2425,7 @@ private final class NativeV2Call {
         guard let parsed = NativeV2MediaSnapshot.candidate(candidate.sdp) else { return }
         let timestamp = NativeV2Owner.timestamp()
         owner.enqueue { done in
+            if remote { self.remoteCandidates += 1 } else { self.localCandidates += 1 }
             self.owner.observe(EventPayload.IceCandidate(value: IceCandidatePayload(candidate_type: Self.candidateType(parsed.candidateType),
                 protocol: parsed.transportProtocol == "udp" ? .udp : .tcp, relay_protocol: nil, network_type: nil,
                 foundation: parsed.foundation, priority: KotlinDouble(double: parsed.priority),
@@ -2403,7 +2502,7 @@ private final class NativeV2Call {
             ice_connected_ms: t[.iceConnected], dtls_connected_ms: t[.dtlsConnected], first_packet_received_ms: nil,
             extra: nil)), call: self, timestamp: timestamp, done: done)
     }
-    func state(_ state: CallState) {
+    func state(_ state: CallState, peer: [String: String]? = nil) {
         let timestamp = NativeV2Owner.timestamp()
         let observedAt = ProcessInfo.processInfo.systemUptime
         owner.enqueue { done in
@@ -2433,13 +2532,15 @@ private final class NativeV2Call {
             }
             self.previous = mapped
             self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: mapped,
-                previous_state: previous, extra: nil)), call: self, timestamp: timestamp, done: done)
+                previous_state: previous, extra: self.stateExtra(at: observedAt, peer: peer))),
+                call: self, timestamp: timestamp, done: done)
         }
     }
     /// JS parity: the invite reply moves Requesting → Trying exactly once. A reply that
     /// arrives after another transition must not move the call back.
-    func inviteReply() {
+    func inviteReply(peer: [String: String]? = nil) {
         let timestamp = NativeV2Owner.timestamp()
+        let observedAt = ProcessInfo.processInfo.systemUptime
         owner.enqueue { done in
             guard !self.terminalStatesEmitted,
                   self.previous == .theNew || self.previous == .requesting || self.previous == nil else {
@@ -2449,12 +2550,15 @@ private final class NativeV2Call {
             self.previous = .trying
             self.lastNonTerminal = .trying
             self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: .trying,
-                previous_state: previous, extra: nil)), call: self, timestamp: timestamp, done: done)
+                previous_state: previous, extra: self.stateExtra(at: observedAt, peer: peer))),
+                call: self, timestamp: timestamp, done: done)
         }
     }
     func start(_ peer: RTCPeerConnection?) {
         sampleQueue.async {
             guard !self.finished, self.owner.isCollecting, let peer = peer else { return }
+            // JS `_peerConnections`: one per distinct peer this call ran on.
+            if self.latestPeer !== peer { self.peerConnections += 1 }
             if let old = self.latestPeer, old !== peer {
                 self.previousMedia = [:]
                 // A reconnected peer starts a fresh playout observation; the emission cap
@@ -2482,6 +2586,12 @@ private final class NativeV2Call {
         }
     }
     private func sample(_ report: RTCStatisticsReport, final: Bool = false) {
+        // JS `_statsFailures`: a stats read that produced nothing loses this interval
+        // only. The native API has no error path; an empty report is its failure.
+        if report.statistics.isEmpty {
+            if !final { statsFailures += 1 }
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let interval = max(1, (now - lastSampleAt) * 1000)
         lastSampleAt = now
@@ -2556,7 +2666,8 @@ private final class NativeV2Call {
         }
     }
     func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool, sdkInitiated: Bool,
-                remoteBye: Bool, completion: @escaping () -> Void) {
+                remoteBye: Bool, initiator: String? = nil, hangupPeer: [String: String]? = nil,
+                completion: @escaping () -> Void) {
         let endedAt = ProcessInfo.processInfo.systemUptime
         let timestamp = NativeV2Owner.timestamp()
         sampleQueue.async {
@@ -2567,7 +2678,12 @@ private final class NativeV2Call {
             let finish: (RTCStatisticsReport?) -> Void = { report in
                 self.sampleQueue.async {
                     guard !completed else { return }; completed = true
+                    // JS `final_stats`: whether the final stats read produced a usable report.
+                    let finalUsed = report.map { !$0.statistics.isEmpty } ?? false
                     if let report = report { self.sample(report, final: true) }
+                    // Sample-queue counters are frozen here, before the owner hop.
+                    let peerConnections = self.peerConnections
+                    let statsFailures = self.statsFailures
                     self.owner.enqueue { done in
                         guard let lease = self.lease else { done(); return }
                         // JS parity: the call_state hangup and destroy precede call_ended.
@@ -2583,11 +2699,18 @@ private final class NativeV2Call {
                             let lastState: TelnyxSharedModule.CallState = exhausted
                                 ? (self.lastNonTerminal ?? .recovering) : (self.previous ?? .theNew)
                             var extraFields: [String: Any] = [:]
-                            if exhausted {
-                                extraFields["hangup_initiator"] = NativeV2RecoveryGiveUp.initiator
-                            } else if remoteBye {
-                                extraFields["hangup_initiator"] = NativeV2RemoteBye.initiator
+                            if let initiator = NativeV2HangupInitiator.resolve(exhausted: exhausted, explicit: initiator,
+                                                                               remoteBye: remoteBye, local: local) {
+                                extraFields["hangup_initiator"] = initiator
                             }
+                            if let sipCallId = reason?.sipCallId, !sipCallId.isEmpty { extraFields["sip_call_id"] = sipCallId }
+                            if let hangupPeer = hangupPeer, !hangupPeer.isEmpty { extraFields["peer"] = hangupPeer }
+                            extraFields["peer_connections"] = peerConnections
+                            extraFields["ice_restarts"] = max(0, self.iceGeneration - 1)
+                            extraFields["local_candidates"] = self.localCandidates
+                            extraFields["remote_candidates"] = self.remoteCandidates
+                            extraFields["stats_failures"] = statsFailures
+                            extraFields["final_stats"] = finalUsed
                             let observeEnded: () -> Void = {
                                 let zero = CallTotals(in_packets: 0, in_bytes: 0, in_lost: 0, in_discarded: 0,
                                     in_samples: nil, in_concealed_samples: nil, in_concealment_events: nil,
@@ -2624,7 +2747,8 @@ private final class NativeV2Call {
                                     // DONE already mapped the hangup call_state; the
                                     // destroy still precedes call_ended.
                                     self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: .destroy,
-                                        previous_state: .hangup, extra: nil)), call: self, timestamp: timestamp) {
+                                        previous_state: .hangup, extra: self.stateExtra(at: endedAt, peer: hangupPeer))),
+                                        call: self, timestamp: timestamp) {
                                         self.previous = .destroy
                                         self.terminalStatesEmitted = true
                                         observeEnded()
@@ -2633,11 +2757,13 @@ private final class NativeV2Call {
                                 return
                             }
                             self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: .hangup,
-                                previous_state: self.previous, extra: nil)), call: self, timestamp: timestamp) {
+                                previous_state: self.previous, extra: self.stateExtra(at: endedAt, peer: hangupPeer))),
+                                call: self, timestamp: timestamp) {
                                 self.previous = .hangup
                                 self.terminalStatesEmitted = true
                                 self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: .destroy,
-                                    previous_state: .hangup, extra: nil)), call: self, timestamp: timestamp) {
+                                    previous_state: .hangup, extra: self.stateExtra(at: endedAt, peer: hangupPeer))),
+                                    call: self, timestamp: timestamp) {
                                     self.previous = .destroy
                                     observeEnded()
                                 }

@@ -1368,7 +1368,7 @@ public class TxClient: ScopedSDKLogSource {
             let decliningSocket = self.socket
             let declineGeneration = connectionGeneration
             let decliningCallId = currentCallId
-            retirePushPlaceholder(callId: decliningCallId, reason: terminationReason)
+            retirePushPlaceholder(callId: decliningCallId, reason: terminationReason, local: true)
             self.delegate?.onCallStateUpdated(callState: .DONE(reason: terminationReason), callId: decliningCallId)
 
             // The delegate can start another push before this callback returns.
@@ -1402,7 +1402,7 @@ public class TxClient: ScopedSDKLogSource {
         let disconnectingCalls = Array(self.calls.values)
         disconnectTerminations = []
         for call in disconnectingCalls {
-            call.hangup(origin: .connectionTeardown)
+            call.hangup(origin: .connectionTeardown, initiator: NativeV2HangupInitiator.clientDisconnect)
         }
         let terminations = disconnectTerminations ?? []
         disconnectTerminations = nil
@@ -1794,7 +1794,10 @@ public class TxClient: ScopedSDKLogSource {
         delegate?.onCallStateUpdated(callState: .DONE(reason: reason), callId: callId)
     }
 
-    private func retirePushPlaceholder(callId: UUID, reason: CallTerminationReason) {
+    /// `local` marks the user's own CallKit decline: JS records a declined inbound call
+    /// as `app:call.hangup` (RN edba51de finding: the decline flush otherwise carried
+    /// no initiator). A failed push stays non-local.
+    private func retirePushPlaceholder(callId: UUID, reason: CallTerminationReason, local: Bool = false) {
         // Remove the unanswered placeholder before app code can disconnect
         // and hang it up again. A live call is handled by its own lifecycle.
         guard let placeholder = calls[callId], placeholder.direction == .ATTACH,
@@ -1802,6 +1805,7 @@ public class TxClient: ScopedSDKLogSource {
         calls.removeValue(forKey: callId)
         rememberEndedCallId(callId)
         placeholder.delegate = nil
+        if local { placeholder.endedLocally = true }
         placeholder.endCall(terminationReason: reason)
     }
 
@@ -3521,7 +3525,7 @@ extension TxClient : SocketDelegate {
               let pendingCall = calls[currentCallId],
               !pendingCall.callState.isConsideredActive else { return }
         Logger.log.scoped(self).i(message: "TxClient:: BYE for unmapped callID while a push call is pending - ending the push-pending call")
-        pendingCall.endCall(terminationReason: Self.terminationReason(fromVertoParams: message.params))
+        pendingCall.endCall(terminationReason: Self.terminationReason(fromVertoParams: message.params), remoteBye: true)
     }
 
     /// Mirrors Call's BYE cause extraction: only facts the message carries become the

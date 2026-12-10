@@ -124,6 +124,8 @@ final class PushDeclineCallEndedTests: XCTestCase {
         XCTAssertEqual((ended?["cause_code"] as? NSNumber)?.doubleValue ?? 0, 17.0, accuracy: 0.01)
         XCTAssertEqual((ended?["answered"] as? NSNumber)?.boolValue, false)
         XCTAssertEqual((ended?["last_state"] as? String) ?? "", "ringing")
+        // JS: the user's decline is the app's own hangup.
+        XCTAssertEqual(((ended?["extra"] as? [String: Any])?["hangup_initiator"] as? String) ?? "", "app:call.hangup")
         XCTAssertEqual((endedEvent?["ids"] as? [String: Any])?["call_id"] as? String ?? "",
                        callId.uuidString.lowercased())
         // The terminal BYE went out while the socket was still up, before the disconnect

@@ -288,7 +288,7 @@ public class Call: ScopedSDKLogSource {
     internal func recordInviteReply() {
         // A reply that lands after the call ended must not move its report back to trying.
         guard !didTerminalize else { return }
-        callReportV2Call?.inviteReply()
+        callReportV2Call?.inviteReply(peer: self.peer?.connection)
     }
 
     /// Test access to the per-call V2 capture so unit tests can assert that a push-pending
@@ -860,7 +860,8 @@ public class Call: ScopedSDKLogSource {
     /// `sdkInitiated` marks an SDK-initiated failure (e.g. a denied microphone), which
     /// classifies the report as `failed` regardless of the cause. `remoteBye` marks a
     /// server-initiated `telnyx_rtc.bye`, whose initiator the report carries.
-    internal func endCall(terminationReason: CallTerminationReason? = nil, sdkInitiated: Bool = false, remoteBye: Bool = false) {
+    internal func endCall(terminationReason: CallTerminationReason? = nil, sdkInitiated: Bool = false, remoteBye: Bool = false,
+                          initiator: String? = nil) {
         guard !didTerminalize else {
             Logger.log.scoped(self).i(message: "Call:: endCall ignored - call already terminalized")
             return
@@ -903,7 +904,7 @@ public class Call: ScopedSDKLogSource {
         }
         if let report = self.callReportV2Call {
             report.finish(peer: endingPeer?.connection, reason: terminationReason, local: self.endedLocally,
-                          sdkInitiated: sdkInitiated, remoteBye: remoteBye, completion: dispose)
+                          sdkInitiated: sdkInitiated, remoteBye: remoteBye, initiator: initiator, completion: dispose)
         } else { dispose() }
     }
 
@@ -957,7 +958,8 @@ public class Call: ScopedSDKLogSource {
             self.endedLocally = true
             self.socket?.sendMessage(message: bye.encode() ?? "")
         }
-        endCall(terminationReason: NativeV2MediaPermissionDenied.terminationReason, sdkInitiated: true)
+        endCall(terminationReason: NativeV2MediaPermissionDenied.terminationReason, sdkInitiated: true,
+                initiator: NativeV2HangupInitiator.mediaError)
     }
     
     internal func endForAttachCall() {
@@ -1002,7 +1004,7 @@ public class Call: ScopedSDKLogSource {
     }
 
     internal func updateCallState(callState: CallState) {
-        self.callReportV2Call?.state(callState)
+        self.callReportV2Call?.state(callState, peer: self.peer?.connection)
         Logger.log.scoped(self).i(message: "Call state updated: \(callState)")
         self.callState = callState
 
@@ -1085,7 +1087,9 @@ extension Call {
     /// `callkitBridge` forwards (already reported at the bridge) and
     /// `connectionTeardown` hangups (connection lifecycle, not a requested action)
     /// emit nothing. Public signatures and behavior are otherwise identical.
-    internal func hangup(origin: CallRequestOrigin) {
+    /// `initiator` overrides the recorded V2 hangup initiator (JS vocabulary), e.g.
+    /// `app:client.disconnect` for the client retiring its live calls.
+    internal func hangup(origin: CallRequestOrigin, initiator: String? = nil) {
         Logger.log.scoped(self).i(message: "Call:: hangup()")
         guard !didTerminalize else {
             // The call is already terminal (e.g. the server BYE arrived first): a second
@@ -1126,7 +1130,7 @@ extension Call {
         let message = byeMessage.encode() ?? ""
         self.endedLocally = true
         self.socket?.sendMessage(message: message)
-        self.endCall(terminationReason: terminationReason)
+        self.endCall(terminationReason: terminationReason, initiator: initiator)
     }
 
     /// Starts the process to answer the incoming call.

@@ -30,6 +30,14 @@ final class CallReportV2RemoteByeTests: XCTestCase {
         socket.callReportV2 = report
         client = TxClient()
         client.injectSignalingForTesting(socket: socket, sessionId: "session-1")
+        // The simulator's own path updates call reconnectClient(), which marks every
+        // registered call RECONNECTING at a random point; these tests drive the call
+        // lifecycle explicitly.
+        client.networkMonitor.stopMonitoring()
+        client.networkMonitor.onNetworkStateChange = nil
+        // A path update delivered before the detach is already queued on main
+        // (reconnectClient → RECONNECTING): flush it while no call exists, where it is a no-op.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         delegate = RecordingDelegate()
         client.delegate = delegate
         var config = TxConfig(sipUser: "probe", password: "not-a-real-password")
@@ -61,6 +69,13 @@ final class CallReportV2RemoteByeTests: XCTestCase {
     }
 
     private func waitForFrames(_ report: CallReportV2, timeout: TimeInterval = 30) -> [[String: Any]] {
+        // The terminal chain hops sample queue → final stats read → owner queue, and the
+        // call's DONE is delivered only after it observed call_ended. Draining before
+        // that hop landed returned a capture without the call_ended (seen 1 in 3 runs).
+        let deadline = Date().addingTimeInterval(10)
+        while delegate.doneEvents.isEmpty && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
         let drained = expectation(description: "owner queue drained")
         report.whenDrainedForTesting { drained.fulfill() }
         wait(for: [drained], timeout: timeout)
@@ -174,6 +189,86 @@ final class CallReportV2RemoteByeTests: XCTestCase {
         let lateTrying = events.filter { ($0["payload"] as? [String: Any])?["state"] as? String == "trying" }
         XCTAssertTrue(lateTrying.isEmpty,
                       "a reply after the terminal states must not move the call back to trying")
+    }
+
+    // MARK: - W39 group A: initiators, state clock, JS call_ended counters
+
+    private func ended(_ events: [[String: Any]]) -> [String: Any]? {
+        events.first { $0["name"] as? String == "call_ended" }?["payload"] as? [String: Any]
+    }
+
+    @available(iOS 13.0, *)
+    func testAppHangupBeforeAnswerIsCancelledByTheApp() throws {
+        let call = outboundCall()
+        let reply = try XCTUnwrap(inviteReply())
+        client.onMessageReceived(message: reply)
+        call.hangup()
+        let ended = self.ended(waitForFrames(report))
+        XCTAssertEqual(ended?["end_reason"] as? String, "cancelled")
+        XCTAssertEqual(((ended?["extra"] as? [String: Any])?["hangup_initiator"] as? String) ?? "", "app:call.hangup")
+    }
+
+    @available(iOS 13.0, *)
+    func testClientDisconnectRetiresTheCallWithTheDisconnectInitiator() throws {
+        let call = outboundCall()
+        let reply = try XCTUnwrap(inviteReply())
+        client.onMessageReceived(message: reply)
+        call.hangup(origin: .connectionTeardown, initiator: NativeV2HangupInitiator.clientDisconnect)
+        let ended = self.ended(waitForFrames(report))
+        XCTAssertEqual(((ended?["extra"] as? [String: Any])?["hangup_initiator"] as? String) ?? "",
+                       "app:client.disconnect")
+    }
+
+    @available(iOS 13.0, *)
+    func testInitiatorPrecedenceFollowsJs() {
+        XCTAssertEqual(NativeV2HangupInitiator.resolve(exhausted: true, explicit: "app:call.hangup",
+                                                       remoteBye: true, local: true), NativeV2RecoveryGiveUp.initiator)
+        XCTAssertEqual(NativeV2HangupInitiator.resolve(exhausted: false, explicit: "sdk:media-error",
+                                                       remoteBye: false, local: true), "sdk:media-error")
+        XCTAssertEqual(NativeV2HangupInitiator.resolve(exhausted: false, explicit: nil,
+                                                       remoteBye: true, local: false), "remote:telnyx_rtc.bye")
+        XCTAssertEqual(NativeV2HangupInitiator.resolve(exhausted: false, explicit: nil,
+                                                       remoteBye: false, local: true), "app:call.hangup")
+        XCTAssertNil(NativeV2HangupInitiator.resolve(exhausted: false, explicit: nil, remoteBye: false, local: false),
+                     "a non-local end with no known origin carries no invented initiator")
+    }
+
+    @available(iOS 13.0, *)
+    func testCallEndedCarriesJsCountersAndTheStateClock() throws {
+        let call = outboundCall()
+        let reply = try XCTUnwrap(inviteReply())
+        client.onMessageReceived(message: reply)
+        client.onMessageReceived(message: bye(callId: call.callInfo?.callId ?? UUID(),
+                                              cause: "NORMAL_CLEARING", causeCode: 16))
+        let events = waitForFrames(report)
+        let extra = try XCTUnwrap(ended(events)?["extra"] as? [String: Any])
+        for key in ["peer_connections", "ice_restarts", "local_candidates", "remote_candidates", "stats_failures"] {
+            XCTAssertNotNil(extra[key] as? NSNumber, "call_ended.extra.\(key) is a JS counter")
+        }
+        XCTAssertNotNil(extra["final_stats"] as? Bool, "call_ended.extra.final_stats is the JS final read flag")
+        XCTAssertEqual((extra["ice_restarts"] as? NSNumber)?.intValue, 0)
+        XCTAssertEqual((extra["hangup_initiator"] as? String) ?? "", "remote:telnyx_rtc.bye",
+                       "the 0.2.11 merge keeps the host extra next to the totals")
+
+        let stateExtras = events.filter { $0["name"] as? String == "call_state" }
+            .map { (($0["payload"] as? [String: Any])?["extra"] as? [String: Any]) ?? [:] }
+        XCTAssertEqual(stateExtras.count, 5)
+        XCTAssertTrue(stateExtras.allSatisfy { $0["since_call_started_ms"] is NSNumber },
+                      "every call_state carries since_call_started_ms")
+        XCTAssertNil(stateExtras.first?["since_previous_state_ms"], "the first state has no previous state")
+        XCTAssertTrue(stateExtras.dropFirst().allSatisfy { $0["since_previous_state_ms"] is NSNumber })
+        let started = stateExtras.compactMap { ($0["since_call_started_ms"] as? NSNumber)?.doubleValue }
+        XCTAssertEqual(started, started.sorted(), "the state clock is monotonic")
+    }
+
+    @available(iOS 13.0, *)
+    func testPeerStatesUseW3cNames() {
+        XCTAssertEqual(NativeV2PeerStates.signaling(.haveLocalOffer), "have-local-offer")
+        XCTAssertEqual(NativeV2PeerStates.gathering(.complete), "complete")
+        XCTAssertEqual(NativeV2PeerStates.iceConnection(.completed), "completed")
+        XCTAssertNil(NativeV2PeerStates.iceConnection(.count))
+        XCTAssertEqual(NativeV2PeerStates.connection(.connecting), "connecting")
+        XCTAssertNil(NativeV2PeerStates.read(nil))
     }
     #endif
 
