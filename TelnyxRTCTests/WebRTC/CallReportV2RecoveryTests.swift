@@ -101,7 +101,7 @@ final class CallReportV2RecoveryTests: XCTestCase {
                        "sdk:attach-recovery")
         XCTAssertEqual(ended["last_state"] as? String, "recovering")
 
-        XCTAssertEqual(states(events), ["(null)->active", "active->recovering",
+        XCTAssertEqual(states(events), ["<null>->active", "active->recovering",
                                         "new->recovering", "recovering->active"])
         let order = names.compactMap { $0 }
         if let endIndex = order.lastIndex(of: "call_started"),

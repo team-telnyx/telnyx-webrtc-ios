@@ -131,7 +131,7 @@ final class CallReportV2RemoteByeTests: XCTestCase {
         XCTAssertEqual(ended?["last_state"] as? String, "trying")
         XCTAssertEqual(((ended?["extra"] as? [String: Any])?["hangup_initiator"] as? String) ?? "",
                        "remote:telnyx_rtc.bye")
-        XCTAssertEqual(states(events), ["(null)->new", "new->requesting", "requesting->trying",
+        XCTAssertEqual(states(events), ["<null>->new", "new->requesting", "requesting->trying",
                                         "trying->hangup", "hangup->destroy"])
         XCTAssertEqual(events.filter { $0["name"] as? String == "call_ended" }.count, 1,
                        "the call_ended is terminal exactly once")
