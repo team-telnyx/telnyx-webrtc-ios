@@ -44,10 +44,8 @@ extension Peer {
                     self.isIceRestarting = false
                     completion(nil, error)
                 } else {
-                    // Store completion handler for when negotiation ends
-                    self.iceRestartCompletion = completion
-                    
-                    // Start waiting for ICE candidates with a timeout
+                    // Start waiting for ICE candidates with a timeout. This also
+                    // stores the completion handler, on the main queue.
                     self.waitForICECandidatesWithTimeout(completion: completion)
                 }
             })
@@ -55,71 +53,84 @@ extension Peer {
     }
     
     /// Waits for ICE candidates to be generated during ICE restart with a timeout
+    ///
+    /// This is called from WebRTC's `setLocalDescription` callback, which runs on
+    /// WebRTC's signaling thread. That thread has no run loop, so a timer scheduled
+    /// there never fires and the restart offer is never sent. The wait runs on the
+    /// main run loop instead, like the negotiation timers. Every path that finishes
+    /// the restart claims `iceRestartCompletion` on the main queue, so the offer is
+    /// produced once even when ICE gathering completes while the timer is running.
     /// - Parameter completion: Callback with the final SDP or error
     private func waitForICECandidatesWithTimeout(completion: @escaping (_ sdp: RTCSessionDescription?, _ error: Error?) -> Void) {
-        let timeout: TimeInterval = 5.0 // 5 seconds timeout for ICE candidates
-        let startTime = Date()
-        var lastCandidateCount = 0
-        var stableCandidateCount = 0
-        let requiredStableChecks = 3 // Need 3 consecutive checks with same count to consider stable
-        
-        // Check periodically if we have candidates or if ICE gathering is complete
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
-            guard let self = self else {
-                timer.invalidate()
-                return
-            }
-            
-            let elapsed = Date().timeIntervalSince(startTime)
-            
-            // Check if ICE gathering is complete or we have candidates
-            if let connection = self.connection {
-                let gatheringState = connection.iceGatheringState
-                
-                // Check if we have any candidates in the current local description
-                if let localDescription = connection.localDescription {
-                    let candidateCount = localDescription.sdp.components(separatedBy: "a=candidate:").count - 1
-                    
-                    if candidateCount > lastCandidateCount {
-                        lastCandidateCount = candidateCount
-                        stableCandidateCount = 0 // Reset stability counter
-                    } else if candidateCount == lastCandidateCount && candidateCount > 0 {
-                        stableCandidateCount += 1
-                    }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.iceRestartCompletion = completion
+
+            let timeout: TimeInterval = 5.0 // 5 seconds timeout for ICE candidates
+            let startTime = Date()
+            var lastCandidateCount = 0
+            var stableCandidateCount = 0
+            let requiredStableChecks = 3 // Need 3 consecutive checks with same count to consider stable
+
+            // Check periodically if we have candidates or if ICE gathering is complete
+            let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
+                // Finished elsewhere (gathering complete, negotiation timer, or
+                // stopICEGathering) or released: nothing left to do.
+                guard let self = self, let completion = self.iceRestartCompletion else {
+                    timer.invalidate()
+                    return
                 }
-                
-                // Check if ICE gathering is complete OR we have stable candidates
-                if gatheringState == .complete {
-                    timer.invalidate()
-                    self.iceRestartCompletion = nil
-                    self.createFinalOfferWithCandidates(completion: completion)
-                } else if lastCandidateCount > 0 && stableCandidateCount >= requiredStableChecks {
-                    timer.invalidate()
-                    self.iceRestartCompletion = nil
-                    self.createFinalOfferWithCandidates(completion: completion)
-                } else if elapsed >= timeout {
-                    Logger.log.w(message: "[ICE-RESTART] Peer:: Timeout waiting for ICE candidates")
-                    timer.invalidate()
-                    self.iceRestartCompletion = nil
-                    
-                    // Proceed with current SDP even without candidates
+
+                let elapsed = Date().timeIntervalSince(startTime)
+
+                // Check if ICE gathering is complete or we have candidates
+                if let connection = self.connection {
+                    let gatheringState = connection.iceGatheringState
+
+                    // Check if we have any candidates in the current local description
                     if let localDescription = connection.localDescription {
-                        completion(localDescription, nil)
-                    } else {
-                        Logger.log.e(message: "[ICE-RESTART] Peer:: No local description available after timeout")
-                        completion(nil, NSError(domain: "Peer", code: -1, userInfo: [NSLocalizedDescriptionKey: "No local description available after timeout"]))
+                        let candidateCount = localDescription.sdp.components(separatedBy: "a=candidate:").count - 1
+
+                        if candidateCount > lastCandidateCount {
+                            lastCandidateCount = candidateCount
+                            stableCandidateCount = 0 // Reset stability counter
+                        } else if candidateCount == lastCandidateCount && candidateCount > 0 {
+                            stableCandidateCount += 1
+                        }
                     }
+
+                    // Check if ICE gathering is complete OR we have stable candidates
+                    if gatheringState == .complete {
+                        timer.invalidate()
+                        self.iceRestartCompletion = nil
+                        self.createFinalOfferWithCandidates(completion: completion)
+                    } else if lastCandidateCount > 0 && stableCandidateCount >= requiredStableChecks {
+                        timer.invalidate()
+                        self.iceRestartCompletion = nil
+                        self.createFinalOfferWithCandidates(completion: completion)
+                    } else if elapsed >= timeout {
+                        Logger.log.w(message: "[ICE-RESTART] Peer:: Timeout waiting for ICE candidates")
+                        timer.invalidate()
+                        self.iceRestartCompletion = nil
+
+                        // Proceed with current SDP even without candidates
+                        if let localDescription = connection.localDescription {
+                            completion(localDescription, nil)
+                        } else {
+                            Logger.log.e(message: "[ICE-RESTART] Peer:: No local description available after timeout")
+                            completion(nil, NSError(domain: "Peer", code: -1, userInfo: [NSLocalizedDescriptionKey: "No local description available after timeout"]))
+                        }
+                    }
+                } else {
+                    Logger.log.e(message: "[ICE-RESTART] Peer:: Connection lost during ICE restart")
+                    timer.invalidate()
+                    self.iceRestartCompletion = nil
+                    completion(nil, NSError(domain: "Peer", code: -1, userInfo: [NSLocalizedDescriptionKey: "Connection lost"]))
                 }
-            } else {
-                Logger.log.e(message: "[ICE-RESTART] Peer:: Connection lost during ICE restart")
-                timer.invalidate()
-                self.iceRestartCompletion = nil
-                completion(nil, NSError(domain: "Peer", code: -1, userInfo: [NSLocalizedDescriptionKey: "Connection lost"]))
             }
+
+            RunLoop.main.add(timer, forMode: .common)
         }
-        
-        // Store timer reference to prevent deallocation
-        RunLoop.current.add(timer, forMode: .common)
     }
     
     internal func createFinalOfferWithCandidates(completion: @escaping (_ sdp: RTCSessionDescription?, _ error: Error?) -> Void) {
