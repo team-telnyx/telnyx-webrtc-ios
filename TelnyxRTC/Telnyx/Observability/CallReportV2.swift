@@ -3445,19 +3445,9 @@ private final class NativeV2Call {
                             let causeCode = exhausted ? NativeV2RecoveryGiveUp.causeCode : reason?.causeCode
                             let lastState: TelnyxSharedModule.CallState = exhausted
                                 ? (self.lastNonTerminal ?? .recovering) : (self.previous ?? .theNew)
-                            var extraFields: [String: Any] = [:]
-                            if let initiator = NativeV2HangupInitiator.resolve(exhausted: exhausted, explicit: initiator,
-                                                                               remoteBye: remoteBye, local: local) {
-                                extraFields["hangup_initiator"] = initiator
-                            }
-                            if let sipCallId = reason?.sipCallId, !sipCallId.isEmpty { extraFields["sip_call_id"] = sipCallId }
-                            if let hangupPeer = hangupPeer, !hangupPeer.isEmpty { extraFields["peer"] = hangupPeer }
-                            extraFields["peer_connections"] = peerConnections
-                            extraFields["ice_restarts"] = max(0, self.iceGeneration - 1)
-                            extraFields["local_candidates"] = self.localCandidates
-                            extraFields["remote_candidates"] = self.remoteCandidates
-                            extraFields["stats_failures"] = statsFailures
-                            extraFields["final_stats"] = finalUsed
+                            let extraFields = self.endedExtra(exhausted: exhausted, initiator: initiator, remoteBye: remoteBye,
+                                local: local, reason: reason, hangupPeer: hangupPeer, peerConnections: peerConnections,
+                                statsFailures: statsFailures, finalUsed: finalUsed)
                             let observeEnded: () -> Void = {
                                 let zero = CallTotals(in_packets: 0, in_bytes: 0, in_lost: 0, in_discarded: 0,
                                     in_samples: nil, in_concealed_samples: nil, in_concealment_events: nil,
@@ -3524,6 +3514,26 @@ private final class NativeV2Call {
             if let peer = peer { peer.statistics { finish($0) } } else { finish(nil) }
             self.sampleQueue.asyncAfter(deadline: .now() + 0.5) { finish(nil) }
         }
+    }
+    /// The call_ended `extra` (JS `call_ended.extra`): hangup initiator, SIP call id, BYE
+    /// peer, and the call's peer/ICE/stats counters.
+    private func endedExtra(exhausted: Bool, initiator: String?, remoteBye: Bool, local: Bool,
+                            reason: CallTerminationReason?, hangupPeer: [String: String]?,
+                            peerConnections: Double, statsFailures: Double, finalUsed: Bool) -> [String: Any] {
+        var extraFields: [String: Any] = [:]
+        if let initiator = NativeV2HangupInitiator.resolve(exhausted: exhausted, explicit: initiator,
+                                                           remoteBye: remoteBye, local: local) {
+            extraFields["hangup_initiator"] = initiator
+        }
+        if let sipCallId = reason?.sipCallId, !sipCallId.isEmpty { extraFields["sip_call_id"] = sipCallId }
+        if let hangupPeer = hangupPeer, !hangupPeer.isEmpty { extraFields["peer"] = hangupPeer }
+        extraFields["peer_connections"] = peerConnections
+        extraFields["ice_restarts"] = max(0, iceGeneration - 1)
+        extraFields["local_candidates"] = localCandidates
+        extraFields["remote_candidates"] = remoteCandidates
+        extraFields["stats_failures"] = statsFailures
+        extraFields["final_stats"] = finalUsed
+        return extraFields
     }
     /// Ends a live segment when a recovery reattach replaces it (JS `sdk:attach-recovery`):
     /// the recovering segment ends network_lost with NORMAL_CLEARING before the same-id
