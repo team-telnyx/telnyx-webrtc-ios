@@ -30,19 +30,19 @@ internal enum NativeV2LogCategory: CaseIterable {
         return .general
     }
 
-    private static var iceRegex = try? NSRegularExpression(
+    private static let iceRegex = try? NSRegularExpression(
         pattern: "\\bICE\\b|candidate|ice(Connection|Gathering)State|gathering|\\bSTUN\\b|\\bTURN\\b",
         options: [.caseInsensitive])
-    private static var mediaRegex = try? NSRegularExpression(
+    private static let mediaRegex = try? NSRegularExpression(
         pattern: "getUserMedia|\\btrack\\b|tracks|\\bmute|unmute|device|microphone|speaker|\\bcamera|RTCPeer|PeerConnection|\\bSDP\\b|localDescription|remoteDescription|\\bstream\\b|\\bmedia\\b|audio",
         options: [.caseInsensitive])
-    private static var connectionRegex = try? NSRegularExpression(
+    private static let connectionRegex = try? NSRegularExpression(
         pattern: "socket|connect|login|logged|gateway|REGED|session|token|telnyx_rtc|voice_sdk_id|region|\\bping\\b|keepalive|network",
         options: [.caseInsensitive])
-    private static var callRegex = try? NSRegularExpression(
+    private static let callRegex = try? NSRegularExpression(
         pattern: "\\bcall\\b|calls\\b|callId|hangup|hang up|invite|answer|\\bbye\\b|attach|ringing|ringback|ringtone|\\bhold\\b|unhold|dtmf|recover",
         options: [.caseInsensitive])
-    private static var socketRegex = try? NSRegularExpression(
+    private static let socketRegex = try? NSRegularExpression(
         pattern: "socket|websocket", options: [.caseInsensitive])
 
     private static func matches(_ regex: NSRegularExpression?, _ text: String) -> Bool {
@@ -1501,7 +1501,8 @@ internal enum NativeV2MediaSnapshot {
         }
     }
     /// A finite, non-boolean number from the statistics rows; nil otherwise.
-    static func finiteNumber(_ value: Any?) -> Double? {        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return nil }
+    static func finiteNumber(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return nil }
         return number.doubleValue
     }
     static func fields(_ rows: [String: [String: Any]]) -> [String: Any] {
