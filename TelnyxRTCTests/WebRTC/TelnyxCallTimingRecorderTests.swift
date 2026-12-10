@@ -363,10 +363,15 @@ class CallTimingsReportTests: XCTestCase {
     func testRadioTechnologyChangeWithoutSignalingReattachesThroughHealthMonitor() {
         let (client, call) = radioRecoveryFixture()
         client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": "radioTechnologyChanged"])
-        let reattached = expectation(for: NSPredicate { _, _ in
-            call.callState == .RECONNECTING(reason: .networkSwitch)
-        }, evaluatedWith: nil)
-        wait(for: [reattached], timeout: 2)
+        // The reattach hops from the main queue to the health monitor's queue and
+        // back, so poll the run loop briefly instead of using a fixed delay. An
+        // NSPredicate expectation only re-evaluates about once per second, which is
+        // too coarse for slower CI runners.
+        let deadline = Date().addingTimeInterval(10)
+        while call.callState != .RECONNECTING(reason: .networkSwitch) && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(call.callState, .RECONNECTING(reason: .networkSwitch))
     }
 
     func testDataSubscriptionChangeRecoversHeldCall() {
