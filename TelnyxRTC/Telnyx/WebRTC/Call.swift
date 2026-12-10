@@ -715,6 +715,7 @@ public class Call: ScopedSDKLogSource {
         // - Create the reporter to send the startReporting message before creating the peer connection
         // - Start the reporter once the peer connection is created
         self.configureStatsReporter()
+        observeV2MicrophonePermission()
         Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Creating Peer for outbound call with useTrickleIce = \(self.useTrickleIce)")
         self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: false, timingRecorder: self.timingRecorder, callReportV2Call: self.callReportV2Call)
         self.startStatsReporter()
@@ -843,10 +844,77 @@ public class Call: ScopedSDKLogSource {
             report.finish(peer: endingPeer?.connection, reason: terminationReason, local: self.endedLocally, completion: dispose)
         } else { dispose() }
     }
+
+    /// JS parity (`media_permission`): records the microphone permission answer once per
+    /// call attempt (invite, answer, recovery reattach), before the requesting/answering
+    /// transition, stamped with this call's call_id. An undetermined permission is only
+    /// requested on the outbound invite - the first moment the microphone is about to be
+    /// engaged - so the CallKit answer prompt timing never changes.
+    internal func observeV2MicrophonePermission(afterRecovery: Bool = false) {
+        guard callReportV2Call?.isEnabled == true else { return }
+        switch CallMicrophonePermission.probe() {
+        case .granted:
+            callReportV2Call?.mediaPermission(granted: true, afterRecovery: afterRecovery)
+        case .denied:
+            callReportV2Call?.mediaPermission(granted: false, afterRecovery: afterRecovery)
+        default:
+            guard !afterRecovery, direction == .OUTBOUND else { return }
+            CallMicrophonePermission.request { [weak self] granted in
+                self?.callReportV2Call?.mediaPermission(granted: granted, afterRecovery: false)
+            }
+        }
+    }
     
     internal func endForAttachCall() {
         self.statsReporter?.dispose()
         self.peer?.dispose()
+    }
+
+    // MARK: - Microphone permission (V2 media_permission)
+
+    /// The microphone permission boundary behind the V2 `media_permission` record.
+    /// Tests inject both the probe and the request so the answer is deterministic.
+    internal enum CallMicrophonePermission {
+        private static let lock = NSLock()
+        private static var probeOverride: AVAudioSession.RecordPermission?
+        private static var requestOverride: ((_ completion: @escaping (Bool) -> Void) -> Void)?
+
+        static func probe() -> AVAudioSession.RecordPermission {
+            lock.lock(); defer { lock.unlock() }
+            return probeOverride ?? AVAudioSession.sharedInstance().recordPermission
+        }
+
+        /// Runs the system permission request (or the test override). Always schedules
+        /// the completion exactly once; returns true whenever a request was possible.
+        @discardableResult
+        static func request(_ completion: @escaping (Bool) -> Void) -> Bool {
+            lock.lock()
+            let override = requestOverride
+            lock.unlock()
+            if let override { override(completion); return true }
+            let work = {
+                if #available(iOS 17.0, *) {
+                    AVAudioApplication.requestRecordPermission(completionHandler: completion)
+                } else {
+                    AVAudioSession.sharedInstance().requestRecordPermission(completion)
+                }
+            }
+            if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+            return true
+        }
+
+        #if DEBUG
+        /// Test-only probes: a nil probe restores the live AVAudioSession state.
+        internal static func setTestingProbe(_ permission: AVAudioSession.RecordPermission?) {
+            lock.lock(); defer { lock.unlock() }
+            probeOverride = permission
+        }
+
+        internal static func setTestingRequest(_ block: ((_ completion: @escaping (Bool) -> Void) -> Void)?) {
+            lock.lock(); defer { lock.unlock() }
+            requestOverride = block
+        }
+        #endif
     }
 
     /// Checks whether the selected local ICE candidate is a non-relay VPN path.
@@ -1071,6 +1139,7 @@ extension Call {
             completion?(false)
             return
         }
+        observeV2MicrophonePermission()
         self.answerCustomHeaders = customHeaders
         // [VSUP-269] Establish the quality-metrics/debug state before `configureStatsReporter()`
         // so the inbound stats reporter is created when `answer(debug: true)` is requested.
@@ -1166,6 +1235,7 @@ extension Call {
             forceRelay: self.forceRelayCandidate, iceServerCount: self.iceServers.count,
             legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased(),
             telemetryCallOptions: reattachCallOptions)
+        observeV2MicrophonePermission(afterRecovery: true)
         peer?.dispose()
         let reportId = self.statsReporter?.reportId
         self.enableQualityMetrics = debug

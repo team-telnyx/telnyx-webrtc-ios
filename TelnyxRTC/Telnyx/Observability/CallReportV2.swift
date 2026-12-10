@@ -694,6 +694,15 @@ internal final class CallReportV2Call {
         if #available(iOS 13.0, *) { (native as? NativeV2Call)?.iceState(state) }
         #endif
     }
+    /// JS `media_permission`: the microphone permission answer for one call attempt,
+    /// stamped with this call's call_id. A denial carries the 42001 error info.
+    func mediaPermission(granted: Bool, afterRecovery: Bool) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let call = native as? NativeV2Call {
+            call.owner.mediaPermission(granted: granted, afterRecovery: afterRecovery, call: call)
+        }
+        #endif
+    }
     func state(_ state: CallState) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) { (native as? NativeV2Call)?.state(state) }
@@ -1560,6 +1569,17 @@ private final class NativeV2Owner {
         appObservers.forEach { NotificationCenter.default.removeObserver($0) }
         runtime.shutdown { _ in }
     }
+    /// The `media_permission` record for one call attempt: `kind: microphone` with the
+    /// call's own lease (JS parity), carrying the 42001 error info on a denial.
+    func mediaPermission(granted: Bool, afterRecovery: Bool, call: NativeV2Call) {
+        let timestamp = Self.timestamp()
+        enqueue { done in
+            self.observe(EventPayload.MediaPermission(value: MediaPermissionPayload(
+                kind: MediaPermissionKind.microphone, granted: granted, after_recovery: afterRecovery,
+                error: granted ? nil : NativeV2MediaPermissionDenied.errorInfo, extra: nil)),
+                call: call, timestamp: timestamp, done: done)
+        }
+    }
     /// A coded `error` event from a real `TxError`: the SDK error type's name,
     /// its code family, and the message, with the server code preserved when the
     /// error carries one. The log-mirrored error path (`recordLog`) stays as is.
@@ -2060,6 +2080,20 @@ internal enum NativeV2Termination {
         if cause == "NO_ANSWER" || cause == "NO_USER_RESPONSE" || cause == "ORIGINATOR_CANCEL_TIMEOUT"
             || sip == 480 || sip == 408 { return .noAnswer }
         return .remoteHangup
+    }
+}
+
+/// The coded 42001 microphone-permission denial facts (JS
+/// `MEDIA_MICROPHONE_PERMISSION_DENIED`), used by the V2 `media_permission` and `error`
+/// records and by the `failed` termination of a call that cannot obtain the microphone.
+internal enum NativeV2MediaPermissionDenied {
+    static let causeCode = 42001
+    static let errorInfo = ErrorInfo(name: "MEDIA_MICROPHONE_PERMISSION_DENIED",
+                                     message: "Microphone access denied",
+                                     code: "42001",
+                                     server_code: nil, server_message: nil, stack: nil)
+    static var terminationReason: CallTerminationReason {
+        CallTerminationReason(cause: "MEDIA_MICROPHONE_PERMISSION_DENIED", causeCode: causeCode)
     }
 }
 
