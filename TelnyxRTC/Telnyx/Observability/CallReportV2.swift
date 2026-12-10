@@ -524,6 +524,16 @@ internal final class CallReportV2 {
         if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.suspend() }
         #endif
     }
+    /// Disconnect flush: the teardown hangups just queued the terminal `call_ended`
+    /// records. Park the sender only after they had a bounded transmit window, under a
+    /// UIKit background task so iOS does not suspend the process before the last frame
+    /// actually leaves the device (the decline gap: a parked sender keeps the frame in
+    /// the queue until a reconnect that never comes).
+    func suspendAfterTerminalFlush() {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.suspendAfterTerminalFlush() }
+        #endif
+    }
     #if DEBUG
     /// Test-only ingress observation of the live owner: the queued count and the
     /// drop counter of its bounded queue.
@@ -573,6 +583,25 @@ private final class NativeV2Sequence {
     }
 }
 
+/// One bounded UIKit background task. Extension processes cannot hold background tasks,
+/// so the begin is skipped there and the returned identifier stays `.invalid`.
+private enum V2BackgroundTask {
+    static func begin(_ name: String, expiryHandler: @escaping () -> Void) -> UIBackgroundTaskIdentifier {
+        guard !Bundle.main.bundlePath.hasSuffix(".appex") else { return .invalid }
+        return UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expiryHandler)
+    }
+
+    static func end(_ id: UIBackgroundTaskIdentifier) {
+        guard id != UIBackgroundTaskIdentifier.invalid else { return }
+        let work = { UIApplication.shared.endBackgroundTask(id) }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+}
+
 /// Holds a UIKit background task while the terminal V2 flush is pending so the final
 /// frame is captured (and given a bounded transmit window) before iOS suspends the app.
 /// The hold starts when the finish chain is entered; when the chain completes, the
@@ -588,7 +617,7 @@ private final class V2TerminalFlushBackgroundHold {
     private var graceScheduled = false
 
     init() {
-        identifier = UIApplication.shared.beginBackgroundTask(withName: "TelnyxRTC.CallReportV2.terminalFlush") { [weak self] in
+        identifier = V2BackgroundTask.begin("TelnyxRTC.CallReportV2.terminalFlush") { [weak self] in
             self?.endNow()
         }
     }
@@ -613,13 +642,7 @@ private final class V2TerminalFlushBackgroundHold {
         let id = identifier
         identifier = UIBackgroundTaskIdentifier.invalid
         lock.unlock()
-        guard id != UIBackgroundTaskIdentifier.invalid else { return }
-        let work = { UIApplication.shared.endBackgroundTask(id) }
-        if Thread.isMainThread {
-            work()
-        } else {
-            DispatchQueue.main.async(execute: work)
-        }
+        V2BackgroundTask.end(id)
     }
 }
 
@@ -1343,6 +1366,11 @@ private final class NativeV2Owner {
     private var loginAttempt = 0.0
     private var previousGateway: GatewayState?
     private var previousNetwork: (type: NetworkChangedPayloadNetworkType, online: Bool)?
+    /// Set by `suspendAfterTerminalFlush`, cleared by `configure` (a new connect): the
+    /// deferred park only applies to the disconnect that requested it.
+    private var pendingDisconnectSuspend = false
+    /// Bounded window the disconnect flush waits before parking the sender.
+    static let disconnectFlushGrace: TimeInterval = V2TerminalFlushBackgroundHold.transmitGrace
     private let pathMonitor = NWPathMonitor()
     private var lastOutputId: String?
     private var lastInputId: String?
@@ -1889,6 +1917,8 @@ private final class NativeV2Owner {
     func configure(_ config: TxConfig) {
         announcePushRegistration(config)
         enqueue { done in
+            // A new connect cancels the deferred disconnect park of the previous cycle.
+            self.pendingDisconnectSuspend = false
             self.samplePermission()
             // Initial route facts before any route callback: the selected input/output
             // and the measured inventory are cached now so calls begun earlier or later
@@ -2091,6 +2121,32 @@ private final class NativeV2Owner {
         return formatter.string(from: Date())
     }
     func suspend() { enqueue { done in self.runtime.suspendTelemetry { _ in done() } } }
+    /// Disconnect flush: the teardown hangups just queued the terminal `call_ended`
+    /// records. Park the sender only after they had a bounded transmit window, under a
+    /// UIKit background task so iOS does not suspend the process before the last frame
+    /// actually leaves the device (the decline gap: a parked sender keeps the frame in
+    /// the queue until a reconnect that never comes).
+    func suspendAfterTerminalFlush() {
+        let hold = V2TerminalFlushBackgroundHold()
+        enqueue { done in
+            self.pendingDisconnectSuspend = true
+            done()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + NativeV2Owner.disconnectFlushGrace) { [weak self] in
+            guard let self else { hold.release(); return }
+            self.enqueue { done in
+                if self.pendingDisconnectSuspend {
+                    self.runtime.suspendTelemetry { _ in
+                        hold.release()
+                        done()
+                    }
+                } else {
+                    hold.release()
+                    done()
+                }
+            }
+        }
+    }
     #if DEBUG
     /// Test seam: when set before an owner is created, the owner's own NWPathMonitor
     /// never starts, so tests drive the network facts only through the facade without

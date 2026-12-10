@@ -1390,12 +1390,13 @@ public class TxClient: ScopedSDKLogSource {
         Logger.log.scoped(self).i(message: "TxClient:: disconnect()")
         connectionGeneration &+= 1
         let disconnectGeneration = connectionGeneration
-        self.callReportV2.suspend()
         self.registerRetryCount = TxClient.MAX_REGISTER_RETRY
         self.gatewayState = .NOREG
 
-        // Retire every call on the old transport before publishing terminal callbacks.
-        // Hangup removes calls from the live dictionary.
+        // Retire every call on the old transport BEFORE the telemetry owner parks, so
+        // the terminal `call_ended` records are queued and given a transmit window
+        // (W32 decline gap: a parked sender keeps the final frame queued until a
+        // reconnect that may never come).
         // TRACE: teardown hangups are connection lifecycle, not requested call
         // actions, so they carry `connectionTeardown` and never emit call_action.
         let disconnectingCalls = Array(self.calls.values)
@@ -1409,6 +1410,7 @@ public class TxClient: ScopedSDKLogSource {
         self.socketToAppCallId.removeAll()
         self.stopReconnectTimeout()
         self.stopInviteTimeout()
+        self.callReportV2.suspendAfterTerminalFlush()
 
         // NOTE: The AVAudioSession.routeChangeNotification observer registered in
         // `setupAudioRouteChangeMonitoring()` is intentionally NOT removed here.
