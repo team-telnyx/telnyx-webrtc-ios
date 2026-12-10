@@ -2230,7 +2230,9 @@ private final class NativeV2Owner {
         }
         enqueue { done in
             if fact.level == .error {
-                let error = ErrorInfo(name: "NativeSDKError", message: fact.message, code: nil, server_code: nil, server_message: nil, stack: nil)
+                let error = ErrorInfo(name: "NativeSDKError", message: fact.message,
+                                      code: Self.mirroredErrorCode(fact.message),
+                                      server_code: nil, server_message: nil, stack: nil)
                 self.observe(EventPayload.Error(value: ErrorPayload.Sdk(error: error, is_fatal: false, details: nil, extra: nil)),
                     call: call, timestamp: fact.timestamp) {
                     self.observe(EventPayload.Logs(value: TelnyxSharedModule.LogEntry(level: level, category: category,
@@ -2242,6 +2244,37 @@ private final class NativeV2Owner {
                 message: fact.message, details: nil, extra: nil)), call: call, timestamp: fact.timestamp, done: done)
         }
     }
+    /// The SDK error code a mirrored error log carries when one is known: an embedded
+    /// `code: NNNNN` (the SDK/verto 4xxxx call-control families) is reported verbatim,
+    /// otherwise the SDK family base of the emitting path rides through (Peer/Call
+    /// paths are call control, Socket paths the socket family), matching the `TxError`
+    /// mapping. `nil` when neither applies.
+    static func mirroredErrorCode(_ message: String) -> String? {
+        if let match = Self.embeddedErrorCode(in: message) { return match }
+        if message.hasPrefix("Peer") || message.hasPrefix("Call::") { return "44000" }
+        if message.hasPrefix("Socket") { return "45000" }
+        return nil
+    }
+
+    /// The first `code: NNNNN` value in the message that falls into the SDK's 4xxxx
+    /// error-code families; server codes (-32000, HTTP 4xx) never qualify.
+    private static func embeddedErrorCode(in message: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: "code\\s*[:=]\\s*(-?\\d+)\\b",
+            options: [.caseInsensitive]) else { return nil }
+        let range = NSRange(message.startIndex..., in: message)
+        for match in regex.matches(in: message, options: [], range: range) {
+            let first = rangeRangeOf(match, capture: 1, in: message).flatMap { Int($0) }
+            if let code = first, (40000..<50000).contains(code) { return String(code) }
+        }
+        return nil
+    }
+
+    private static func rangeRangeOf(_ match: NSTextCheckingResult, capture: Int, in text: String) -> String? {
+        let nsRange = match.range(at: capture)
+        guard let swiftRange = Range(nsRange, in: text) else { return nil }
+        return String(text[swiftRange])
+    }
+
     /// The measured startup facts for this owner, read once from existing SDK context
     /// (Message.SDK_VERSION, Bundle.main identity/versions, OS version) and the approved
     /// `hw.machine` sysctl; blanks and unknowns are omitted by NativeV2StartupFacts.
