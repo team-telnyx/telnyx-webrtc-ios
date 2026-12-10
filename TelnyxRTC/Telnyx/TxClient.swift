@@ -3260,7 +3260,7 @@ extension TxClient : SocketDelegate {
 
             // Use the existing ServerErrorReason.signalingServerError approach
             let err = TxError.serverError(reason: .signalingServerError(message: message, code: code))
-            self.callReportV2.error(err)
+            self.callReportV2.error(err, rpcId: vertoMessage.id)
             self.delegate?.onClientError(error: err)
             guard connectionGeneration == messageGeneration else { return }
         }
@@ -3288,7 +3288,7 @@ extension TxClient : SocketDelegate {
                 }
                 self.socket?.voiceSdkId = vertoMessage.voiceSdkId
                 
-                self.callReportV2.gatewayCheckResult(gatewayState, id: vertoMessage.id)
+                self.callReportV2.gatewayCheckResult(gatewayState, id: vertoMessage.id, params: params)
                 self.updateGatewayState(newState: gatewayState)
                 guard connectionGeneration == messageGeneration else { return }
               

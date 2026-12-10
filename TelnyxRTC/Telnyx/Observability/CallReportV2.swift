@@ -326,10 +326,10 @@ internal final class CallReportV2 {
     /// keeps the app-facing error while skipping the V2 record (used when every call
     /// already recorded its own terminal network_lost and the client-level error would
     /// land call-less right after `call_ended`).
-    func error(_ error: TxError, isFatal: Bool = false, recordInReport: Bool = true) {
+    func error(_ error: TxError, isFatal: Bool = false, recordInReport: Bool = true, rpcId: String? = nil) {
         guard recordInReport else { return }
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
-        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.error(error, isFatal: isFatal) }
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.error(error, isFatal: isFatal, rpcId: rpcId) }
         #endif
     }
     func nativeFact(_ fact: String, fields: [String: Any] = [:], timestamp: String? = nil) {
@@ -448,9 +448,9 @@ internal final class CallReportV2 {
         if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.gatewayCheckStarted(id: id) }
         #endif
     }
-    func gatewayCheckResult(_ state: GatewayStates, id: String) {
+    func gatewayCheckResult(_ state: GatewayStates, id: String, params: [String: Any]? = nil) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
-        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.gatewayCheckResult(state, id: id) }
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.gatewayCheckResult(state, id: id, params: params) }
         #endif
     }
     func inputDevice(id: String, label: String) {
@@ -1380,6 +1380,32 @@ private final class NativeV2Owner {
     private var loginAttempt = 0.0
     private var previousGateway: GatewayState?
     private var previousNetwork: (type: NetworkChangedPayloadNetworkType, online: Bool)?
+    // JS session extras: the gateway answer behind the latest result (sanitized, for
+    // gateway_check_succeeded / client_ready `server_result`), the previous gateway
+    // state's time, and the first socket start (`app_wait_ms`, first connect only).
+    private var lastGatewayParams: [String: Any]?
+    /// RPC ids whose server rejection already became login_failed / gateway_check_failed
+    /// (bounded; only the latest few matter, the TxClient error follows its frame).
+    private var answeredFailureRpcIds: [String] = []
+    private func noteAnsweredFailure(_ id: String) {
+        answeredFailureRpcIds.append(id)
+        if answeredFailureRpcIds.count > 8 { answeredFailureRpcIds.removeFirst() }
+    }
+    private var previousGatewayAt: Double?
+    private var firstSocketStartedAt: Double?
+    /// JS `onlineNow()`: the last observed path state, online when not yet known.
+    private var onlineNow: Bool { previousNetwork?.online ?? true }
+    private func sessionExtra(_ fields: [String: Any?]) -> [String: Kotlinx_serialization_jsonJsonElement]? {
+        let present = fields.compactMapValues { $0 }
+        return present.isEmpty ? nil : NativeV2RawCallOptions.kotlinOptions(present)
+    }
+    /// JS `serverResult`: the server's answer whole, credentials removed, nothing
+    /// for a missing or empty object.
+    static func serverResult(_ result: [String: Any]?) -> [String: Any]? {
+        guard let result = result else { return nil }
+        let clean = NativeV2RawCallOptions.sanitized(result)
+        return clean.isEmpty ? nil : clean
+    }
     /// Set by `suspendAfterTerminalFlush`, cleared by `configure` (a new connect): the
     /// deferred park only applies to the disconnect that requested it.
     private var pendingDisconnectSuspend = false
@@ -1653,10 +1679,14 @@ private final class NativeV2Owner {
     /// A coded `error` event from a real `TxError`: the SDK error type's name,
     /// its code family, and the message, with the server code preserved when the
     /// error carries one. The log-mirrored error path (`recordLog`) stays as is.
-    func error(_ error: TxError, isFatal: Bool) {
+    func error(_ error: TxError, isFatal: Bool, rpcId: String? = nil) {
         let timestamp = Self.timestamp()
         let info = error.telemetryErrorInfo
         enqueue { done in
+            // JS: a rejected login / gateway check is its login_failed /
+            // gateway_check_failed event only, never also an `error` event. The inbound
+            // frame was observed first (Socket records before TxClient handles it).
+            if let rpcId = rpcId, self.answeredFailureRpcIds.contains(rpcId) { done(); return }
             // An untokenized (client/session) error raised while calls are live belongs to
             // those calls' reports (recorder fan-out), like JS stamping the active call_id.
             self.observeShared(EventPayload.Error(value: ErrorPayload.Sdk(error: info, is_fatal: isFatal, details: nil, extra: nil)),
@@ -1774,10 +1804,16 @@ private final class NativeV2Owner {
         case .NOREG: mapped = .noreg
         }
         let timestamp = Self.timestamp()
+        let observedAt = ProcessInfo.processInfo.systemUptime
         enqueue { done in
             let previous = self.previousGateway; self.previousGateway = mapped
+            let previousAt = self.previousGatewayAt; self.previousGatewayAt = observedAt
+            // iOS learns the gateway state only from the gatewayState poll's answer
+            // (JS source `result`); it has no gateway notification path.
             self.observe(EventPayload.GatewayState(value: GatewayStatePayload(state: mapped,
-                raw_state: state.rawValue, previous_state: previous, extra: nil)), timestamp: timestamp, done: done)
+                raw_state: state.rawValue, previous_state: previous,
+                extra: self.sessionExtra(["since_previous_ms": previousAt.map { max(0, observedAt - $0) * 1000 },
+                                          "source": "result"]))), timestamp: timestamp, done: done)
         }
     }
     private static func gatewayState(_ state: GatewayStates) -> GatewayState {
@@ -1798,17 +1834,23 @@ private final class NativeV2Owner {
         enqueue { done in
             self.gatewayCheckId = id; self.gatewayCheckAt = observedAt; self.gatewayCheckNumber += 1
             self.observe(EventPayload.GatewayCheckStarted(value: GatewayCheckStartedPayload(
-                check_number: self.gatewayCheckNumber, extra: nil)), timestamp: timestamp, done: done)
+                check_number: self.gatewayCheckNumber, extra: self.sessionExtra(["rpc_id": id.isEmpty ? nil : id]))),
+                timestamp: timestamp, done: done)
         }
     }
-    func gatewayCheckResult(_ state: GatewayStates, id: String) {
+    func gatewayCheckResult(_ state: GatewayStates, id: String, params: [String: Any]? = nil) {
         let timestamp = Self.timestamp(); let observedAt = ProcessInfo.processInfo.systemUptime
+        let serverResult = Self.serverResult(params)
         enqueue { done in
+            // The REGED answer's params also feed the next client_ready (JS clientReady(params)).
+            if params != nil { self.lastGatewayParams = serverResult }
             guard self.gatewayCheckId == id else { done(); return }
             self.gatewayCheckId = nil
             self.observe(EventPayload.GatewayCheckSucceeded(value: GatewayCheckSucceededPayload(
                 check_number: self.gatewayCheckNumber, state: Self.gatewayState(state), raw_state: state.rawValue,
-                response_time_ms: max(0, observedAt - self.gatewayCheckAt) * 1000, extra: nil)), timestamp: timestamp, done: done)
+                response_time_ms: max(0, observedAt - self.gatewayCheckAt) * 1000,
+                extra: self.sessionExtra(["rpc_id": id.isEmpty ? nil : id, "server_result": serverResult]))),
+                timestamp: timestamp, done: done)
         }
     }
     func inputDevice(id: String, label: String) {
@@ -1869,11 +1911,14 @@ private final class NativeV2Owner {
         let observedAt = ProcessInfo.processInfo.systemUptime
         enqueue { done in
             self.socketUrl = url; self.socketStartedAt = observedAt; self.socketOpenedAt = nil
+            if self.firstSocketStartedAt == nil { self.firstSocketStartedAt = observedAt }
             self.socketAttempt += 1; self.ready = false
             self.observe(EventPayload.SocketConnectStarted(value: SocketConnectStartedPayload(
                 url: url, final_url: url, region: nil, rtc_ip: nil, rtc_port: nil,
                 use_canary_server: false, skip_last_voice_sdk_id: false, skip_trailing: false,
-                resume_voice_sdk_id: nil, is_reconnect: self.socketAttempt > 1, extra: nil)), timestamp: timestamp, done: done)
+                resume_voice_sdk_id: nil, is_reconnect: self.socketAttempt > 1,
+                extra: self.sessionExtra(["attempt": self.socketAttempt, "online": self.onlineNow]))),
+                timestamp: timestamp, done: done)
         }
     }
     func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool) {
@@ -1908,7 +1953,7 @@ private final class NativeV2Owner {
                         url: self.socketUrl, final_url: self.socketUrl, region: nil, rtc_ip: nil, rtc_port: nil,
                         use_canary_server: false, skip_last_voice_sdk_id: false, skip_trailing: false,
                         resume_voice_sdk_id: nil, connect_duration_ms: max(0, observedAt - self.socketStartedAt) * 1000,
-                        extra: nil)), timestamp: timestamp, done: done)
+                        extra: self.sessionExtra(["attempt": self.socketAttempt]))), timestamp: timestamp, done: done)
                 }
         }
     }
@@ -2004,36 +2049,55 @@ private final class NativeV2Owner {
                 self.loginSucceeded = false; self.loginSucceededAt = nil
                 self.loginMethod = login; self.loginRequestId = object["id"] as? String
                 self.loginStartedAt = observedAt; self.loginAttempt += 1; self.ready = false
+                let rpcId = object["id"] as? String
                 self.observe(EventPayload.LoginStarted(value: LoginStartedPayload(method: login,
-                    is_reconnect: self.generation > 1, resume_session_id: nil, extra: nil)), timestamp: timestamp, done: done)
+                    is_reconnect: self.generation > 1, resume_session_id: nil,
+                    extra: self.sessionExtra(["attempt": self.loginAttempt,
+                                              "rpc_id": (rpcId?.isEmpty ?? true) ? nil : rpcId]))),
+                    timestamp: timestamp, done: done)
             }
         }
         if !outbound, let result = object["result"] as? [String: Any], result["sessid"] is String,
            let id = object["id"] as? String {
             let observedAt = ProcessInfo.processInfo.systemUptime
+            let serverResult = Self.serverResult(result)
             enqueue { done in
                 guard id == self.loginRequestId, !self.loginSucceeded, let method = self.loginMethod else { done(); return }
                 self.loginSucceeded = true; self.loginSucceededAt = observedAt; self.loginRequestId = nil
                 self.observe(EventPayload.LoginSucceeded(value: LoginSucceededPayload(method: method,
                     is_reconnect: self.generation > 1, login_duration_ms: max(0, observedAt - self.loginStartedAt) * 1000,
-                    extra: nil)), timestamp: timestamp, done: done)
+                    extra: self.sessionExtra(["attempt": self.loginAttempt, "server_result": serverResult]))),
+                    timestamp: timestamp, done: done)
             }
         }
         if !outbound, let error = object["error"] as? [String: Any], let id = object["id"] as? String {
-            let code = error["code"].map { String(describing: $0) } ?? "unknown"
-            let message = error["message"] as? String ?? "Signaling request rejected"
+            // JS toErrorInfo on a raw Verto error object: name ServerError, the server's
+            // code/message under server_code/server_message, the message itself scrubbed;
+            // `code` is the SDK code (login: CODE_LOGIN_FAILED 46001 fallback; gateway: only
+            // a 4xxxx server code).
+            let rawCode = error["code"].map { String(describing: $0) }
+            let message = (error["message"] as? String).flatMap(NativeV2RawCallOptions.scrubText) ?? ""
+            let sdkRangeCode = (error["code"] as? NSNumber).map { $0.intValue }.flatMap { (40000..<50000).contains($0) ? String($0) : nil }
+            let observedAt = ProcessInfo.processInfo.systemUptime
             enqueue { done in
                 if id == self.loginRequestId, let method = self.loginMethod {
-                    self.loginRequestId = nil
+                    self.loginRequestId = nil; self.noteAnsweredFailure(id)
                     self.observe(EventPayload.LoginFailed(value: LoginFailedPayload(method: method,
                         is_reconnect: self.generation > 1,
-                        error: CodedErrorInfo(name: "LoginError", message: message, code: code, server_code: code,
-                            server_message: nil, stack: nil), will_retry: false, extra: nil)), timestamp: timestamp, done: done)
+                        error: CodedErrorInfo(name: "ServerError", message: message, code: sdkRangeCode ?? "46001",
+                            server_code: rawCode, server_message: message.isEmpty ? nil : message, stack: nil),
+                        will_retry: false,
+                        extra: self.sessionExtra(["attempt": self.loginAttempt,
+                                                  "duration_ms": max(0, observedAt - self.loginStartedAt) * 1000]))),
+                        timestamp: timestamp, done: done)
                 } else if id == self.gatewayCheckId {
-                    self.gatewayCheckId = nil
+                    self.gatewayCheckId = nil; self.noteAnsweredFailure(id)
                     self.observe(EventPayload.GatewayCheckFailed(value: GatewayCheckFailedPayload(check_number: self.gatewayCheckNumber,
-                        error: ErrorInfo(name: "GatewayError", message: message, code: code, server_code: code,
-                            server_message: nil, stack: nil), will_retry: false, extra: nil)), timestamp: timestamp, done: done)
+                        error: ErrorInfo(name: "ServerError", message: message, code: sdkRangeCode, server_code: rawCode,
+                            server_message: message.isEmpty ? nil : message, stack: nil), will_retry: false,
+                        extra: self.sessionExtra(["rpc_id": id.isEmpty ? nil : id,
+                                                  "response_time_ms": max(0, observedAt - self.gatewayCheckAt) * 1000]))),
+                        timestamp: timestamp, done: done)
                 } else { done() }
             }
         }
@@ -2049,13 +2113,23 @@ private final class NativeV2Owner {
             self.ready = true
             let reattachedCallIds = self.reattachedCallIds
             self.reattachedCallIds = []
+            // JS clientReady(params): the REGED answer's call_report_id and state, and the
+            // answer whole under server_result.
+            let params = self.lastGatewayParams
+            let readyExtra = self.sessionExtra([
+                "call_report_id": (params?["call_report_id"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                "gateway_state": (params?["state"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                "server_result": params])
+            // JS `app_wait_ms`: client creation → the first connect, on the first connect only.
+            let appWait: Double? = self.generation > 1 ? nil
+                : self.firstSocketStartedAt.map { max(0, $0 - self.creationStartedAt) * 1000 }
             self.observe(EventPayload.ClientReady(value: ClientReadyPayload(is_reconnect: self.generation > 1,
                     remote_element_provided: nil, mic_id_provided: false, speaker_id_provided: nil,
-                    reattached_call_ids: reattachedCallIds, extra: nil)), timestamp: timestamp) {
+                    reattached_call_ids: reattachedCallIds, extra: readyExtra)), timestamp: timestamp) {
                     self.observe(EventPayload.SessionTimings(value: SessionTimingsPayload(is_reconnect: self.generation > 1,
                         time_to_ready_ms: max(0, observedAt - self.creationStartedAt) * 1000,
                         connect_to_ready_ms: max(0, observedAt - self.socketStartedAt) * 1000,
-                        app_wait_ms: nil, socket_connect_ms: self.socketOpenedAt.map { KotlinDouble(double: max(0, $0 - self.socketStartedAt) * 1000) },
+                        app_wait_ms: appWait.map { KotlinDouble(double: $0) }, socket_connect_ms: self.socketOpenedAt.map { KotlinDouble(double: max(0, $0 - self.socketStartedAt) * 1000) },
                         login_ms: self.loginSucceededAt.map { KotlinDouble(double: max(0, $0 - self.loginStartedAt) * 1000) },
                         login_to_ready_ms: self.loginSucceededAt.map { KotlinDouble(double: max(0, observedAt - $0) * 1000) },
                         socket_attempts: self.socketAttempt, login_attempts: self.loginAttempt,
