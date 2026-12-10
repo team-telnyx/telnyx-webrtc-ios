@@ -2548,7 +2548,7 @@ private final class NativeV2Call {
                     self.owner.enqueue { done in
                         guard let lease = self.lease else { done(); return }
                         // JS parity: the call_state hangup and destroy precede call_ended.
-                        let emitTerminalStates: (TelnyxSharedModule.CallTotals?) -> Void = { totals in
+                        let emitTerminalStates: (TelnyxSharedModule.V2StatsFields?) -> Void = { totals in
                             // The classification is captured before the terminal states
                             // change the recorded previous state.
                             let exhausted = self.recoveryExhausted || self.previous == .recovering
@@ -2640,7 +2640,7 @@ private final class NativeV2Call {
         finished = true
         timer?.cancel(); timer = nil
         let timestamp = NativeV2Owner.timestamp()
-        let emitSegmentEnd: (TelnyxSharedModule.CallTotals?) -> Void = { totals in
+        let emitSegmentEnd: (TelnyxSharedModule.V2StatsFields?) -> Void = { totals in
             let now = endedAt
             let zero = CallTotals(in_packets: 0, in_bytes: 0, in_lost: 0, in_discarded: 0,
                 in_samples: nil, in_concealed_samples: nil, in_concealment_events: nil,
