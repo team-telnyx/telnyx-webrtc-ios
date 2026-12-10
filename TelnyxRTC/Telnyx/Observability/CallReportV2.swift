@@ -2745,6 +2745,18 @@ private final class NativeV2Owner {
                         raw_call_options: raw, sdk_options: nil, active_calls: nil,
                         extra: extraFields.isEmpty ? nil : NativeV2RawCallOptions.kotlinOptions(extraFields))),
                         call: call, timestamp: timestamp, done: done)  // shared runtime fills sdk_options
+                    if !outbound, !reattach {
+                        // JS parity: an inbound call's state path starts at new, then rings
+                        // while the INVITE is presented; answer() moves it to answering.
+                        self.observe(EventPayload.CallState(value: CallStatePayload(state: .theNew,
+                            previous_state: .theNew, extra: call.stateExtra(at: ProcessInfo.processInfo.systemUptime))),
+                            call: call, timestamp: timestamp, done: {})
+                        self.observe(EventPayload.CallState(value: CallStatePayload(state: .ringing,
+                            previous_state: .theNew, extra: call.stateExtra(at: ProcessInfo.processInfo.systemUptime))),
+                            call: call, timestamp: timestamp, done: {})
+                        call.previous = .ringing
+                        call.lastNonTerminal = .ringing
+                    }
                     guard reattach, let _ = recovering else { return }
                     // JS parity: the reattached segment starts in recovery, then goes active.
                     self.observe(EventPayload.CallState(value: CallStatePayload(state: .recovering,
@@ -3269,6 +3281,16 @@ private final class NativeV2Call {
         let timestamp = NativeV2Owner.timestamp()
         owner.enqueue { done in
             self.timing[milestone] = KotlinDouble(double: elapsed)
+            if milestone == .answerInitiated, !self.outbound,
+               self.previous == .ringing, !self.terminalStatesEmitted {
+                // JS parity: answering an inbound call moves ringing → answering → active.
+                let answeringAt = ProcessInfo.processInfo.systemUptime
+                self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: .answering,
+                    previous_state: .ringing, extra: self.stateExtra(at: answeringAt))),
+                    call: self, timestamp: timestamp, done: {})
+                self.previous = .answering
+                self.lastNonTerminal = .answering
+            }
             if !self.timingComplete, self.timing[.callActive] != nil, self.timing[.dtlsConnected] != nil {
                 self.timingComplete = true
                 self.emitTimings(complete: true, timestamp: timestamp, done: done)
@@ -3307,6 +3329,12 @@ private final class NativeV2Call {
             if self.terminalStatesEmitted, mapped == .hangup {
                 // The terminal call_states were emitted before call_ended; the DONE
                 // disposition that follows it must not repeat them.
+                done(); return
+            }
+            if mapped == .theNew, self.previous != nil {
+                // begin() already opened an inbound call's state path at new; the
+                // construction-time NEW that follows cannot move a ringing/answering
+                // call back.
                 done(); return
             }
             let previous = self.previous
