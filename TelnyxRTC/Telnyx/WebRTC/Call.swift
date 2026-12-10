@@ -283,6 +283,12 @@ public class Call: ScopedSDKLogSource {
     /// call, and it is nil when the call has no live V2 capture.
     internal var nativePushCallTarget: CallReportV2Call? { callReportV2Call }
 
+    /// Records the outbound invite's JSON-RPC reply on this call's V2 capture
+    /// (requesting -> trying). Called by TxClient once the reply's id matches `pendingInviteId`.
+    internal func recordInviteReply() {
+        callReportV2Call?.inviteReply()
+    }
+
     /// Test access to the per-call V2 capture so unit tests can assert that a push-pending
     /// call reaches the terminal flush exactly once.
     #if DEBUG

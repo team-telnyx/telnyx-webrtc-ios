@@ -3310,7 +3310,7 @@ extension TxClient : SocketDelegate {
             // the report's call_state to trying. Matched by the invite's request id so a
             // login result can never fabricate it.
             for call in self.calls.values where call.pendingInviteId == vertoMessage.id {
-                call.callReportV2Call?.inviteReply()
+                call.recordInviteReply()
                 call.pendingInviteId = nil
             }
             // Only server-confirmed identity may be used by subsequent reconnects.
