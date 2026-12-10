@@ -33,6 +33,51 @@ public struct CallTerminationReason {
     }
 }
 
+/// The microphone permission boundary behind the V2 `media_permission` record.
+/// Tests inject both the probe and the request so the answer is deterministic.
+internal enum CallMicrophonePermission {
+    private static let lock = NSLock()
+    private static var probeOverride: AVAudioSession.RecordPermission?
+    private static var requestOverride: ((_ completion: @escaping (Bool) -> Void) -> Void)?
+
+    static func probe() -> AVAudioSession.RecordPermission {
+        lock.lock(); defer { lock.unlock() }
+        return probeOverride ?? AVAudioSession.sharedInstance().recordPermission
+    }
+
+    /// Runs the system permission request (or the test override). Always schedules
+    /// the completion exactly once.
+    @discardableResult
+    static func request(_ completion: @escaping (Bool) -> Void) -> Bool {
+        lock.lock()
+        let override = requestOverride
+        lock.unlock()
+        if let override { override(completion); return true }
+        let work = {
+            if #available(iOS 17.0, *) {
+                AVAudioApplication.requestRecordPermission(completionHandler: completion)
+            } else {
+                AVAudioSession.sharedInstance().requestRecordPermission(completion)
+            }
+        }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+        return true
+    }
+
+    #if DEBUG
+    /// Test-only probes: a nil probe restores the live AVAudioSession state.
+    internal static func setTestingProbe(_ permission: AVAudioSession.RecordPermission?) {
+        lock.lock(); defer { lock.unlock() }
+        probeOverride = permission
+    }
+
+    internal static func setTestingRequest(_ block: ((_ completion: @escaping (Bool) -> Void) -> Void)?) {
+        lock.lock(); defer { lock.unlock() }
+        requestOverride = block
+    }
+    #endif
+}
+
 /// `CallState` represents the state of the call
 public enum CallState: Equatable {
     /// New call has been created in the client.
@@ -901,51 +946,6 @@ public class Call: ScopedSDKLogSource {
     }
 
     // MARK: - Microphone permission (V2 media_permission)
-
-    /// The microphone permission boundary behind the V2 `media_permission` record.
-    /// Tests inject both the probe and the request so the answer is deterministic.
-    internal enum CallMicrophonePermission {
-        private static let lock = NSLock()
-        private static var probeOverride: AVAudioSession.RecordPermission?
-        private static var requestOverride: ((_ completion: @escaping (Bool) -> Void) -> Void)?
-
-        static func probe() -> AVAudioSession.RecordPermission {
-            lock.lock(); defer { lock.unlock() }
-            return probeOverride ?? AVAudioSession.sharedInstance().recordPermission
-        }
-
-        /// Runs the system permission request (or the test override). Always schedules
-        /// the completion exactly once; returns true whenever a request was possible.
-        @discardableResult
-        static func request(_ completion: @escaping (Bool) -> Void) -> Bool {
-            lock.lock()
-            let override = requestOverride
-            lock.unlock()
-            if let override { override(completion); return true }
-            let work = {
-                if #available(iOS 17.0, *) {
-                    AVAudioApplication.requestRecordPermission(completionHandler: completion)
-                } else {
-                    AVAudioSession.sharedInstance().requestRecordPermission(completion)
-                }
-            }
-            if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
-            return true
-        }
-
-        #if DEBUG
-        /// Test-only probes: a nil probe restores the live AVAudioSession state.
-        internal static func setTestingProbe(_ permission: AVAudioSession.RecordPermission?) {
-            lock.lock(); defer { lock.unlock() }
-            probeOverride = permission
-        }
-
-        internal static func setTestingRequest(_ block: ((_ completion: @escaping (Bool) -> Void) -> Void)?) {
-            lock.lock(); defer { lock.unlock() }
-            requestOverride = block
-        }
-        #endif
-    }
 
     /// Checks whether the selected local ICE candidate is a non-relay VPN path.
     /// This is evaluated only after a peer failure and only affects the replacement

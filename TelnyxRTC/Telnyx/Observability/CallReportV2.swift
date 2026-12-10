@@ -270,6 +270,12 @@ internal final class CallReportV2 {
     private var creationDurationMs: Double?
     private var emittedCreation = false
     private var emittedCreationStarted = false
+    #if DEBUG
+    /// Test seam: when set before an owner is created, the owner's own NWPathMonitor
+    /// never starts, so tests drive the network facts only through the facade without
+    /// monitor interleaving.
+    internal static var disablePathMonitorForTesting = false
+    #endif
     func created(durationMs: Double) { creationDurationMs = max(0, durationMs) }
     private func emitCreatedIfNeeded() {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
@@ -1448,7 +1454,7 @@ private final class NativeV2Owner {
             self.network(type: type, online: path.status == .satisfied)
         }
         #if DEBUG
-        if !NativeV2Owner.disablePathMonitorForTesting {
+        if !CallReportV2.disablePathMonitorForTesting {
             pathMonitor.start(queue: queue)
         }
         #else
@@ -2147,12 +2153,6 @@ private final class NativeV2Owner {
             }
         }
     }
-    #if DEBUG
-    /// Test seam: when set before an owner is created, the owner's own NWPathMonitor
-    /// never starts, so tests drive the network facts only through the facade without
-    /// monitor interleaving.
-    internal static var disablePathMonitorForTesting = false
-    #endif
     deinit {
         pathMonitor.cancel()
         appObservers.forEach { NotificationCenter.default.removeObserver($0) }
@@ -2549,26 +2549,28 @@ private final class NativeV2Call {
                         guard let lease = self.lease else { done(); return }
                         // JS parity: the call_state hangup and destroy precede call_ended.
                         let emitTerminalStates: (TelnyxSharedModule.CallTotals?) -> Void = { totals in
+                            // The classification is captured before the terminal states
+                            // change the recorded previous state.
+                            let exhausted = self.recoveryExhausted || self.previous == .recovering
+                            let endReason: CallEndReason = exhausted ? .networkLost
+                                : NativeV2Termination.classify(reason: reason, local: local,
+                                    outbound: self.outbound, answered: self.answeredAt != nil, sdkInitiated: sdkInitiated)
+                            let cause = exhausted ? NativeV2RecoveryGiveUp.cause : reason?.cause
+                            let causeCode = exhausted ? NativeV2RecoveryGiveUp.causeCode : reason?.causeCode
+                            let lastState: TelnyxSharedModule.CallState = exhausted
+                                ? (self.lastNonTerminal ?? .recovering) : (self.previous ?? .theNew)
+                            var extraFields: [String: Any] = [:]
+                            if exhausted {
+                                extraFields["hangup_initiator"] = NativeV2RecoveryGiveUp.initiator
+                            } else if remoteBye {
+                                extraFields["hangup_initiator"] = NativeV2RemoteBye.initiator
+                            }
                             let observeEnded: () -> Void = {
                                 let zero = CallTotals(in_packets: 0, in_bytes: 0, in_lost: 0, in_discarded: 0,
                                     in_samples: nil, in_concealed_samples: nil, in_concealment_events: nil,
                                     out_packets: 0, out_bytes: 0, out_retransmitted_packets: nil, out_nacks: nil,
                                     remote_lost: nil, rtt_avg_ms: nil, rtt_max_ms: nil, rtcp_rtt_avg_ms: nil, pair_changes: 0)
                                 let now = endedAt
-                                let exhausted = self.recoveryExhausted || self.previous == .recovering
-                                let endReason: CallEndReason = exhausted ? .networkLost
-                                    : NativeV2Termination.classify(reason: reason, local: local,
-                                        outbound: self.outbound, answered: self.answeredAt != nil, sdkInitiated: sdkInitiated)
-                                let cause = exhausted ? NativeV2RecoveryGiveUp.cause : reason?.cause
-                                let causeCode = exhausted ? NativeV2RecoveryGiveUp.causeCode : reason?.causeCode
-                                let lastState: TelnyxSharedModule.CallState = exhausted
-                                    ? (self.lastNonTerminal ?? .recovering) : (self.previous ?? .theNew)
-                                var extraFields: [String: Any] = [:]
-                                if exhausted {
-                                    extraFields["hangup_initiator"] = NativeV2RecoveryGiveUp.initiator
-                                } else if remoteBye {
-                                    extraFields["hangup_initiator"] = NativeV2RemoteBye.initiator
-                                }
                                 let payload = CallEndedPayload(end_reason: endReason, cause: cause,
                                     cause_code: causeCode.map { KotlinDouble(double: Double($0)) },
                                     sip_code: reason?.sipCode.map { KotlinDouble(double: Double($0)) }, sip_reason: reason?.sipReason,

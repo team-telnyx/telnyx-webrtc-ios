@@ -75,8 +75,8 @@ final class CallReportV2RecoveryTests: XCTestCase {
     #if canImport(TelnyxSharedModule)
     @available(iOS 13.0, *)
     func testDropKeepsTheCallRecoveringAndReattachEndsTheSegmentLikeJS() {
-        NativeV2Owner.disablePathMonitorForTesting = true
-        defer { NativeV2Owner.disablePathMonitorForTesting = false }
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
         let report = makeCaptureOnlyReport()
         let original = report.begin(id: "recovered-call", outbound: true, reattach: false, trickleIce: true,
                                     forceRelay: false, iceServerCount: 1)

@@ -63,8 +63,8 @@ final class CallReportV2SessionFactsTests: XCTestCase {
     #if canImport(TelnyxSharedModule)
     @available(iOS 13.0, *)
     func testSessionSocketAndNetworkFactsDuringACallCarryTheActiveCallId() {
-        NativeV2Owner.disablePathMonitorForTesting = true
-        defer { NativeV2Owner.disablePathMonitorForTesting = false }
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
         let report = makeCaptureOnlyReport()
         report.network(.wifi)
         let call = report.begin(id: "live-call", outbound: true, reattach: false, trickleIce: true,
@@ -99,8 +99,8 @@ final class CallReportV2SessionFactsTests: XCTestCase {
 
     @available(iOS 13.0, *)
     func testSessionFactsStayCallLessWithoutActiveCalls() {
-        NativeV2Owner.disablePathMonitorForTesting = true
-        defer { NativeV2Owner.disablePathMonitorForTesting = false }
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
         let report = makeCaptureOnlyReport()
         report.network(.wifi)
         report.network(.noConnection)
