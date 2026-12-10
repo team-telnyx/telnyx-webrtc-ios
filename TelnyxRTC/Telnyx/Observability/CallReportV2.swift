@@ -2943,10 +2943,10 @@ private final class NativeV2Owner {
                         // JS parity: an inbound call's state path starts at new, then rings
                         // while the INVITE is presented; answer() moves it to answering.
                         self.observe(EventPayload.CallState(value: CallStatePayload(state: .theNew,
-                            previous_state: .theNew, extra: call.stateExtra(at: ProcessInfo.processInfo.systemUptime))),
+                            previous_state: .theNew, extra: call.stateExtra(at: ProcessInfo.processInfo.systemUptime, peer: nil))),
                             call: call, timestamp: timestamp, done: {})
                         self.observe(EventPayload.CallState(value: CallStatePayload(state: .ringing,
-                            previous_state: .theNew, extra: call.stateExtra(at: ProcessInfo.processInfo.systemUptime))),
+                            previous_state: .theNew, extra: call.stateExtra(at: ProcessInfo.processInfo.systemUptime, peer: nil))),
                             call: call, timestamp: timestamp, done: {})
                         call.previous = .ringing
                         call.lastNonTerminal = .ringing
@@ -3290,7 +3290,9 @@ private final class NativeV2Call {
         let serverUrl = candidate.serverUrl.map(NativeV2RtpFacts.stripUrlCredentials).flatMap { $0.isEmpty ? nil : $0 }
         owner.enqueue { done in
             if remote { self.remoteCandidates += 1 } else { self.localCandidates += 1 }
-            if let gatheringState = latestPeer.map(NativeV2PeerStates.gathering) { extraFields["ice_gathering_state"] = gatheringState }
+            if let peer = latestPeer, let gatheringState = NativeV2PeerStates.gathering(peer.iceGatheringState) {
+                extraFields["ice_gathering_state"] = gatheringState
+            }
             let sinceGathering = gatheringStartedAt.map { max(0, observedAt - $0) * 1000 }
             let extra = NativeV2RawCallOptions.kotlinOptions(extraFields)
             self.owner.observe(EventPayload.IceCandidate(value: IceCandidatePayload(candidate_type: Self.candidateType(parsed.candidateType),
@@ -3481,7 +3483,7 @@ private final class NativeV2Call {
                 // JS parity: answering an inbound call moves ringing → answering → active.
                 let answeringAt = ProcessInfo.processInfo.systemUptime
                 self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: .answering,
-                    previous_state: .ringing, extra: self.stateExtra(at: answeringAt))),
+                    previous_state: .ringing, extra: self.stateExtra(at: answeringAt, peer: nil))),
                     call: self, timestamp: timestamp, done: {})
                 self.previous = .answering
                 self.lastNonTerminal = .answering
