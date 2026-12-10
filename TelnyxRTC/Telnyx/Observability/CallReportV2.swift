@@ -1700,8 +1700,8 @@ enum NativeV2RtpFacts {
     static func peerCallbackExtra(_ peer: RTCPeerConnection?) -> [String: Any] {
         guard let peer = peer else { return [:] }
         var extra: [String: Any] = [:]
-        extra["signaling_state"] = signaling(peer.signalingState)
-        extra["ice_gathering_state"] = gathering(peer.iceGatheringState)
+        extra["signaling_state"] = NativeV2PeerStates.signaling(peer.signalingState)
+        extra["ice_gathering_state"] = NativeV2PeerStates.gathering(peer.iceGatheringState)
         extra["peer_configuration"] = peerConfiguration(peer.configuration)
         return extra
     }
@@ -2654,7 +2654,7 @@ private final class NativeV2Owner {
                         mic_id_provided: false, speaker_id_provided: nil, camera_id_provided: nil, is_reattach: reattach)
                     let raw = Self.rawCallOptions(options)
                     var extraFields: [String: Any] = [:]
-                    factsLock.lock(); let iceRows = self.iceServerRows; factsLock.unlock()
+                    self.factsLock.lock(); let iceRows = self.iceServerRows; self.factsLock.unlock()
                     if !iceRows.isEmpty { extraFields["ice_servers"] = iceRows }
                     self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: callOptions,
                         raw_call_options: raw, sdk_options: nil, active_calls: nil,
