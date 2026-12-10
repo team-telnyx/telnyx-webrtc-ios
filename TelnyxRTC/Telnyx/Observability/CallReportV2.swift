@@ -1314,7 +1314,7 @@ private final class NativeV2Owner {
     private var ready = false
     private var loginAttempt = 0.0
     private var previousGateway: GatewayState?
-    private var sawNetwork = false
+    private var previousNetwork: (type: NetworkChangedPayloadNetworkType, online: Bool)?
     private let pathMonitor = NWPathMonitor()
     private var lastOutputId: String?
     private var lastInputId: String?
@@ -1391,7 +1391,13 @@ private final class NativeV2Owner {
             else { type = .unknown }
             self.network(type: type, online: path.status == .satisfied)
         }
+        #if DEBUG
+        if !NativeV2Owner.disablePathMonitorForTesting {
+            pathMonitor.start(queue: queue)
+        }
+        #else
         pathMonitor.start(queue: queue)
+        #endif
         for (name, state) in [(UIApplication.didEnterBackgroundNotification, AppState.background),
                               (UIApplication.willEnterForegroundNotification, AppState.foreground)] {
             appObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
@@ -1561,8 +1567,10 @@ private final class NativeV2Owner {
         let timestamp = Self.timestamp()
         let info = error.telemetryErrorInfo
         enqueue { done in
-            self.observe(EventPayload.Error(value: ErrorPayload.Sdk(error: info, is_fatal: isFatal, details: nil, extra: nil)),
-                         timestamp: timestamp, done: done)
+            // An untokenized (client/session) error raised while calls are live belongs to
+            // those calls' reports (recorder fan-out), like JS stamping the active call_id.
+            self.observeShared(EventPayload.Error(value: ErrorPayload.Sdk(error: info, is_fatal: isFatal, details: nil, extra: nil)),
+                               timestamp: timestamp, done: done)
         }
     }
     func recordLog(_ fact: NativeV2BufferedLog, call: NativeV2Call? = nil) {
@@ -1737,8 +1745,17 @@ private final class NativeV2Owner {
     private func network(type: NetworkChangedPayloadNetworkType, online: Bool) {
         let timestamp = Self.timestamp()
         enqueue { done in
-            let initial = !self.sawNetwork; self.sawNetwork = true
-            self.observe(EventPayload.NetworkChanged(value: NetworkChangedPayload(initial: initial,
+            let previous = self.previousNetwork
+            // JS parity: identical consecutive states never re-emit, and each transition
+            // names its trigger; the offline/online edge is reported explicitly.
+            if let previous = previous, previous.type == type, previous.online == online { done(); return }
+            let trigger: String
+            if previous == nil { trigger = "initial" }
+            else if previous!.online && !online { trigger = "offline" }
+            else if !previous!.online && online { trigger = "online" }
+            else { trigger = "connection_change" }
+            self.previousNetwork = (type, online)
+            self.observeShared(EventPayload.NetworkChanged(value: NetworkChangedPayload(initial: previous == nil,
                 network_type: type, online: online, effective_type: nil,
                 downlink_mbps: nil, extra: nil)), timestamp: timestamp, done: done)
         }
@@ -1773,13 +1790,13 @@ private final class NativeV2Owner {
         let observedAt = ProcessInfo.processInfo.systemUptime
         enqueue { done in
             if failed {
-                self.observe(EventPayload.SocketFailed(value: SocketFailedPayload(
+                self.observeShared(EventPayload.SocketFailed(value: SocketFailedPayload(
                     error: CodedErrorInfo(name: "WebSocketError", message: "Signaling socket failed", code: "socket_error",
                         server_code: nil, server_message: nil, stack: nil),
                     close_code: code.map { KotlinDouble(double: Double($0)) }, attempt: self.socketAttempt,
                     will_retry: reconnect, extra: nil)), timestamp: timestamp, done: done)
             } else {
-                self.observe(EventPayload.SocketClosed(value: SocketClosedPayload(
+                self.observeShared(EventPayload.SocketClosed(value: SocketClosedPayload(
                     close_code: code.map { KotlinDouble(double: Double($0)) }, reason: nil,
                     closed_by: local ? .client : .server,
                     open_duration_ms: self.socketOpenedAt.map { max(0, observedAt - $0) * 1000 } ?? 0,
@@ -1862,6 +1879,13 @@ private final class NativeV2Owner {
     }
     func observe(_ payload: EventPayload, call: NativeV2Call? = nil, timestamp: String? = nil, done: @escaping () -> Void) {
         runtime.observe(payload: payload, timestamp: timestamp, lease: call?.lease, noActiveCall: call == nil,
+            telnyxLegId: call?.legId, telnyxSessionId: call?.sessionId) { _ in done() }
+    }
+    /// Shared session fact (network, socket closed/failed, untokenized session error) raised while
+    /// calls are live: the recorder fans it out to every active call (JS stamps the active call_id),
+    /// and stays call-less when nothing is active. An explicit call target keeps its own lease.
+    func observeShared(_ payload: EventPayload, call: NativeV2Call? = nil, timestamp: String? = nil, done: @escaping () -> Void) {
+        runtime.observe(payload: payload, timestamp: timestamp, lease: call?.lease, noActiveCall: false,
             telnyxLegId: call?.legId, telnyxSessionId: call?.sessionId) { _ in done() }
     }
     func signaling(_ text: String, outbound: Bool) {
@@ -1994,6 +2018,12 @@ private final class NativeV2Owner {
         return formatter.string(from: Date())
     }
     func suspend() { enqueue { done in self.runtime.suspendTelemetry { _ in done() } } }
+    #if DEBUG
+    /// Test seam: when set before an owner is created, the owner's own NWPathMonitor
+    /// never starts, so tests drive the network facts only through the facade without
+    /// monitor interleaving.
+    internal static var disablePathMonitorForTesting = false
+    #endif
     deinit {
         pathMonitor.cancel()
         appObservers.forEach { NotificationCenter.default.removeObserver($0) }
