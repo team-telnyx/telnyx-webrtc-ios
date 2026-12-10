@@ -803,6 +803,24 @@ final class CallReportV2MetadataTests: XCTestCase {
 
     // MARK: - Safe JSON bridging
 
+    /// The `socket_failed` extra carries the attempt duration, the network fact, and
+    /// the W3C clean fact (a socket that never opened was never clean).
+    func testSocketFailedExtraCarriesAttemptFacts() {
+        let close = NativeV2SocketClose(reason: nil, wasClean: false, bufferedAmount: nil,
+                                        framesSent: 0, framesReceived: 0,
+                                        sinceLastSentMs: nil, sinceLastReceivedMs: nil,
+                                        attemptElapsedMs: 1234.5)
+        let extra = NativeV2Owner.socketFailedExtra(close: close, online: true)
+        XCTAssertEqual((extra["elapsed_ms"] as? NSNumber)?.doubleValue, 1234.5)
+        XCTAssertEqual((extra["online"] as? NSNumber)?.boolValue, true)
+        XCTAssertEqual((extra["was_clean"] as? NSNumber)?.boolValue, false)
+        let offline = NativeV2Owner.socketFailedExtra(close: nil, online: false)
+        XCTAssertNil(offline["elapsed_ms"])
+        XCTAssertEqual((offline["online"] as? NSNumber)?.boolValue, false)
+        XCTAssertEqual((offline["was_clean"] as? NSNumber)?.boolValue, false)
+        XCTAssertTrue(offline.allSatisfy { $0.value is NSNumber })
+    }
+
     func testAllNativeMetadataDictionariesSerializeSafely() throws {
         let facts = makeFacts(machine: "iPhone15,3").toJson()
         let observation = NativeV2PlayoutDiagnostic.observe([

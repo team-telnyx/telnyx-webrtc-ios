@@ -40,6 +40,9 @@ class Socket: ScopedSDKLogSource {
     /// `WebSocket.bufferedAmount`); `counterGeneration` drops completions of an older socket.
     private var pendingWriteBytes = 0
     private var counterGeneration = 0
+    /// When the current connect attempt started, for the `socket_failed` extra
+    /// `elapsed_ms` (the JS `socket.startedAt` timing).
+    private var attemptStartedAt: TimeInterval?
 
     /// Counts one outbound frame and returns the write completion that releases its bytes.
     private func noteFrameSent(bytes: Int) -> () -> Void {
@@ -71,6 +74,7 @@ class Socket: ScopedSDKLogSource {
         let sentAt = lastSentAt
         let receivedAt = lastReceivedAt
         let buffered = pendingWriteBytes
+        let startedAt = attemptStartedAt
         countersLock.unlock()
         let now = ProcessInfo.processInfo.systemUptime
         return NativeV2SocketClose(reason: reason,
@@ -79,7 +83,8 @@ class Socket: ScopedSDKLogSource {
                                    framesSent: Double(sent),
                                    framesReceived: Double(received),
                                    sinceLastSentMs: sentAt.map { max(0, now - $0) * 1000 },
-                                   sinceLastReceivedMs: receivedAt.map { max(0, now - $0) * 1000 })
+                                   sinceLastReceivedMs: receivedAt.map { max(0, now - $0) * 1000 },
+                                   attemptElapsedMs: startedAt.map { max(0, now - $0) * 1000 })
     }
 
     /// Test seam that allows unit tests to validate request/timer setup without opening a network connection.
@@ -125,6 +130,7 @@ class Socket: ScopedSDKLogSource {
         lastSentAt = nil
         lastReceivedAt = nil
         pendingWriteBytes = 0
+        attemptStartedAt = ProcessInfo.processInfo.systemUptime
         counterGeneration += 1
         countersLock.unlock()
         callReportV2?.socketStarted(url: signalingServer)

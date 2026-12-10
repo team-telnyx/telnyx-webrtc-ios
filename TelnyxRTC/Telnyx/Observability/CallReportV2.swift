@@ -1265,6 +1265,8 @@ internal enum NativeV2Ingress {
 /// client-requested teardown, like the JS `socketCloseRequested` path);
 /// `buffered_amount` is the UTF-8 bytes handed to the socket whose write has not
 /// completed yet (the JS `WebSocket.bufferedAmount`, Android's OkHttp queue size).
+/// `elapsed_ms` is the whole attempt duration (socket start → close/failure), the
+/// JS `socketFailed`/`socketEnded` timing measured from the connect.
 internal struct NativeV2SocketClose {
     let reason: String?
     let wasClean: Bool?
@@ -1273,6 +1275,7 @@ internal struct NativeV2SocketClose {
     let framesReceived: Double
     let sinceLastSentMs: Double?
     let sinceLastReceivedMs: Double?
+    let attemptElapsedMs: Double?
 }
 
 internal enum NativeV2RawCallOptions {
@@ -2403,11 +2406,12 @@ private final class NativeV2Owner {
         let observedAt = ProcessInfo.processInfo.systemUptime
         enqueue { done in
             if failed {
+                let failedExtra = Self.socketFailedExtra(close: close, online: self.onlineNow)
                 self.observeShared(EventPayload.SocketFailed(value: SocketFailedPayload(
                     error: CodedErrorInfo(name: "WebSocketError", message: "Signaling socket failed", code: "socket_error",
                         server_code: nil, server_message: nil, stack: nil),
                     close_code: code.map { KotlinDouble(double: Double($0)) }, attempt: self.socketAttempt,
-                    will_retry: reconnect, extra: nil)), timestamp: timestamp, done: done)
+                    will_retry: reconnect, extra: NativeV2RawCallOptions.kotlinOptions(failedExtra))), timestamp: timestamp, done: done)
             } else {
                 // JS `socketEnded` (session.ts): the close reason rides whole, the
                 // measured counters always carry, and the since-last timings and the
@@ -2430,6 +2434,16 @@ private final class NativeV2Owner {
                     extra: NativeV2RawCallOptions.kotlinOptions(extra))), timestamp: timestamp, done: done)
             }
         }
+    }
+
+    /// JS `socketEnded` (session.ts) socket-failed extra: the attempt duration when
+    /// measured, the network fact, and the W3C clean fact (a socket that never opened
+    /// was never clean, like Android's parity).
+    static func socketFailedExtra(close: NativeV2SocketClose?, online: Bool) -> [String: Any] {
+        var extra: [String: Any] = ["online": online]
+        if let elapsed = close?.attemptElapsedMs, elapsed.isFinite { extra["elapsed_ms"] = elapsed }
+        extra["was_clean"] = close?.wasClean ?? false
+        return extra
     }
 
     /// JS `closedBy`: a client-requested teardown is `client`, a missing close code is
