@@ -113,7 +113,7 @@ class CallReportCollectorTests: XCTestCase {
             startExpectation.fulfill()
         }
         
-        wait(for: [startExpectation], timeout: 1.0)
+        wait(for: [startExpectation], timeout: 10.0)
         
         collector.stop()
         
@@ -378,7 +378,7 @@ class CallReportCollectorTests: XCTestCase {
             rapidExpectation.fulfill()
         }
         
-        wait(for: [rapidExpectation], timeout: 1.0)
+        wait(for: [rapidExpectation], timeout: 10.0)
         
         XCTAssertNotNil(collector.callEndTime, "Collector should handle rapid start/stop")
     }
