@@ -389,7 +389,7 @@ internal final class CallReportV2 {
         #endif
     }
 
-    func configure(_ config: TxConfig, environment: String) {
+    func configure(_ config: TxConfig, environment: String, iceServers: [RTCIceServer] = []) {
         ownerLock.lock(); defer { ownerLock.unlock() }
         telemetryAllowed = config.enableCallReportsV2 && !serverDisabled
         if !telemetryAllowed {
@@ -413,10 +413,10 @@ internal final class CallReportV2 {
                     onDisabled: { [weak self] in self?.disableFromServer(generation: generation) })
             }
             if !emittedCreationStarted, let owner = owner as? NativeV2Owner {
-                emittedCreationStarted = true; owner.creationStarted(config)
+                emittedCreationStarted = true; owner.creationStarted(config, iceServers: NativeV2RtpFacts.iceServerRows(iceServers))
             }
             emitCreatedIfNeeded()
-            (owner as? NativeV2Owner)?.configure(config)
+            (owner as? NativeV2Owner)?.configure(config, iceServers: NativeV2RtpFacts.iceServerRows(iceServers))
         }
         #endif
     }
@@ -1145,7 +1145,8 @@ internal final class NativeV2PlayoutTracker {
 internal enum NativeV2StartupPayloads {
     static func creationStarted(login: String?, debug: Bool, loginType: String, trickleIce: Bool,
                                 forceRelayCandidate: Bool, pushWhenActive: Bool, pushProvider: String,
-                                telemetryEnabled: Bool, facts: [String: Any]) -> [String: Any] {
+                                telemetryEnabled: Bool, facts: [String: Any],
+                                iceServers: [[String: Any]] = []) -> [String: Any] {
         let options: [String: Any] = [
             "login": login ?? NSNull(),
             "debug": debug,
@@ -1163,7 +1164,7 @@ internal enum NativeV2StartupPayloads {
             "push_when_active": pushWhenActive,
             "early_sdp_answer": NSNull(),
             "media_permissions_recovery": NSNull(),
-            "ice_servers": [Any](),
+            "ice_servers": iceServers,
             "custom_ice_servers": false,
             "push_provider": pushProvider,
             "log_level": "info",
@@ -1631,14 +1632,21 @@ enum NativeV2RtpFacts {
     static func stripUrlCredentials(_ url: String) -> String {
         url.replacingOccurrences(of: "^([A-Za-z][A-Za-z0-9+.-]*:(?://)?)[^@/?]*@", with: "$1", options: .regularExpression)
     }
+    /// JS `toIceServerInfo` (sanitize.ts): servers as credential-stripped `url` plus
+    /// `has_credential`; usernames and passwords never leave the device.
+    static func iceServerRows(_ servers: [RTCIceServer]) -> [[String: Any]] {
+        servers.flatMap { server in
+            server.urlStrings.filter { !$0.isEmpty }.map { url in
+                ["url": stripUrlCredentials(url),
+                 "has_credential": !(server.credential ?? "").isEmpty] as [String: Any]
+            }
+        }
+    }
+
     /// JS `readPeerConfiguration`: servers as url + has_credential, the policies and the pool size.
     static func peerConfiguration(_ config: RTCConfiguration) -> [String: Any] {
         var result: [String: Any] = [:]
-        result["ice_servers"] = config.iceServers.flatMap { server in
-            server.urlStrings.filter { !$0.isEmpty }.map { url -> [String: Any] in
-                ["url": stripUrlCredentials(url), "has_credential": !(server.credential ?? "").isEmpty]
-            }
-        }
+        result["ice_servers"] = iceServerRows(config.iceServers)
         switch config.iceTransportPolicy {
         case .all: result["ice_transport_policy"] = "all"
         case .relay: result["ice_transport_policy"] = "relay"
@@ -1792,6 +1800,9 @@ private final class NativeV2Owner {
     private var cachedInputDeviceCount: Double?
     private var cachedInputLabel: String?
     private var cachedOutputLabel: String?
+    /// The credential-stripped ICE servers from the client configuration, reported by
+    /// `call_started.extra.ice_servers` (JS `toIceServerInfo`).
+    private var iceServerRows: [[String: Any]] = []
 
     struct RouteFacts {
         let inputDeviceCount: Double?
@@ -2122,7 +2133,7 @@ private final class NativeV2Owner {
         return String(cString: value)
     }
 
-    func creationStarted(_ config: TxConfig) {
+    func creationStarted(_ config: TxConfig, iceServers: [[String: Any]] = []) {
         // Facts and timestamp are captured synchronously at the observation point, before
         // the async enqueue; the Kotlin-owned typed decode runs once and any failure is
         // content-free (the event is skipped, never substituted, and the queue is intact).
@@ -2135,7 +2146,7 @@ private final class NativeV2Owner {
             forceRelayCandidate: config.forceRelayCandidate,
             pushWhenActive: config.pushWhenActive,
             pushProvider: config.pushNotificationConfig == nil ? "none" : "apns",
-            telemetryEnabled: !captureOnly, facts: facts)
+            telemetryEnabled: !captureOnly, facts: facts, iceServers: iceServers)
         guard let event = NativeV2Owner.startupEvent(payload, factory: { try AppleV2Values.shared.sdkCreationStarted(json: $0) }) else { return }
         enqueue { done in self.observe(event, timestamp: timestamp, done: done) }
     }
@@ -2363,7 +2374,8 @@ private final class NativeV2Owner {
                         timestamp: Self.timestamp(), target: nil)
     }
 
-    func configure(_ config: TxConfig) {
+    func configure(_ config: TxConfig, iceServers: [[String: Any]] = []) {
+        factsLock.lock(); iceServerRows = iceServers; factsLock.unlock()
         announcePushRegistration(config)
         enqueue { done in
             // A new connect cancels the deferred disconnect park of the previous cycle.
@@ -2568,8 +2580,13 @@ private final class NativeV2Owner {
                         custom_header_names: NativeV2RawCallOptions.customHeaderNames(options), remote_element_provided: nil, local_element_provided: nil,
                         mic_id_provided: false, speaker_id_provided: nil, camera_id_provided: nil, is_reattach: reattach)
                     let raw = Self.rawCallOptions(options)
+                    var extraFields: [String: Any] = [:]
+                    factsLock.lock(); let iceRows = self.iceServerRows; factsLock.unlock()
+                    if !iceRows.isEmpty { extraFields["ice_servers"] = iceRows }
                     self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: callOptions,
-                        raw_call_options: raw, sdk_options: nil, active_calls: nil, extra: nil)), call: call, timestamp: timestamp, done: done)  // shared runtime fills both
+                        raw_call_options: raw, sdk_options: nil, active_calls: nil,
+                        extra: extraFields.isEmpty ? nil : NativeV2RawCallOptions.kotlinOptions(extraFields))),
+                        call: call, timestamp: timestamp, done: done)  // shared runtime fills sdk_options
                     guard reattach, let _ = recovering else { return }
                     // JS parity: the reattached segment starts in recovery, then goes active.
                     self.observe(EventPayload.CallState(value: CallStatePayload(state: .recovering,
