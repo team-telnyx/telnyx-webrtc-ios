@@ -1777,6 +1777,15 @@ enum NativeV2RtpFacts {
         extra["sdp_m_line_index"] = Int(candidate.sdpMLineIndex)
         return extra
     }
+
+    /// One call_timings extra mark per field: the first observation wins, later marks
+    /// never move the recorded establishment timing.
+    static func advancedTimingExtras(_ current: [String: Double], adding field: String, elapsed: Double) -> [String: Double] {
+        guard current[field] == nil else { return current }
+        var advanced = current
+        advanced[field] = elapsed
+        return advanced
+    }
 }
 
 /// JS pair tracking (`_lastPair`, `wireKey`, `pair_changes`) kept as pure helpers.
@@ -3023,6 +3032,10 @@ private final class NativeV2Call {
     /// `ice_candidate.since_gathering_started_ms` timing. Reset when the peer is
     /// replaced so a reconnected peer reports its own gathering start.
     private var gatheringStartedAt: Double?
+    /// JS telemetry's own timing marks (Android `EXTRA_TIMINGS`): `ice_checking_ms`,
+    /// `peer_connecting_ms` and `first_packet_sent_ms` ride on `call_timings.extra`,
+    /// measured from the call start like the schema timings.
+    private var timingExtras: [String: Double] = [:]
     private var finished = false
     // FIX4 B4: a recovering call (DROPPED / RECONNECTING) is not terminal. The segment
     // ends network_lost (RECOVERY_ON_TIMER_EXPIRE/102, sdk:reconnection-timeout) only
@@ -3107,15 +3120,27 @@ private final class NativeV2Call {
     /// Runs on the peer callback queue; the tracker is lock-protected (peer callbacks and
     /// the stats sampler land on different queues).
     func iceState(_ state: RTCIceConnectionState, peerConnectionState: RTCPeerConnectionState) {
-        peerStateEvent(ice: NativeV2PeerStates.iceConnection(state),
-                       peerConnection: NativeV2PeerStates.connection(peerConnectionState))
+        let ice = NativeV2PeerStates.iceConnection(state)
+        if ice == "checking" { markTimingExtra("ice_checking_ms") }
+        peerStateEvent(ice: ice, peerConnection: NativeV2PeerStates.connection(peerConnectionState))
     }
 
     /// JS `connectionstatechange`: the aggregated connection state change carries the
     /// current ICE state beside it.
     func peerConnectionState(_ state: RTCPeerConnectionState, iceState: RTCIceConnectionState) {
-        peerStateEvent(ice: NativeV2PeerStates.iceConnection(iceState),
-                       peerConnection: NativeV2PeerStates.connection(state))
+        let connection = NativeV2PeerStates.connection(state)
+        if connection == "connecting" { markTimingExtra("peer_connecting_ms") }
+        peerStateEvent(ice: NativeV2PeerStates.iceConnection(iceState), peerConnection: connection)
+    }
+
+    /// The telemetry's own call_timings extras are marked the first time they happen;
+    /// the elapsed is measured from the call start like the schema timings.
+    private func markTimingExtra(_ field: String) {
+        owner.enqueue { done in
+            let elapsed = max(0, ProcessInfo.processInfo.systemUptime - startTime) * 1000
+            timingExtras = NativeV2MediaSnapshot.advancedTimingExtras(timingExtras, adding: field, elapsed: elapsed)
+            done()
+        }
     }
 
     private func peerStateEvent(ice: String?, peerConnection: String?) {
@@ -3252,6 +3277,7 @@ private final class NativeV2Call {
     }
     private func emitTimings(complete: Bool, timestamp: String, done: @escaping () -> Void) {
         let t = timing
+        let extras = timingExtras
         owner.observe(EventPayload.CallTimings(value: CallTimingsPayload(complete: complete,
             answer_called_ms: t[.answerInitiated], peer_created_ms: t[.peerCreated],
             media_devices_acquired_ms: t[.mediaDevicesAcquired], peer_setup_complete_ms: t[.peerSetupComplete],
@@ -3262,7 +3288,7 @@ private final class NativeV2Call {
             remote_ringing_ms: t[.remoteRinging], early_media_ms: t[.earlyMedia], remote_answered_ms: t[.callAnsweredByRemote],
             first_remote_track_ms: t[.firstRemoteTrack], remote_description_applied_ms: t[.remoteSdpSet], call_active_ms: t[.callActive],
             ice_connected_ms: t[.iceConnected], dtls_connected_ms: t[.dtlsConnected], first_packet_received_ms: nil,
-            extra: nil)), call: self, timestamp: timestamp, done: done)
+            extra: extras.isEmpty ? nil : NativeV2RawCallOptions.kotlinOptions(extras))), call: self, timestamp: timestamp, done: done)
     }
     func state(_ state: CallState, peer: [String: String]? = nil) {
         let timestamp = NativeV2Owner.timestamp()
@@ -3372,6 +3398,8 @@ private final class NativeV2Call {
         lastSampleAt = now
         let rows = report.statistics.mapValues { $0.values.mapValues { $0 as Any }.merging(["type": $0.type], uniquingKeysWith: { _, new in new }) }
         let numbers = NativeV2MediaSnapshot.numbers(rows).mapValues { KotlinDouble(double: $0) }
+        // JS extra.first_packet_sent_ms: the first stats sample with outbound packets.
+        if (numbers["out.packetsSent"]?.doubleValue ?? 0) > 0 { markTimingExtra("first_packet_sent_ms") }
         let timestamp = NativeV2Owner.timestamp()
         // Bounded playout observation first: family/member presence and type only, deduped
         // per call and hard-capped for the call's lifetime.
