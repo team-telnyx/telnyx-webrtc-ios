@@ -60,6 +60,23 @@ extension HomeViewController : VoIPDelegate {
                         self.showAlert(message: reason.localizedDescription ?? "")
 
                     case .serverError(let reason):
+                        // A request sent for a session the server has already torn
+                        // down (late ICE candidate / bye after a terminal bye, e.g.
+                        // an unanswered call rejected with 404) answers with
+                        // -32002 "Session not found" (SDK TxError code 45000,
+                        // is_fatal: false). The call is already terminal and the
+                        // V2 runtime still holds the queued call_ended /
+                        // socket_closed frames: disconnecting here closes the
+                        // transport first and drops them, so the backend report
+                        // never shows call_ended (E1 bad-dest call 7E722C7B,
+                        // 2026-12-10, device seq 246-355 lost). Keep the socket
+                        // up on -32002 and let the SDK's own transport handling
+                        // decide; every other server error keeps the previous
+                        // behavior.
+                        if case .signalingServerError(_, let serverCode) = reason, serverCode == "-32002" {
+                            print("Server Error -32002 (session already gone): keeping connection up")
+                            return
+                        }
                         self.telnyxClient?.disconnect()
                         self.viewModel.isLoading = false
                         self.viewModel.socketState = .disconnected
