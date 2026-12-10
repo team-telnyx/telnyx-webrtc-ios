@@ -810,6 +810,11 @@ final class TxClientCallWaitingTests: XCTestCase {
     override func setUp() {
         super.setUp()
         client = TxClient()
+        // The simulator's path updates call reconnectClient(), which marks live calls
+        // RECONNECTING(networkSwitch) at a random point; detach it and flush the queued one.
+        client.networkMonitor.stopMonitoring()
+        client.networkMonitor.onNetworkStateChange = nil
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         socket = Socket()
     }
 
