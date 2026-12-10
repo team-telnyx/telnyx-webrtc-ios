@@ -822,7 +822,7 @@ public class TxClient: ScopedSDKLogSource {
                 self?.reportRecoveryWarning(warning, on: call)
             }
         )
-    }
+    }()
 
     /// JS warningPayload (VSDK-393): the recovery warnings ride the call's own report
     /// with the SDK name, message and the event's `reason`/`source`.

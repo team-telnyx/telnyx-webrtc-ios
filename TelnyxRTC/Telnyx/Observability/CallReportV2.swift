@@ -3251,10 +3251,10 @@ private final class NativeV2Call {
         let serverUrl = candidate.serverUrl.map(NativeV2RtpFacts.stripUrlCredentials).flatMap { $0.isEmpty ? nil : $0 }
         owner.enqueue { done in
             if remote { self.remoteCandidates += 1 } else { self.localCandidates += 1 }
-            if let peer = latestPeer, let gatheringState = NativeV2PeerStates.gathering(peer.iceGatheringState) {
+            if let peer = self.latestPeer, let gatheringState = NativeV2PeerStates.gathering(peer.iceGatheringState) {
                 extraFields["ice_gathering_state"] = gatheringState
             }
-            let sinceGathering = gatheringStartedAt.map { max(0, observedAt - $0) * 1000 }
+            let sinceGathering = self.gatheringStartedAt.map { max(0, observedAt - $0) * 1000 }
             let extra = NativeV2RawCallOptions.kotlinOptions(extraFields)
             self.owner.observe(EventPayload.IceCandidate(value: IceCandidatePayload(candidate_type: Self.candidateType(parsed.candidateType),
                 protocol: parsed.transportProtocol == "udp" ? .udp : .tcp, relay_protocol: relayProtocol, network_type: nil,
