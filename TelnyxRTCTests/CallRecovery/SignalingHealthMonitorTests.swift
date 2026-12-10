@@ -582,6 +582,52 @@ final class SignalingHealthMonitorTests: XCTestCase {
         XCTAssertEqual(counts.reattaches, 0)
     }
 
+    /// The disconnection fallback fires while the probe is pending (the failure is
+    /// deferred), then the peer reconnects before the response: the healed media
+    /// path must not be restarted.
+    func testDisconnectionDeferredDuringRadioProbeIsCancelledByReconnect() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts, peerDisconnectedDelay: 0.05, watchWindow: 0.3)
+        monitor.callStateDidChange(call)
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        XCTAssertTrue(eventually { counts.probes == 1 })
+        monitor.peerConnectionStateDidChange(call, state: .disconnected)
+        settle(0.15)
+        monitor.peerConnectionStateDidChange(call, state: .connected)
+        feedInboundRtp([100, 110], to: monitor, for: call, interval: 0.03)
+        monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
+        feedInboundRtp([120, 130, 140], to: monitor, for: call, interval: 0.06)
+        settle(0.4)
+
+        XCTAssertEqual(counts.probes, 1)
+        XCTAssertEqual(counts.restarts, 0)
+        XCTAssertEqual(counts.reattaches, 0)
+    }
+
+    /// Reconnecting only undoes a disconnection: a genuine failure held during
+    /// the probe still restarts ICE, even if a later disconnection timer fires.
+    func testPeerFailureDeferredDuringRadioProbeSurvivesLaterReconnect() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts, peerDisconnectedDelay: 0.05)
+        monitor.callStateDidChange(call)
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        XCTAssertTrue(eventually { counts.probes == 1 })
+        monitor.peerConnectionStateDidChange(call, state: .failed)
+        monitor.peerConnectionStateDidChange(call, state: .disconnected)
+        settle(0.15)
+        monitor.peerConnectionStateDidChange(call, state: .connected)
+        monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
+
+        XCTAssertTrue(eventually { counts.restarts == 1 })
+        settle(0.2)
+        XCTAssertEqual(counts.restarts, 1)
+        XCTAssertEqual(counts.reattaches, 0)
+    }
+
     func testPeerFailureWhileRadioProbeTimesOutReattachesOnce() {
         let call = makeActiveCall()
         let counts = RecoveryCounts()

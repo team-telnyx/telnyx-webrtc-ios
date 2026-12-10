@@ -22,7 +22,7 @@ A radio technology change (for example LTE ↔ 5G NSA, or 3G → LTE) often keep
    - No RTP samples at all (call reports disabled): no recovery; there is no evidence of a stall.
 4. Held calls have no media to watch: the probe alone decides (answered: nothing; unanswered: reconnect/reattach).
 
-A real peer-connection or ICE failure during the watch window escalates immediately rather than waiting for the window to end. A failure (or a sustained peer disconnection) that arrives while the probe is still pending is held rather than dropped: once the probe is answered it starts an ICE restart, and if the probe times out the reattach covers it. This applies to every signaling probe, including the periodic health check. Outside this window the monitor's steady-state behavior is unchanged: a quiet inbound stream alone does not trigger recovery.
+A real peer-connection or ICE failure during the watch window escalates immediately rather than waiting for the window to end. A failure (or a sustained peer disconnection) that arrives while the probe is still pending is held rather than dropped: once the probe is answered it starts an ICE restart, and if the probe times out the reattach covers it. A held disconnection is dropped if the peer reconnects before the probe is answered, so a healed call is not restarted; a held peer or ICE failure is kept. This applies to every signaling probe, including the periodic health check. Outside this window the monitor's steady-state behavior is unchanged: a quiet inbound stream alone does not trigger recovery.
 
 ### Common rules
 

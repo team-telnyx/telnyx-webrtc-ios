@@ -165,6 +165,7 @@ internal final class SignalingHealthMonitor {
                 self.startPeerDisconnectedRecoveryDelay(for: call)
             case .connected:
                 self.cancelPeerDisconnectedRecovery()
+                self.clearDeferredDisconnectionRecovery(for: call)
             default:
                 break
             }
@@ -278,8 +279,12 @@ internal final class SignalingHealthMonitor {
         }
         if recoveryMode == .probing {
             Logger.log.w(message: "[CALL-RECOVERY] \(trigger) while a signaling probe is pending; recovering once it resolves")
-            pendingMediaRecoveryCall = call
-            pendingMediaRecoveryTrigger = trigger
+            // A later disconnection must not replace a held failure: reconnecting
+            // undoes only a disconnection.
+            if pendingMediaRecoveryCall !== call || trigger != Self.peerDisconnectedTrigger {
+                pendingMediaRecoveryCall = call
+                pendingMediaRecoveryTrigger = trigger
+            }
             return
         }
         guard canStartRecovery else {
@@ -423,7 +428,7 @@ internal final class SignalingHealthMonitor {
                   self.canStartRecovery || self.recoveryMode == .probing,
                   call.callState == .ACTIVE else { return }
             Logger.log.w(message: "[CALL-RECOVERY] Peer remained disconnected for \(self.peerDisconnectedRecoveryDelay)s; starting recovery")
-            self.requestRecovery(for: call, trigger: "peer_connection_disconnected")
+            self.requestRecovery(for: call, trigger: Self.peerDisconnectedTrigger)
         }
         peerDisconnectedRecoveryWorkItem = workItem
         queue.asyncAfter(deadline: .now() + peerDisconnectedRecoveryDelay, execute: workItem)
@@ -554,6 +559,19 @@ internal final class SignalingHealthMonitor {
     private func clearPendingMediaRecovery() {
         pendingMediaRecoveryCall = nil
         pendingMediaRecoveryTrigger = nil
+    }
+
+    private static let peerDisconnectedTrigger = "peer_connection_disconnected"
+
+    /// The disconnection fallback can fire while a probe is pending, which holds
+    /// it as a pending recovery. If the peer then reconnects, that recovery is
+    /// moot: restarting ICE would only disrupt a healed call. A held peer/ICE
+    /// failure is kept.
+    private func clearDeferredDisconnectionRecovery(for call: Call) {
+        guard pendingMediaRecoveryCall === call,
+              pendingMediaRecoveryTrigger == Self.peerDisconnectedTrigger else { return }
+        Logger.log.i(message: "[CALL-RECOVERY] Peer reconnected before the signaling probe resolved; dropping deferred disconnection recovery")
+        clearPendingMediaRecovery()
     }
 
     private func finishRecovery() {
