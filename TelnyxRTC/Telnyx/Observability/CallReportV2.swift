@@ -1929,6 +1929,10 @@ private final class NativeV2Owner {
     private let pathMonitor = NWPathMonitor()
     private var lastOutputId: String?
     private var lastInputId: String?
+    /// JS/Android parity: the first device report per session carries `initial = true`;
+    /// later ones carry false.
+    private var inputDeviceAnnounced = false
+    private var outputDeviceAnnounced = false
     private var lastInputInventory: [String: String]?
     // Latest measured route facts shared by every call of this owner. iOS has no
     // all-available-output inventory, so only the input count and the selected-port
@@ -2438,8 +2442,13 @@ private final class NativeV2Owner {
             self.sampleDevices()
             self.cacheRoute(inputDeviceCount: nil, inputLabel: label, outputLabel: nil)
             guard self.lastInputId != id else { done(); return }; self.lastInputId = id
+            // JS/Android parity: the device in use when the session (or call) starts is
+            // announced once with `initial = true`; later reports carry false.
+            let initial = (inputDeviceAnnounced == false)
+            inputDeviceAnnounced = true
             self.observe(EventPayload.InputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
-                device_count: self.cachedRouteFacts().inputDeviceCount.map { KotlinDouble(double: $0) }, extra: nil)), timestamp: timestamp, done: done)
+                device_count: self.cachedRouteFacts().inputDeviceCount.map { KotlinDouble(double: $0) },
+                extra: nil, initial: KotlinBoolean(bool: initial))), timestamp: timestamp, done: done)
         }
     }
     func network(_ state: NetworkMonitor.NetworkState) {
@@ -2480,8 +2489,10 @@ private final class NativeV2Owner {
             self.lastOutputId = id
             // device_count stays nil: currentRoute.outputs is the selected output, not an
             // inventory, and iOS has no public all-available-output inventory to measure.
+            let initial = (outputDeviceAnnounced == false)
+            outputDeviceAnnounced = true
             self.observe(EventPayload.OutputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
-                device_count: nil, extra: nil)), timestamp: timestamp, done: done)
+                device_count: nil, extra: nil, initial: KotlinBoolean(bool: initial))), timestamp: timestamp, done: done)
         }
     }
     func socketStarted(url: String) {
