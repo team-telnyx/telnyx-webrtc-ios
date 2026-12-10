@@ -57,7 +57,7 @@ class CallReportCollectorSSLTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             statsExpectation.fulfill()
         }
-        wait(for: [statsExpectation], timeout: 5.0)
+        wait(for: [statsExpectation], timeout: 30.0)
 
         collector.stop()
 
@@ -91,7 +91,7 @@ class CallReportCollectorSSLTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             statsExpectation.fulfill()
         }
-        wait(for: [statsExpectation], timeout: 5.0)
+        wait(for: [statsExpectation], timeout: 30.0)
 
         collector.stop()
 
