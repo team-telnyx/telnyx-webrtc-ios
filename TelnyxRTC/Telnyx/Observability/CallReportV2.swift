@@ -3306,9 +3306,10 @@ private final class NativeV2Call {
     /// The telemetry's own call_timings extras are marked the first time they happen;
     /// the elapsed is measured from the call start like the schema timings.
     private func markTimingExtra(_ field: String) {
+        let markedAt = ProcessInfo.processInfo.systemUptime
         owner.enqueue { done in
-            let elapsed = max(0, ProcessInfo.processInfo.systemUptime - startTime) * 1000
-            timingExtras = NativeV2RtpFacts.advancedTimingExtras(timingExtras, adding: field, elapsed: elapsed)
+            let elapsed = max(0, markedAt - self.startTime) * 1000
+            self.timingExtras = NativeV2RtpFacts.advancedTimingExtras(self.timingExtras, adding: field, elapsed: elapsed)
             done()
         }
     }
