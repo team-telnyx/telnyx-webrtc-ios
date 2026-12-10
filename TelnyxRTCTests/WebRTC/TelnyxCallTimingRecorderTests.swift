@@ -357,11 +357,16 @@ class CallTimingsReportTests: XCTestCase {
         wait(for: [drained], timeout: 2)
     }
 
-    func testRadioTechnologyChangeStartsExistingReconnectPath() {
+    /// A radio-technology change goes through the signaling health monitor rather
+    /// than reconnecting directly. With no socket the probe cannot be sent, so the
+    /// monitor falls back to reconnect/reattach.
+    func testRadioTechnologyChangeWithoutSignalingReattachesThroughHealthMonitor() {
         let (client, call) = radioRecoveryFixture()
         client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": "radioTechnologyChanged"])
-        drainRadioEvents()
-        XCTAssertEqual(call.callState, .RECONNECTING(reason: .networkSwitch))
+        let reattached = expectation(for: NSPredicate { _, _ in
+            call.callState == .RECONNECTING(reason: .networkSwitch)
+        }, evaluatedWith: nil)
+        wait(for: [reattached], timeout: 2)
     }
 
     func testDataSubscriptionChangeRecoversHeldCall() {
@@ -411,9 +416,14 @@ class CallTimingsReportTests: XCTestCase {
     func testAdditionalRadioChangesDoNotRestartInProgressRecovery() {
         let (client, call) = radioRecoveryFixture()
         let radio = client.networkMonitor.cellularRadioMonitor
+        radio.onObservation?(["kind": "dataServiceChanged"])
         radio.onObservation?(["kind": "radioTechnologyChanged"])
         radio.onObservation?(["kind": "dataServiceChanged"])
         drainRadioEvents()
+        // Let any recovery queued on the health monitor run before counting.
+        let settled = expectation(description: "health monitor settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
         let reconnectEntries = call.callReportCollector?.getLogs().filter {
             $0.message == "Call state changed" && String(describing: $0.context).lowercased().contains("reconnecting")
         } ?? []

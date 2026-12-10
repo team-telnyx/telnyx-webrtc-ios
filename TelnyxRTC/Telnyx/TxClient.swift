@@ -416,16 +416,28 @@ public class TxClient {
                 for call in self.calls.values {
                     call.recordCellularRadioObservation(context)
                 }
-                let kind = context["kind"] as? String
-                guard kind == "radioTechnologyChanged" || kind == "dataServiceChanged",
-                      self.networkMonitor.cellularRadioMonitor.canRecover(generation: radioGeneration),
-                      self.calls.values.contains(where: { $0.callState == .ACTIVE || $0.callState == .HELD }),
-                      !self.calls.values.contains(where: {
-                          if case .RECONNECTING = $0.callState { return true }
-                          return false
-                      }) else { return }
-                self.signalingHealthMonitor.networkPathDidChange()
-                self.reconnectClient()
+                guard self.networkMonitor.cellularRadioMonitor.canRecover(generation: radioGeneration) else { return }
+                switch context["kind"] as? String {
+                case "dataServiceChanged":
+                    // Switching the data line (dual SIM) changes the IP address, so the
+                    // socket cannot survive it: reconnect/reattach like a path change.
+                    guard self.calls.values.contains(where: { $0.callState == .ACTIVE || $0.callState == .HELD }),
+                          !self.calls.values.contains(where: {
+                              if case .RECONNECTING = $0.callState { return true }
+                              return false
+                          }) else { return }
+                    self.signalingHealthMonitor.networkPathDidChange()
+                    self.reconnectClient()
+                case "radioTechnologyChanged":
+                    // Often keeps the IP address and media path (e.g. LTE <-> 5G NSA).
+                    // The health monitor probes signaling and restarts ICE or
+                    // reattaches only on evidence that the call is broken.
+                    guard let call = self.calls.values.first(where: { $0.callState == .ACTIVE })
+                            ?? self.calls.values.first(where: { $0.callState == .HELD }) else { return }
+                    self.signalingHealthMonitor.cellularRadioTechnologyDidChange(for: call)
+                default:
+                    return
+                }
             }
         }
 
