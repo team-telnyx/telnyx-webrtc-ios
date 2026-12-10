@@ -28,6 +28,7 @@ final class PushDeclineCallEndedTests: XCTestCase {
         socket.callReportV2 = report
         client = TxClient()
         client.injectSignalingForTesting(socket: socket, sessionId: "session-1")
+        client.makeSocket = { RecordingSocket() }
         delegate = RecordingDelegate()
         client.delegate = delegate
         var config = TxConfig(sipUser: "probe", password: "not-a-real-password")
