@@ -925,18 +925,30 @@ public class Call: ScopedSDKLogSource {
             // flows stay promptless; their answer arrives at the capture boundary.
             guard !afterRecovery, direction == .OUTBOUND else { return true }
             CallMicrophonePermission.request { [weak self] granted in
-                guard let self else { return }
-                self.callReportV2Call?.mediaPermission(granted: granted, afterRecovery: false)
-                guard granted else { self.endCallForMicrophoneDenial(); return }
+                // The system completion runs on an arbitrary queue; call state lives on main.
+                let handle = {
+                    guard let self else { return }
+                    self.callReportV2Call?.mediaPermission(granted: granted, afterRecovery: false)
+                    // The invite is already on the wire here, so the server leg must be released.
+                    guard granted else { self.endCallForMicrophoneDenial(inviteSent: true); return }
+                }
+                if Thread.isMainThread { handle() } else { DispatchQueue.main.async(execute: handle) }
             }
             return true
         }
     }
 
     /// Records the mic-permission denial on this call's report and ends the call with the
-    /// coded error. No BYE is sent: the SDK never got far enough to negotiate media.
-    private func endCallForMicrophoneDenial() {
+    /// coded error. A known denial stops before the invite (no BYE needed); a denial answered
+    /// after the invite went out sends a BYE so the server does not keep a dangling leg.
+    private func endCallForMicrophoneDenial(inviteSent: Bool = false) {
+        guard !didTerminalize else { return }
         callReportV2Call?.error(NativeV2MediaPermissionDenied.errorInfo, isFatal: true)
+        if inviteSent, let sessionId = self.sessionId {
+            let bye = ByeMessage(sessionId: sessionId, callId: signalingCallId.uuidString, causeCode: .NORMAL_CLEARING)
+            self.endedLocally = true
+            self.socket?.sendMessage(message: bye.encode() ?? "")
+        }
         endCall(terminationReason: NativeV2MediaPermissionDenied.terminationReason, sdkInitiated: true)
     }
     
