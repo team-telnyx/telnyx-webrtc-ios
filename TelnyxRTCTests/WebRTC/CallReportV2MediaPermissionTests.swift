@@ -185,7 +185,62 @@ final class CallReportV2MediaPermissionTests: XCTestCase {
                        "the recovery reattach attempt is marked after_recovery")
         XCTAssertEqual(granted(payload), true)
     }
+
+    // MARK: - E5: denial is recorded and the call ends failed
+
+    @available(iOS 13.0, *)
+    func testDeniedPermissionRecordsDenialErrorAndEndsCallAsFailed() throws {
+        configureCapture()
+        let delegate = RecordingDelegate()
+        client.delegate = delegate
+        let callId = UUID()
+        let call = makeOutboundCall(callId: callId)
+        CallMicrophonePermission.setTestingProbe(.denied)
+
+        call.newCall(callerName: "Probe", callerNumber: "+100",
+                     destinationNumber: "+199", clientState: nil)
+        let events = waitForFrames(report)
+
+        let records = permissionEvents(in: events)
+        XCTAssertEqual(records.count, 1, "the denial is recorded as media_permission")
+        let payload = records.first?["payload"] as? [String: Any]
+        XCTAssertEqual(granted(payload), false)
+        let denialError = payload?["error"] as? [String: Any]
+        XCTAssertEqual(denialError?["name"] as? String, "MEDIA_MICROPHONE_PERMISSION_DENIED")
+        XCTAssertEqual(denialError?["code"] as? String, "42001")
+
+        let errors = events.filter { $0["name"] as? String == "error" }
+        XCTAssertEqual(errors.count, 1, "exactly one coded error on the call's report")
+        let errorInfo = (errors.first?["payload"] as? [String: Any])?["error"] as? [String: Any]
+        XCTAssertEqual(errorInfo?["code"] as? String, "42001")
+        XCTAssertEqual(((errors.first?["payload"] as? [String: Any])?["is_fatal"] as? NSNumber)?.boolValue, true)
+        XCTAssertEqual((errors.first?["ids"] as? [String: Any])?["call_id"] as? String,
+                       callId.uuidString.lowercased())
+
+        let ended = events.first { $0["name"] as? String == "call_ended" }?["payload"] as? [String: Any]
+        XCTAssertEqual(ended?["end_reason"] as? String, "failed")
+        XCTAssertEqual(ended?["cause"] as? String, "MEDIA_MICROPHONE_PERMISSION_DENIED")
+        XCTAssertEqual((ended?["cause_code"] as? NSNumber)?.doubleValue ?? 0, 42001.0, accuracy: 0.01)
+        XCTAssertEqual((ended?["answered"] as? NSNumber)?.boolValue, false)
+        XCTAssertEqual((ended?["last_state"] as? String) ?? "", "new")
+
+        XCTAssertEqual(delegate.doneEvents.count, 1, "the call reaches DONE exactly once")
+        XCTAssertTrue(delegate.clientErrors.isEmpty,
+                      "the denial error is not pushed to the app-facing error callback")
+        XCTAssertTrue(socket.sentMessages.isEmpty,
+                      "no BYE is sent: the SDK never negotiated media")
+    }
     #endif
+}
+
+private final class RecordingDelegate: NoopDelegate {
+    private(set) var clientErrors: [Error] = []
+    private(set) var doneEvents: [(callId: UUID, reason: CallTerminationReason?)] = []
+
+    override func onClientError(error: Error) { clientErrors.append(error) }
+    override func onCallStateUpdated(callState: CallState, callId: UUID) {
+        if case .DONE = callState { doneEvents.append((callId, callState.getReason())) }
+    }
 }
 
 /// Socket fixture that records what the SDK could have sent; these call attempts only
@@ -205,7 +260,7 @@ private final class RecordingSocket: Socket {
 }
 
 /// Minimal delegate for call flows driven by these tests.
-private final class NoopDelegate: TxClientDelegate {
+private class NoopDelegate: TxClientDelegate {
     func onSocketConnected() {}
     func onSocketDisconnected() {}
     func onClientError(error: Error) {}

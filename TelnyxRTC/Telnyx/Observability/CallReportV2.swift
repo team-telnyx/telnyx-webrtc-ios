@@ -703,6 +703,14 @@ internal final class CallReportV2Call {
         }
         #endif
     }
+    /// A coded call-scoped `error` event recorded on this call's report only (E5).
+    func error(_ info: ErrorInfo, isFatal: Bool) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *), let call = native as? NativeV2Call {
+            call.owner.error(info, isFatal: isFatal, call: call)
+        }
+        #endif
+    }
     func state(_ state: CallState) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) { (native as? NativeV2Call)?.state(state) }
@@ -718,7 +726,8 @@ internal final class CallReportV2Call {
     /// the caller receives a single terminal event. While a final V2 flush is pending and a
     /// live native capture exists, the chain runs under a bounded UIKit background task so the
     /// terminal frame is captured (and uploaded) before iOS suspends the app.
-    func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool = false, completion: @escaping () -> Void) {
+    func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool = false,
+                sdkInitiated: Bool = false, completion: @escaping () -> Void) {
         #if DEBUG
         finishRequestCount += 1
         #endif
@@ -727,7 +736,7 @@ internal final class CallReportV2Call {
             guard !didFinish else { return }
             didFinish = true
             let hold = V2TerminalFlushBackgroundHold()
-            native.finish(peer: peer, reason: reason, local: local) {
+            native.finish(peer: peer, reason: reason, local: local, sdkInitiated: sdkInitiated) {
                 hold.release()
                 completion()
             }
@@ -1580,6 +1589,15 @@ private final class NativeV2Owner {
                 call: call, timestamp: timestamp, done: done)
         }
     }
+    /// A coded call-scoped `error` event recorded on this call's report only. It is never
+    /// pushed to the app-facing error flow (JS parity: a denial is recorded, not surfaced).
+    func error(_ info: ErrorInfo, isFatal: Bool, call: NativeV2Call) {
+        let timestamp = Self.timestamp()
+        enqueue { done in
+            self.observe(EventPayload.Error(value: ErrorPayload.Sdk(error: info, is_fatal: isFatal, details: nil, extra: nil)),
+                call: call, timestamp: timestamp, done: done)
+        }
+    }
     /// A coded `error` event from a real `TxError`: the SDK error type's name,
     /// its code family, and the message, with the server code preserved when the
     /// error carries one. The log-mirrored error path (`recordLog`) stays as is.
@@ -2371,7 +2389,7 @@ private final class NativeV2Call {
             }
         }
     }
-    func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool = false, completion: @escaping () -> Void) {
+    func finish(peer: RTCPeerConnection?, reason: CallTerminationReason?, local: Bool, sdkInitiated: Bool, completion: @escaping () -> Void) {
         let endedAt = ProcessInfo.processInfo.systemUptime
         let timestamp = NativeV2Owner.timestamp()
         sampleQueue.async {
@@ -2392,7 +2410,7 @@ private final class NativeV2Call {
                                 remote_lost: nil, rtt_avg_ms: nil, rtt_max_ms: nil, rtcp_rtt_avg_ms: nil, pair_changes: 0)
                             let now = endedAt
                             let endReason = NativeV2Termination.classify(reason: reason, local: local,
-                                outbound: self.outbound, answered: self.answeredAt != nil)
+                                outbound: self.outbound, answered: self.answeredAt != nil, sdkInitiated: sdkInitiated)
                             let payload = CallEndedPayload(end_reason: endReason, cause: reason?.cause,
                                 cause_code: reason?.causeCode.map { KotlinDouble(double: Double($0)) },
                                 sip_code: reason?.sipCode.map { KotlinDouble(double: Double($0)) }, sip_reason: reason?.sipReason,

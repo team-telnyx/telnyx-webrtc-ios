@@ -715,7 +715,7 @@ public class Call: ScopedSDKLogSource {
         // - Create the reporter to send the startReporting message before creating the peer connection
         // - Start the reporter once the peer connection is created
         self.configureStatsReporter()
-        observeV2MicrophonePermission()
+        guard observeV2MicrophonePermission() else { return }
         Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Call:: Creating Peer for outbound call with useTrickleIce = \(self.useTrickleIce)")
         self.peer = Peer(iceServers: self.iceServers, forceRelayCandidate: self.forceRelayCandidate, useTrickleIce: self.useTrickleIce, isAnswering: false, timingRecorder: self.timingRecorder, callReportV2Call: self.callReportV2Call)
         self.startStatsReporter()
@@ -799,7 +799,9 @@ public class Call: ScopedSDKLogSource {
     /// call cancelled before answer still produces a single `call_ended` (with
     /// `answered=false`), and the DONE state is reached through the normal path.
     /// No BYE is sent here: local ends use `hangup`, remote ends receive a BYE.
-    internal func endCall(terminationReason: CallTerminationReason? = nil) {
+    /// `sdkInitiated` marks an SDK-initiated failure (e.g. a denied microphone), which
+    /// classifies the report as `failed` regardless of the cause.
+    internal func endCall(terminationReason: CallTerminationReason? = nil, sdkInitiated: Bool = false) {
         guard !didTerminalize else {
             Logger.log.scoped(self).i(message: "Call:: endCall ignored - call already terminalized")
             return
@@ -841,28 +843,50 @@ public class Call: ScopedSDKLogSource {
             }
         }
         if let report = self.callReportV2Call {
-            report.finish(peer: endingPeer?.connection, reason: terminationReason, local: self.endedLocally, completion: dispose)
+            report.finish(peer: endingPeer?.connection, reason: terminationReason, local: self.endedLocally,
+                          sdkInitiated: sdkInitiated, completion: dispose)
         } else { dispose() }
     }
 
     /// JS parity (`media_permission`): records the microphone permission answer once per
     /// call attempt (invite, answer, recovery reattach), before the requesting/answering
-    /// transition, stamped with this call's call_id. An undetermined permission is only
-    /// requested on the outbound invite - the first moment the microphone is about to be
-    /// engaged - so the CallKit answer prompt timing never changes.
-    internal func observeV2MicrophonePermission(afterRecovery: Bool = false) {
-        guard callReportV2Call?.isEnabled == true else { return }
+    /// transition, stamped with this call's call_id. A denial also records
+    /// MEDIA_MICROPHONE_PERMISSION_DENIED (42001) on the call's report and ends the call
+    /// cleanly (`failed`); the denial is never pushed to the app-facing error callback:
+    /// the call is still being created at this point and apps treat a call-less error as
+    /// a session failure (Android 9ec32be8 lesson).
+    /// Returns false when the attempt must stop because the permission is known-denied.
+    @discardableResult
+    internal func observeV2MicrophonePermission(afterRecovery: Bool = false) -> Bool {
+        guard callReportV2Call?.isEnabled == true else { return true }
         switch CallMicrophonePermission.probe() {
         case .granted:
             callReportV2Call?.mediaPermission(granted: true, afterRecovery: afterRecovery)
+            return true
         case .denied:
             callReportV2Call?.mediaPermission(granted: false, afterRecovery: afterRecovery)
+            endCallForMicrophoneDenial()
+            return false
         default:
-            guard !afterRecovery, direction == .OUTBOUND else { return }
+            // Undetermined: the answer is not yet known. The outbound invite is the first
+            // moment the microphone is about to be engaged, so the SDK asks there (the
+            // prompt the capture would have shown, slightly earlier). Inbound and reattach
+            // flows stay promptless; their answer arrives at the capture boundary.
+            guard !afterRecovery, direction == .OUTBOUND else { return true }
             CallMicrophonePermission.request { [weak self] granted in
-                self?.callReportV2Call?.mediaPermission(granted: granted, afterRecovery: false)
+                guard let self else { return }
+                self.callReportV2Call?.mediaPermission(granted: granted, afterRecovery: false)
+                guard granted else { self.endCallForMicrophoneDenial(); return }
             }
+            return true
         }
+    }
+
+    /// Records the mic-permission denial on this call's report and ends the call with the
+    /// coded error. No BYE is sent: the SDK never got far enough to negotiate media.
+    private func endCallForMicrophoneDenial() {
+        callReportV2Call?.error(NativeV2MediaPermissionDenied.errorInfo, isFatal: true)
+        endCall(terminationReason: NativeV2MediaPermissionDenied.terminationReason, sdkInitiated: true)
     }
     
     internal func endForAttachCall() {
@@ -1139,7 +1163,11 @@ extension Call {
             completion?(false)
             return
         }
-        observeV2MicrophonePermission()
+        guard observeV2MicrophonePermission() else {
+            clearAnswerInProgress()
+            completion?(false)
+            return
+        }
         self.answerCustomHeaders = customHeaders
         // [VSUP-269] Establish the quality-metrics/debug state before `configureStatsReporter()`
         // so the inbound stats reporter is created when `answer(debug: true)` is requested.
@@ -1235,7 +1263,10 @@ extension Call {
             forceRelay: self.forceRelayCandidate, iceServerCount: self.iceServers.count,
             legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased(),
             telemetryCallOptions: reattachCallOptions)
-        observeV2MicrophonePermission(afterRecovery: true)
+        guard observeV2MicrophonePermission(afterRecovery: true) else {
+            completion?(false)
+            return
+        }
         peer?.dispose()
         let reportId = self.statsReporter?.reportId
         self.enableQualityMetrics = debug
