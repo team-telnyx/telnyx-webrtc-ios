@@ -130,4 +130,36 @@ class PeerConnectionTests: XCTestCase {
         XCTAssertNotNil(sdpAfterNegotiation)
         XCTAssertTrue(sdpAfterNegotiation?.sdp.contains("ice-") ?? false)
     }
+
+    /// WebRTC calls back from setLocalDescription on its signaling thread, which
+    /// has no run loop. The candidate-wait timer used to be scheduled there, never
+    /// fired, and the restart offer was never produced. With continual gathering,
+    /// ICE gathering never reports complete, so that timer is the only way out.
+    func testIceRestartProducesOfferOnceWithTrickleIce() {
+        let peer = Peer(iceServers: [], useTrickleIce: true)
+        defer { peer.connection?.close() }
+
+        let produced = expectation(description: "ICE restart produced its offer")
+        produced.assertForOverFulfill = true
+        var completions = 0
+        var restartSdp: RTCSessionDescription?
+        peer.iceRestart { sdp, error in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertNil(error)
+            completions += 1
+            restartSdp = sdp
+            produced.fulfill()
+        }
+
+        // Stable host candidates finish in about 0.6s; the fallback is 5s.
+        wait(for: [produced], timeout: 8)
+        // Leave time for a second, duplicate completion to show up.
+        let settled = expectation(description: "settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+
+        XCTAssertEqual(completions, 1)
+        XCTAssertEqual(restartSdp?.type, .offer)
+        XCTAssertNil(peer.iceRestartCompletion)
+    }
 }
