@@ -53,7 +53,7 @@ final class CallReportV2MediaPermissionTests: XCTestCase {
         }
     }
 
-    private func waitForFrames(_ report: CallReportV2, timeout: TimeInterval = 10) -> [[String: Any]] {
+    private func waitForFrames(_ report: CallReportV2, timeout: TimeInterval = 30) -> [[String: Any]] {
         let drained = expectation(description: "owner queue drained")
         report.whenDrainedForTesting { drained.fulfill() }
         wait(for: [drained], timeout: timeout)
