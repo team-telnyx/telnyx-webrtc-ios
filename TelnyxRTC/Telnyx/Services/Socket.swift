@@ -36,11 +36,24 @@ class Socket: ScopedSDKLogSource {
     private var framesReceivedCount = 0
     private var lastSentAt: TimeInterval?
     private var lastReceivedAt: TimeInterval?
+    /// UTF-8 bytes handed to the socket whose write has not completed yet (the JS
+    /// `WebSocket.bufferedAmount`); `counterGeneration` drops completions of an older socket.
+    private var pendingWriteBytes = 0
+    private var counterGeneration = 0
 
-    private func noteFrameSent() {
+    /// Counts one outbound frame and returns the write completion that releases its bytes.
+    private func noteFrameSent(bytes: Int) -> () -> Void {
         countersLock.lock(); defer { countersLock.unlock() }
         framesSentCount += 1
         lastSentAt = ProcessInfo.processInfo.systemUptime
+        pendingWriteBytes += bytes
+        let generation = counterGeneration
+        return { [weak self] in
+            guard let self = self else { return }
+            self.countersLock.lock(); defer { self.countersLock.unlock() }
+            guard self.counterGeneration == generation else { return }
+            self.pendingWriteBytes = max(0, self.pendingWriteBytes - bytes)
+        }
     }
 
     private func noteFrameReceived() {
@@ -57,10 +70,12 @@ class Socket: ScopedSDKLogSource {
         let received = framesReceivedCount
         let sentAt = lastSentAt
         let receivedAt = lastReceivedAt
+        let buffered = pendingWriteBytes
         countersLock.unlock()
         let now = ProcessInfo.processInfo.systemUptime
         return NativeV2SocketClose(reason: reason,
                                    wasClean: wasClean,
+                                   bufferedAmount: Double(buffered),
                                    framesSent: Double(sent),
                                    framesReceived: Double(received),
                                    sinceLastSentMs: sentAt.map { max(0, now - $0) * 1000 },
@@ -109,6 +124,8 @@ class Socket: ScopedSDKLogSource {
         framesReceivedCount = 0
         lastSentAt = nil
         lastReceivedAt = nil
+        pendingWriteBytes = 0
+        counterGeneration += 1
         countersLock.unlock()
         callReportV2?.socketStarted(url: signalingServer)
         
@@ -157,8 +174,8 @@ class Socket: ScopedSDKLogSource {
            let socket = self.socket {
             let transmitted = telemetrySignalingMessage(message)
             callReportV2?.signaling(transmitted, outbound: true)
-            noteFrameSent()
-            socket.write(string: transmitted)
+            let written = noteFrameSent(bytes: transmitted.utf8.count)
+            socket.write(string: transmitted, completion: written)
             Logger.log.scoped(self).verto(message: "Socket:: sendMessage() message: \(message)", direction: .outbound)
         } else {
             Logger.log.scoped(self).e(message: "Socket:: sendMessage() Error sending message...")

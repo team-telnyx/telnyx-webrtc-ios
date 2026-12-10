@@ -1263,12 +1263,12 @@ internal enum NativeV2Ingress {
 /// `socket_closed` extra (`session.ts` `socketEnded`). `frames_sent`/`frames_received`
 /// are counted per socket; `was_clean` is the W3C close fact (omitted for a
 /// client-requested teardown, like the JS `socketCloseRequested` path);
-/// `buffered_amount` cannot be measured with the native WebSocket layer (no public
-/// backlog) and stays absent, exactly like the JS `typeof buffered === 'number'`
-/// guard when the browser reports none.
+/// `buffered_amount` is the UTF-8 bytes handed to the socket whose write has not
+/// completed yet (the JS `WebSocket.bufferedAmount`, Android's OkHttp queue size).
 internal struct NativeV2SocketClose {
     let reason: String?
     let wasClean: Bool?
+    var bufferedAmount: Double?
     let framesSent: Double
     let framesReceived: Double
     let sinceLastSentMs: Double?
@@ -2391,6 +2391,7 @@ private final class NativeV2Owner {
                     extra["frames_sent"] = close.framesSent
                     extra["frames_received"] = close.framesReceived
                     if let wasClean = close.wasClean { extra["was_clean"] = wasClean }
+                    if let buffered = close.bufferedAmount { extra["buffered_amount"] = buffered }
                     if let sinceSent = close.sinceLastSentMs { extra["since_last_sent_ms"] = sinceSent }
                     if let sinceReceived = close.sinceLastReceivedMs { extra["since_last_received_ms"] = sinceReceived }
                 }
