@@ -815,9 +815,11 @@ final class CallReportV2MetadataTests: XCTestCase {
     /// relay candidate carries one, and the TURN URL's transport parameter decides the
     /// udp/tcp/tls vocabulary.
     func testIceCandidateRelayProtocolFromSdpAndTurnUrl() {
-        let host = RTCIceCandidate(sdp: "candidate:842163049 1 udp 1677729535 192.168.0.1 61540 typ host generation 0 ufrag EsGO", sdpMid: nil, sdpMLineIndex: 0)
+        let host = RTCIceCandidate(sdp: "candidate:842163049 1 udp 1677729535 192.168.0.1 61540 typ host generation 0 ufrag EsGO",
+                                   sdpMid: nil, sdpMLineIndex: 0)
         XCTAssertNil(NativeV2RtpFacts.relayProtocol(host))
-        let srflx = RTCIceCandidate(sdp: "candidate:842163049 1 udp 1677729535 12.34.56.78 61540 typ srflx", sdpMid: nil, sdpMLineIndex: 0)
+        let srflx = RTCIceCandidate(sdp: "candidate:842163049 1 udp 1677729535 12.34.56.78 61540 typ srflx",
+                                    sdpMid: nil, sdpMLineIndex: 0)
         XCTAssertNil(NativeV2RtpFacts.relayProtocol(srflx))
         XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "udp", serverUrl: nil), .udp)
         XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "tcp", serverUrl: nil), .tcp)
@@ -839,7 +841,8 @@ final class CallReportV2MetadataTests: XCTestCase {
     /// `code: NNNNN` wins verbatim, otherwise the SDK family base of the emitting path
     /// rides through (matching the TxError mapping).
     func testMirroredErrorCodeFollowsTheSDKTaxonomy() {
-        XCTAssertEqual(NativeV2Owner.mirroredErrorCode("[TRICKLE-ICE] Peer:: ❌ Failed to add remote candidate: The remote description was invalid"), "44000")
+        XCTAssertEqual(NativeV2Owner.mirroredErrorCode("[TRICKLE-ICE] Peer:: ❌ Failed to add remote candidate: The remote description was invalid"),
+                       "44000")
         XCTAssertEqual(NativeV2Owner.mirroredErrorCode("Call:: Error setting remote description: bad sdp"), "44000")
         XCTAssertEqual(NativeV2Owner.mirroredErrorCode("Socket:: not connected..."), "45000")
         XCTAssertEqual(NativeV2Owner.mirroredErrorCode("TxClient:: something failed (code: 46002)"), "46002")
@@ -852,7 +855,8 @@ final class CallReportV2MetadataTests: XCTestCase {
     /// move an establishment timing.
     func testTimingExtrasMarkOnce() {
         XCTAssertEqual(NativeV2MediaSnapshot.advancedTimingExtras([:], adding: "ice_checking_ms", elapsed: 12.5), ["ice_checking_ms": 12.5])
-        XCTAssertEqual(NativeV2MediaSnapshot.advancedTimingExtras(["ice_checking_ms": 12.5], adding: "ice_checking_ms", elapsed: 40.0), ["ice_checking_ms": 12.5])
+        XCTAssertEqual(NativeV2MediaSnapshot.advancedTimingExtras(["ice_checking_ms": 12.5], adding: "ice_checking_ms", elapsed: 40.0),
+                       ["ice_checking_ms": 12.5])
         XCTAssertEqual(NativeV2MediaSnapshot.advancedTimingExtras(["ice_checking_ms": 12.5], adding: "peer_connecting_ms", elapsed: 9.0),
                        ["ice_checking_ms": 12.5, "peer_connecting_ms": 9.0])
     }

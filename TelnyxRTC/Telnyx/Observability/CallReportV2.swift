@@ -372,7 +372,9 @@ internal final class CallReportV2 {
                call: CallReportV2Call? = nil) {
         guard recordInReport else { return }
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
-        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.error(error, isFatal: isFatal, call: call?.native as? NativeV2Call, rpcId: rpcId) }
+        if #available(iOS 13.0, *) {
+            (owner as? NativeV2Owner)?.error(error, isFatal: isFatal, call: call?.native as? NativeV2Call, rpcId: rpcId)
+        }
         #endif
     }
     func nativeFact(_ fact: String, fields: [String: Any] = [:], timestamp: String? = nil) {
@@ -2670,7 +2672,8 @@ private final class NativeV2Owner {
     /// The JS `sdkOptions()` facts read from the client configuration; no credentials
     /// ever ride along (`login` drops the token/anonymous methods, JS parity).
     private static func configFacts(_ config: TxConfig, anonymous: Bool) -> SdkConfigFacts {
-        let loginType = anonymous ? nil : (config.token != nil ? LoginType.token : ((config.sipUser ?? "").hasPrefix("gencred") ? .gencred : .sipCredentials))
+        let tokenMethod = config.token != nil ? LoginType.token : nil
+        let loginType = anonymous ? nil : (tokenMethod ?? ((config.sipUser ?? "").hasPrefix("gencred") ? .gencred : .sipCredentials))
         return SdkConfigFacts(login: (loginType == .token || loginType == .anonymous) ? nil : config.sipUser,
             debug: config.debug,
             trickleIce: config.useTrickleIce,
@@ -3290,7 +3293,8 @@ private final class NativeV2Call {
                 tcp_type: Self.tcpType(parsed.tcpType), address: parsed.address,
                 port: KotlinDouble(double: parsed.port), url: remote ? nil : serverUrl, side: remote ? .remote : .local,
                 ice_generation: self.iceGeneration, component: parsed.component == "rtp" ? .rtp : .rtcp,
-                since_gathering_started_ms: sinceGathering.map { KotlinDouble(double: $0) }, signaled: nil, extra: extra.isEmpty ? nil : extra)), call: self, timestamp: timestamp, done: done)
+                since_gathering_started_ms: sinceGathering.map { KotlinDouble(double: $0) },
+                signaled: nil, extra: extra.isEmpty ? nil : extra)), call: self, timestamp: timestamp, done: done)
         }
     }
 
