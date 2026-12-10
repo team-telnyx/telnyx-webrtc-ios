@@ -1885,6 +1885,9 @@ private final class NativeV2Owner {
     private var generation: Int64 = 0
     private var voiceSdkId: String?
     private var sessionId: String?
+    /// The server-issued session id of the previous connection cycle, carried as
+    /// `login_started.resume_session_id` when the SDK re-logs in (JS parity).
+    private var previousSessionId: String?
     private var socketUrl = ""
     private var socketStartedAt = ProcessInfo.processInfo.systemUptime
     /// The SDK client's creation time: `session_timings.time_to_ready_ms` measures
@@ -2589,6 +2592,7 @@ private final class NativeV2Owner {
         let observedAt = ProcessInfo.processInfo.systemUptime
         enqueue { done in
             self.generation += 1
+            self.previousSessionId = self.sessionId
             self.sessionId = nil
             self.runtime.updateSignalingContext(generation: KotlinLong(longLong: self.generation),
                 voiceSdkId: self.voiceSdkId, serverSessionId: nil, loginType: self.loginType) { _ in
@@ -2744,7 +2748,8 @@ private final class NativeV2Owner {
                 self.loginStartedAt = observedAt; self.loginAttempt += 1; self.ready = false
                 let rpcId = object["id"] as? String
                 self.observe(EventPayload.LoginStarted(value: LoginStartedPayload(method: login,
-                    is_reconnect: self.generation > 1, resume_session_id: nil,
+                    is_reconnect: self.generation > 1,
+                    resume_session_id: (self.generation > 1) ? self.previousSessionId : nil,
                     extra: self.sessionExtra(["attempt": self.loginAttempt,
                                               "rpc_id": (rpcId?.isEmpty ?? true) ? nil : rpcId]))),
                     timestamp: timestamp, done: done)
