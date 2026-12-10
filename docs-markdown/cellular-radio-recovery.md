@@ -31,6 +31,29 @@ A satisfied cellular path is required; Wi-Fi or connectivity loss clears the bas
 
 An `NR` → `NRNSA` observation can indicate a reported SA → NSA transition. Selecting the active data subscription requires iOS 13; older runtimes report `unavailable` rather than guessing between subscriptions. NR/NRNSA values require iOS 14.1. Public CoreTelephony APIs do not guarantee notifications for every radio handover. Same-technology cell changes are not detectable here, and callbacks may be delayed or coalesced. Missing callbacks or unavailable radio information must not be interpreted as stable connectivity. Simulator tests exercise injected observations, not real cellular hardware.
 
+## ICE restart media-path diagnostics
+
+When info-level call reporting is enabled, the existing ICE restart flow adds
+`ICE restart media-path observation` and `ICE restart RTP counter snapshot` log
+entries before restart and after the remote answer is applied. Entries share a
+per-call `restartAttemptId` and distinguish `beforeRestart` from
+`remoteSDPApplied`. This does not start an ICE restart on every radio event or
+change recovery timing.
+
+The observations compare complete local/remote ICE ufrag sets, including multiple
+media sections and punctuation. They report availability and change booleans,
+not raw ufrags, SDP or ICE passwords. Missing values are unknown, not a confirmed
+change. Stats include report-local sample IDs, timestamps and allowlisted numeric
+RTP/transport counters; candidate addresses and TURN credentials are excluded.
+Snapshots are asynchronous, so correlate by attempt and phase rather than log
+arrival order. No new debug-report wire schema or public notification is added.
+
+These hooks run only if the existing recovery path actually performs an ICE
+restart. A reconnect/reattach that does not invoke that flow will not produce
+these entries. Applying an answer, changed ufrags and a single counter snapshot
+are **not proof of restored bidirectional audio**. Use ongoing call-report stats
+and physical-device verification to establish sustained media flow.
+
 ## Device validation
 
 1. Enable SDK logs and info-level call reports. Record a stable-cellular control call and check that baseline/unchanged observations do not reconnect it.

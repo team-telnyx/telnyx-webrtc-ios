@@ -1,8 +1,81 @@
 import Foundation
 import WebRTC
 
+/// Per-call attempt state; raw SDP, ICE passwords and ufrags never enter logs.
+internal struct IceRestartDiagnosticAttempt {
+    let id = UUID().uuidString.lowercased()
+    private let local: [String]
+    private let remote: [String]
+
+    init(localSDP: String?, remoteSDP: String?) {
+        local = Self.ufrags(localSDP)
+        remote = Self.ufrags(remoteSDP)
+    }
+
+    private static func ufrags(_ sdp: String?) -> [String] {
+        let values = (sdp ?? "").components(separatedBy: .newlines).compactMap { line -> String? in
+            let line = line.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("a=ice-ufrag:") else { return nil }
+            let value = String(line.dropFirst("a=ice-ufrag:".count))
+            return value.isEmpty ? nil : value
+        }
+        return Array(Set(values)).sorted()
+    }
+
+    func context(phase: String, localSDP: String?, remoteSDP: String?) -> [String: Any] {
+        let currentLocal = Self.ufrags(localSDP)
+        let currentRemote = Self.ufrags(remoteSDP)
+        var result: [String: Any] = [
+            "restartAttemptId": id, "phase": phase,
+            "localUfragAvailable": !currentLocal.isEmpty,
+            "remoteUfragAvailable": !currentRemote.isEmpty
+        ]
+        if !local.isEmpty && !currentLocal.isEmpty {
+            result["localUfragChanged"] = local != currentLocal
+        }
+        if !remote.isEmpty && !currentRemote.isEmpty {
+            result["remoteUfragChanged"] = remote != currentRemote
+        }
+        return result
+    }
+
+    static func safeSample(type: String, values: [String: NSObject]) -> [String: Any]? {
+        guard ["inbound-rtp", "outbound-rtp", "remote-inbound-rtp", "remote-outbound-rtp", "transport"].contains(type) else { return nil }
+        var sample: [String: Any] = ["type": type]
+        for key in ["packetsSent", "packetsReceived", "bytesSent", "bytesReceived", "packetsLost", "jitter", "roundTripTime", "totalRoundTripTime", "retransmittedPacketsSent", "concealedSamples", "totalSamplesReceived"] {
+            if let value = values[key] as? NSNumber, value.doubleValue.isFinite {
+                sample[key] = value
+            }
+        }
+        return sample
+    }
+}
+
 // MARK: - ICE Restart handling
 extension Call {
+
+    private func recordIceMediaSnapshot(attempt: IceRestartDiagnosticAttempt, phase: String) {
+        guard let collector = callReportCollector, let connection = peer?.connection else { return }
+        var context = attempt.context(
+            phase: phase,
+            localSDP: connection.localDescription?.sdp,
+            remoteSDP: connection.remoteDescription?.sdp
+        )
+        context["callId"] = signalingCallId.uuidString.lowercased()
+        // Record SDP application separately: stats completion is asynchronous and
+        // neither this point nor one counter snapshot proves audio recovery.
+        collector.addLogEntry(level: "info", message: "ICE restart media-path observation", context: context)
+        connection.statistics { report in
+            var snapshot = context
+            snapshot["rtpSamples"] = report.statistics.values.compactMap { stat -> [String: Any]? in
+                guard var sample = IceRestartDiagnosticAttempt.safeSample(type: stat.type, values: stat.values) else { return nil }
+                sample["id"] = stat.id
+                sample["timestampUs"] = stat.timestamp_us
+                return sample
+            }
+            collector.addLogEntry(level: "info", message: "ICE restart RTP counter snapshot", context: snapshot)
+        }
+    }
 
     /// Mirrors the JavaScript SDK's ICE-restart lifecycle entries in the
     /// call-report `logs` array. These are signaling lifecycle events, not
@@ -61,6 +134,14 @@ extension Call {
         // Set ICE restart flag to prevent automatic answer
         self.isIceRestarting = true
         recordIceRestartEvent(message: "ICE restart: initiated")
+        if callReportCollector != nil {
+            let attempt = IceRestartDiagnosticAttempt(
+                localSDP: peer.connection?.localDescription?.sdp,
+                remoteSDP: peer.connection?.remoteDescription?.sdp
+            )
+            iceRestartDiagnosticAttempt = attempt
+            recordIceMediaSnapshot(attempt: attempt, phase: "beforeRestart")
+        }
         
         // Mark that we need to reset audio after ICE restart to clear jitter buffers
         self.shouldResetAudioAfterIceRestart = true
@@ -83,6 +164,7 @@ extension Call {
                 // Reset ICE restart flags
                 self.isIceRestarting = false
                 self.shouldResetAudioAfterIceRestart = false
+                self.iceRestartDiagnosticAttempt = nil
                 
                 completion(false, error)
                 return
@@ -98,6 +180,7 @@ extension Call {
                 // Reset ICE restart flags
                 self.isIceRestarting = false
                 self.shouldResetAudioAfterIceRestart = false
+                self.iceRestartDiagnosticAttempt = nil
                 
                 completion(false, NSError(domain: "Call", code: -4, userInfo: [NSLocalizedDescriptionKey: "No SDP generated"]))
                 return
@@ -173,6 +256,7 @@ extension Call {
             )
             isIceRestarting = false
             shouldResetAudioAfterIceRestart = false
+            iceRestartDiagnosticAttempt = nil
             delegate?.callIceRestartFailed(call: self, error: error)
             return
         }
@@ -196,6 +280,7 @@ extension Call {
                 // Reset ICE restart flags
                 self.isIceRestarting = false
                 self.shouldResetAudioAfterIceRestart = false
+                self.iceRestartDiagnosticAttempt = nil
                 self.delegate?.callIceRestartFailed(call: self, error: error)
             } else {
                 
@@ -211,6 +296,10 @@ extension Call {
                 
                 Logger.log.i(message: "[ICE-RESTART] Call:: ICE restart completed successfully - connection should be stable")
                 self.recordIceRestartEvent(message: "ICE restart remote SDP applied")
+                if let attempt = self.iceRestartDiagnosticAttempt {
+                    self.recordIceMediaSnapshot(attempt: attempt, phase: "remoteSDPApplied")
+                }
+                self.iceRestartDiagnosticAttempt = nil
                 self.delegate?.callIceRestartCompleted(call: self)
             }
         })

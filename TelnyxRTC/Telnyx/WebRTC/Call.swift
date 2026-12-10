@@ -234,6 +234,7 @@ public class Call {
     var onInboundRtpSample: ((Call, Int) -> Void)?
     
     /// Flag to track if we're currently performing ICE restart
+    internal var iceRestartDiagnosticAttempt: IceRestartDiagnosticAttempt?
     internal var isIceRestarting: Bool = false
     
     /// Flag to track if we need to reset audio after ICE restart
