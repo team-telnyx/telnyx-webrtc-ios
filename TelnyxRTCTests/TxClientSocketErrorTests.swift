@@ -808,6 +808,14 @@ final class TxClientCallWaitingTests: XCTestCase {
         super.setUp()
         client = TxClient()
         socket = Socket()
+        // The client's real network monitor reports the simulator's path
+        // asynchronously, and that report reconnects active/held calls. On a slow
+        // runner it could land mid-test and move a held call to RECONNECTING.
+        // Stop it, then drain any report it already queued on the main queue.
+        client.networkMonitor.stopMonitoring()
+        let drained = expectation(description: "queued network reports drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 1)
     }
 
     override func tearDown() {
