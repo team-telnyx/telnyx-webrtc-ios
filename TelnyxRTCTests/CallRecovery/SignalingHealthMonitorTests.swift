@@ -313,6 +313,188 @@ final class SignalingHealthMonitorTests: XCTestCase {
         XCTAssertEqual(reattachCount, 0)
     }
 
+    // MARK: - Cellular radio-technology changes
+
+    private final class RecoveryCounts {
+        var probes = 0
+        var restarts = 0
+        var reattaches = 0
+    }
+
+    private func makeRadioMonitor(
+        counts: RecoveryCounts,
+        signalingProbeTimeout: TimeInterval = 5,
+        watchWindow: TimeInterval = 5,
+        stallThreshold: TimeInterval = 0.1,
+        probeId: String? = "radio-probe-id",
+        onProbe: (() -> Void)? = nil
+    ) -> SignalingHealthMonitor {
+        SignalingHealthMonitor(
+            iceRestartTimeout: 30,
+            signalingProbeTimeout: signalingProbeTimeout,
+            radioChangeMediaWatchWindow: watchWindow,
+            radioChangeMediaStallThreshold: stallThreshold,
+            isSignalingAvailable: { true },
+            sendSignalingProbe: {
+                counts.probes += 1
+                onProbe?()
+                return probeId
+            },
+            startIceRestart: { _ in counts.restarts += 1 },
+            requestReattach: { _ in counts.reattaches += 1 }
+        )
+    }
+
+    /// Lets queued monitor work and timers run.
+    private func settle(_ seconds: TimeInterval) {
+        let settled = expectation(description: "settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { settled.fulfill() }
+        wait(for: [settled], timeout: seconds + 1)
+    }
+
+    /// Feeds inbound packet counters one by one, `interval` apart.
+    private func feedInboundRtp(_ counts: [Int], to monitor: SignalingHealthMonitor, for call: Call, interval: TimeInterval) {
+        for count in counts {
+            monitor.inboundRtpSampleReceived(count, for: call)
+            settle(interval)
+        }
+    }
+
+    func testRadioChangeWithFlowingMediaNeedsNoRecovery() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts, watchWindow: 0.3)
+        monitor.callStateDidChange(call)
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        settle(0.05)
+        XCTAssertEqual(counts.probes, 1, "signaling is probed first")
+        monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
+        feedInboundRtp([100, 110, 120, 130, 140], to: monitor, for: call, interval: 0.06)
+        settle(0.2)
+
+        XCTAssertEqual(counts.restarts, 0)
+        XCTAssertEqual(counts.reattaches, 0)
+
+        // The watch ended, so the monitor is idle and handles real failures again.
+        monitor.peerConnectionStateDidChange(call, state: .failed)
+        settle(0.05)
+        XCTAssertEqual(counts.restarts, 1)
+    }
+
+    func testRadioChangeWithStalledMediaRestartsIceOnce() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts, watchWindow: 2, stallThreshold: 0.1)
+        monitor.callStateDidChange(call)
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
+        feedInboundRtp([100, 100, 100, 100, 100], to: monitor, for: call, interval: 0.06)
+
+        XCTAssertEqual(counts.restarts, 1)
+        XCTAssertEqual(counts.reattaches, 0)
+    }
+
+    func testRadioChangeProbeTimeoutReattaches() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts, signalingProbeTimeout: 0.05)
+        monitor.callStateDidChange(call)
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        settle(0.2)
+
+        XCTAssertEqual(counts.probes, 1)
+        XCTAssertEqual(counts.restarts, 0)
+        XCTAssertEqual(counts.reattaches, 1)
+    }
+
+    func testRadioChangeWithoutSignalingReattaches() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts, probeId: nil)
+        monitor.callStateDidChange(call)
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        settle(0.05)
+
+        XCTAssertEqual(counts.restarts, 0)
+        XCTAssertEqual(counts.reattaches, 1)
+    }
+
+    func testRadioChangeWithoutRtpSamplesDoesNothing() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts, watchWindow: 0.1)
+        monitor.callStateDidChange(call)
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
+        settle(0.3)
+
+        XCTAssertEqual(counts.restarts, 0)
+        XCTAssertEqual(counts.reattaches, 0)
+    }
+
+    func testPeerFailureDuringRadioMediaWatchEscalatesImmediately() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts, watchWindow: 5)
+        monitor.callStateDidChange(call)
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
+        monitor.peerConnectionStateDidChange(call, state: .failed)
+        settle(0.05)
+
+        XCTAssertEqual(counts.restarts, 1)
+        XCTAssertEqual(counts.reattaches, 0)
+    }
+
+    func testRadioChangeForHeldCallOnlyProbesSignaling() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts, watchWindow: 0.1)
+        call.callState = .HELD
+        monitor.callStateDidChange(call)
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
+        settle(0.3)
+
+        XCTAssertEqual(counts.probes, 1)
+        XCTAssertEqual(counts.restarts, 0)
+        XCTAssertEqual(counts.reattaches, 0)
+    }
+
+    func testRadioChangeDuringRecoveryIsIgnored() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts)
+        monitor.callStateDidChange(call)
+
+        monitor.peerConnectionStateDidChange(call, state: .failed)
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        settle(0.05)
+
+        XCTAssertEqual(counts.restarts, 1)
+        XCTAssertEqual(counts.probes, 0, "radio hints do not interrupt recovery in progress")
+    }
+
+    func testRadioChangeIgnoresRingingCall() {
+        let call = makeActiveCall()
+        let counts = RecoveryCounts()
+        let monitor = makeRadioMonitor(counts: counts)
+        call.callState = .RINGING
+
+        monitor.cellularRadioTechnologyDidChange(for: call)
+        settle(0.05)
+
+        XCTAssertEqual(counts.probes, 0)
+    }
+
     private func makeResponse(id: String) -> Message {
         Message().decode(message: "{\"jsonrpc\":\"2.0\",\"id\":\"\(id)\",\"result\":{}}")!
     }
