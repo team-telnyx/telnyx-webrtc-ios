@@ -827,7 +827,8 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "tcp", serverUrl: "turn:turn.telnyx.com:3478?transport=tcp"), .tcp)
         XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "udp", serverUrl: "turn:turn.telnyx.com:3478?transport=UDP"), .udp)
         XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "udp", serverUrl: "turns:turn.telnyx.com:443?transport=tcp"), .tls)
-        XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "tls", serverUrl: nil), nil)
+        XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "tls", serverUrl: nil), .tls)
+        XCTAssertNil(NativeV2RtpFacts.relayProtocol(sdpTransport: "quic", serverUrl: nil))
     }
 
     /// The resume identity is the `voice_sdk_id` the socket URL carries (the JS
