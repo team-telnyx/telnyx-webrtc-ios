@@ -316,8 +316,12 @@ internal final class CallReportV2 {
     }
     /// A coded `error` event raised from a real `TxError` (name/code/message), not
     /// a log mirror. The log path (`recordLog`) keeps its own mirroring; this is
-    /// the typed path for the errors the SDK hands to the app.
-    func error(_ error: TxError, isFatal: Bool = false) {
+    /// the typed path for the errors the SDK hands to the app. `recordInReport: false`
+    /// keeps the app-facing error while skipping the V2 record (used when every call
+    /// already recorded its own terminal network_lost and the client-level error would
+    /// land call-less right after `call_ended`).
+    func error(_ error: TxError, isFatal: Bool = false, recordInReport: Bool = true) {
+        guard recordInReport else { return }
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.error(error, isFatal: isFatal) }
         #endif
@@ -2017,29 +2021,54 @@ private final class NativeV2Owner {
             done()
         }
     }
+    /// Drops a call from the live registry once its terminal `call_ended` was observed,
+    /// so a recovery reattach for the same call ID no longer treats it as recoverable.
+    func removeLiveCall(_ call: NativeV2Call) {
+        guard let lease = call.lease else { return }
+        if liveCalls[lease.callId] === call { liveCalls.removeValue(forKey: lease.callId) }
+    }
+    /// Calls owned by this instance that have begun and not ended, by call ID. A recovery
+    /// reattach of the same call ID ends the previous segment (network_lost with the
+    /// sdk:attach-recovery initiator) before the same-id lease is reissued.
+    private var liveCalls: [String: NativeV2Call] = [:]
     func begin(id: String, outbound: Bool, reattach: Bool, trickleIce: Bool, forceRelay: Bool, iceServerCount: Int, legId: String?, sessionId: String?, callOptions: [String: Any]?) -> NativeV2Call {
         let call = NativeV2Call(owner: self, outbound: outbound)
         call.legId = legId; call.sessionId = sessionId
         let options = callOptions ?? [:]
         let timestamp = Self.timestamp()
+        let recovering = liveCalls.removeValue(forKey: id)
         enqueue { done in
-            self.runtime.beginCall(callId: id) { lease, _ in
-                call.lease = lease
-                guard lease != nil else { done(); return }
-                let callOptions = CallOptions(direction: outbound ? .outbound : .inbound,
-                    caller_number: NativeV2RawCallOptions.optionString(options, "callerNumber"),
-                    caller_name: NativeV2RawCallOptions.optionString(options, "callerName"),
-                    destination_number: NativeV2RawCallOptions.optionString(options, "destinationNumber"),
-                    audio: BooleanOrConstraints.Enabled(value: true), video: BooleanOrConstraints.Enabled(value: false),
-                    trickle_ice: trickleIce, force_relay_candidate: KotlinBoolean(bool: forceRelay), prefetch_ice_candidates: nil,
-                    keep_connection_alive_on_socket_close: nil, custom_ice_servers: false, ice_servers_count: Double(iceServerCount),
-                    use_stereo: nil, use_sdp_as_bandwidth: nil, sdp_as_bandwidth_kbps: nil, preferred_codecs: NativeV2RawCallOptions.preferredCodecNames(options),
-                    custom_header_names: NativeV2RawCallOptions.customHeaderNames(options), remote_element_provided: nil, local_element_provided: nil,
-                    mic_id_provided: false, speaker_id_provided: nil, camera_id_provided: nil, is_reattach: reattach)
-                let raw = Self.rawCallOptions(options)
-                self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: callOptions,
-                    raw_call_options: raw, sdk_options: nil, active_calls: nil, extra: nil)), call: call, timestamp: timestamp, done: done)  // shared runtime fills both
+            let begin: () -> Void = {
+                self.runtime.beginCall(callId: id) { lease, _ in
+                    self.liveCalls[id] = call
+                    call.lease = lease
+                    guard lease != nil else { done(); return }
+                    let callOptions = CallOptions(direction: outbound ? .outbound : .inbound,
+                        caller_number: NativeV2RawCallOptions.optionString(options, "callerNumber"),
+                        caller_name: NativeV2RawCallOptions.optionString(options, "callerName"),
+                        destination_number: NativeV2RawCallOptions.optionString(options, "destinationNumber"),
+                        audio: BooleanOrConstraints.Enabled(value: true), video: BooleanOrConstraints.Enabled(value: false),
+                        trickle_ice: trickleIce, force_relay_candidate: KotlinBoolean(bool: forceRelay), prefetch_ice_candidates: nil,
+                        keep_connection_alive_on_socket_close: nil, custom_ice_servers: false, ice_servers_count: Double(iceServerCount),
+                        use_stereo: nil, use_sdp_as_bandwidth: nil, sdp_as_bandwidth_kbps: nil, preferred_codecs: NativeV2RawCallOptions.preferredCodecNames(options),
+                        custom_header_names: NativeV2RawCallOptions.customHeaderNames(options), remote_element_provided: nil, local_element_provided: nil,
+                        mic_id_provided: false, speaker_id_provided: nil, camera_id_provided: nil, is_reattach: reattach)
+                    let raw = Self.rawCallOptions(options)
+                    self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: callOptions,
+                        raw_call_options: raw, sdk_options: nil, active_calls: nil, extra: nil)), call: call, timestamp: timestamp, done: done)  // shared runtime fills both
+                    guard reattach, let _ = recovering else { return }
+                    // JS parity: the reattached segment starts in recovery, then goes active.
+                    self.observe(EventPayload.CallState(value: CallStatePayload(state: .recovering,
+                        previous_state: .theNew, extra: nil)), call: call, timestamp: timestamp, done: {})
+                    call.previous = .recovering
+                    call.lastNonTerminal = .recovering
+                    call.answeredAt = ProcessInfo.processInfo.systemUptime
+                }
             }
+            guard let recovering = recovering else { begin(); return }
+            // A recovery attach replaces the live call segment (JS `sdk:attach-recovery`):
+            // the old segment ends network_lost with NORMAL_CLEARING before the lease is reissued.
+            recovering.endAsRecoveredSegment(owner: self, endedAt: ProcessInfo.processInfo.systemUptime, continuation: begin)
         }
         return call
     }
@@ -2067,6 +2096,16 @@ private final class NativeV2Owner {
         appObservers.forEach { NotificationCenter.default.removeObserver($0) }
         runtime.shutdown { _ in }
     }
+}
+
+/// Recovery give-up facts shared by the native call-ended classification (JS parity).
+internal enum NativeV2RecoveryGiveUp {
+    static let cause = "RECOVERY_ON_TIMER_EXPIRE"
+    static let causeCode = 102
+    static let initiator = "sdk:reconnection-timeout"
+    static let attachRecoveryCause = "NORMAL_CLEARING"
+    static let attachRecoveryCauseCode = 16
+    static let attachRecoveryInitiator = "sdk:attach-recovery"
 }
 
 /// Classify only facts available at the native termination boundary, following the
@@ -2174,6 +2213,11 @@ private final class NativeV2Call {
     private var sampling = false
     private var previousMedia: [String: Any] = [:]
     private var finished = false
+    // FIX4 B4: a recovering call (DROPPED / RECONNECTING) is not terminal. The segment
+    // ends network_lost (RECOVERY_ON_TIMER_EXPIRE/102, sdk:reconnection-timeout) only
+    // when recovery gives up, and a recovery reattach ends it sdk:attach-recovery.
+    private var recoveryExhausted = false
+    private var lastNonTerminal: TelnyxSharedModule.CallState?
     private weak var latestPeer: RTCPeerConnection?
     private let playoutTracker = NativeV2PlayoutTracker()
     init(owner: NativeV2Owner, outbound: Bool) { self.owner = owner; self.outbound = outbound }
@@ -2277,10 +2321,18 @@ private final class NativeV2Call {
             case .RINGING: mapped = .ringing
             case .ACTIVE: mapped = .active; if self.answeredAt == nil { self.answeredAt = observedAt }
             case .HELD: mapped = .held
-            case .RECONNECTING: mapped = .recovering
-            case .DONE, .DROPPED: mapped = .hangup
+            case .RECONNECTING, .DROPPED: mapped = .recovering
+            case .DONE: mapped = .hangup
             }
             let previous = self.previous
+            if mapped == .hangup, previous == .recovering {
+                // Reconnection gave up on a recovering call (DONE): the segment ends
+                // network_lost instead of a generic local hangup.
+                self.recoveryExhausted = true
+            }
+            if mapped != .hangup {
+                self.lastNonTerminal = mapped
+            }
             self.previous = mapped
             self.owner.observe(EventPayload.CallState(value: CallStatePayload(state: mapped,
                 previous_state: previous, extra: nil)), call: self, timestamp: timestamp, done: done)
@@ -2409,22 +2461,37 @@ private final class NativeV2Call {
                                 out_packets: 0, out_bytes: 0, out_retransmitted_packets: nil, out_nacks: nil,
                                 remote_lost: nil, rtt_avg_ms: nil, rtt_max_ms: nil, rtcp_rtt_avg_ms: nil, pair_changes: 0)
                             let now = endedAt
-                            let endReason = NativeV2Termination.classify(reason: reason, local: local,
-                                outbound: self.outbound, answered: self.answeredAt != nil, sdkInitiated: sdkInitiated)
-                            let payload = CallEndedPayload(end_reason: endReason, cause: reason?.cause,
-                                cause_code: reason?.causeCode.map { KotlinDouble(double: Double($0)) },
+                            let exhausted = self.recoveryExhausted || self.previous == .recovering
+                            let endReason: CallEndReason = exhausted ? .networkLost
+                                : NativeV2Termination.classify(reason: reason, local: local,
+                                    outbound: self.outbound, answered: self.answeredAt != nil, sdkInitiated: sdkInitiated)
+                            let cause = exhausted ? NativeV2RecoveryGiveUp.cause : reason?.cause
+                            let causeCode = exhausted ? NativeV2RecoveryGiveUp.causeCode : reason?.causeCode
+                            let lastState: TelnyxSharedModule.CallState = exhausted
+                                ? (self.lastNonTerminal ?? .recovering) : (self.previous ?? .theNew)
+                            var extraFields: [String: Any] = [:]
+                            if exhausted { extraFields["hangup_initiator"] = NativeV2RecoveryGiveUp.initiator }
+                            let payload = CallEndedPayload(end_reason: endReason, cause: cause,
+                                cause_code: causeCode.map { KotlinDouble(double: Double($0)) },
                                 sip_code: reason?.sipCode.map { KotlinDouble(double: Double($0)) }, sip_reason: reason?.sipReason,
-                                last_state: self.previous ?? .theNew, answered: self.answeredAt != nil,
+                                last_state: lastState, answered: self.answeredAt != nil,
                                 duration_ms: (now - self.startTime) * 1000,
                                 talk_ms: self.answeredAt.map { KotlinDouble(double: (now - $0) * 1000) },
-                                metrics_samples: self.samples, totals: zero, extra: nil)
+                                metrics_samples: self.samples, totals: zero,
+                                extra: NativeV2RawCallOptions.kotlinOptions(extraFields))
                             let event = AppleV2Values.shared.callEnded(payload: payload, totals: totals)
                             if !self.timingComplete {
                                 self.emitTimings(complete: false, timestamp: timestamp) {
-                                    self.owner.observe(event, call: self, timestamp: timestamp, done: done)
+                                    self.owner.observe(event, call: self, timestamp: timestamp) {
+                                        self.owner.removeLiveCall(self)
+                                        done()
+                                    }
                                 }
                             } else {
-                                self.owner.observe(event, call: self, timestamp: timestamp, done: done)
+                                self.owner.observe(event, call: self, timestamp: timestamp) {
+                                    self.owner.removeLiveCall(self)
+                                    done()
+                                }
                             }
                         }
                     }
@@ -2433,6 +2500,59 @@ private final class NativeV2Call {
             }
             if let peer = peer { peer.statistics { finish($0) } } else { finish(nil) }
             self.sampleQueue.asyncAfter(deadline: .now() + 0.5) { finish(nil) }
+        }
+    }
+    /// Ends a live segment when a recovery reattach replaces it (JS `sdk:attach-recovery`):
+    /// the recovering segment ends network_lost with NORMAL_CLEARING before the same-id
+    /// lease is reissued. `continuation` runs exactly once, after the segment end is
+    /// observed, so the next `begin` for the same call ID cannot evict the lease early.
+    func endAsRecoveredSegment(owner: NativeV2Owner, endedAt: Double, continuation: @escaping () -> Void) {
+        guard !finished else { continuation(); return }
+        finished = true
+        timer?.cancel(); timer = nil
+        let timestamp = NativeV2Owner.timestamp()
+        owner.enqueue { queueDone in
+            let emitSegmentEnd: (TelnyxSharedModule.CallTotals?) -> Void = { totals in
+                let now = endedAt
+                let zero = CallTotals(in_packets: 0, in_bytes: 0, in_lost: 0, in_discarded: 0,
+                    in_samples: nil, in_concealed_samples: nil, in_concealment_events: nil,
+                    out_packets: 0, out_bytes: 0, out_retransmitted_packets: nil, out_nacks: nil,
+                    remote_lost: nil, rtt_avg_ms: nil, rtt_max_ms: nil, rtcp_rtt_avg_ms: nil, pair_changes: 0)
+                let payload = CallEndedPayload(end_reason: .networkLost,
+                    cause: NativeV2RecoveryGiveUp.attachRecoveryCause,
+                    cause_code: KotlinDouble(double: Double(NativeV2RecoveryGiveUp.attachRecoveryCauseCode)),
+                    sip_code: nil, sip_reason: nil,
+                    last_state: .recovering, answered: self.answeredAt != nil,
+                    duration_ms: (now - self.startTime) * 1000,
+                    talk_ms: self.answeredAt.map { KotlinDouble(double: (now - $0) * 1000) },
+                    metrics_samples: self.samples, totals: zero,
+                    extra: NativeV2RawCallOptions.kotlinOptions([
+                        "hangup_initiator": NativeV2RecoveryGiveUp.attachRecoveryInitiator,
+                        "final_stats_source": "last_observed_snapshot"]))
+                let event = AppleV2Values.shared.callEnded(payload: payload, totals: totals)
+                let complete = { queueDone(); continuation() }
+                if !self.timingComplete {
+                    self.emitTimings(complete: false, timestamp: timestamp) {
+                        owner.observe(event, call: self, timestamp: timestamp, done: complete)
+                    }
+                } else {
+                    owner.observe(event, call: self, timestamp: timestamp, done: complete)
+                }
+            }
+            let endSegment: () -> Void = {
+                guard let lease = self.lease else { queueDone(); continuation(); return }
+                owner.runtime.callTotals(lease: lease) { totals, _ in emitSegmentEnd(totals) }
+            }
+            if self.previous != .recovering {
+                owner.observe(EventPayload.CallState(value: CallStatePayload(state: .recovering,
+                    previous_state: self.previous, extra: nil)), call: self, timestamp: timestamp) {
+                    self.previous = .recovering
+                    self.lastNonTerminal = .recovering
+                    endSegment()
+                }
+            } else {
+                endSegment()
+            }
         }
     }
     deinit { timer?.cancel() }

@@ -2953,7 +2953,9 @@ extension TxClient : SocketDelegate {
                 self.updateActiveCallsState(callState: CallState.DONE(reason: nil))
                 guard self.connectionGeneration == generation else { return }
                 self.disconnect()
-                self.callReportV2.error(TxError.callFailed(reason: .reconnectFailed), isFatal: true)
+                // Every recovering call already recorded its own network_lost terminal in
+                // the V2 report; the client-level reconnection error stays app-facing only.
+                self.callReportV2.error(TxError.callFailed(reason: .reconnectFailed), isFatal: true, recordInReport: false)
                 guard self.connectionGeneration == generation &+ 1 else { return }
                 self.delegate?.onClientError(error: TxError.callFailed(reason: .reconnectFailed))
             }
