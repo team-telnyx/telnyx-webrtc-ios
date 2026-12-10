@@ -1213,7 +1213,7 @@ public class TxClient: ScopedSDKLogSource {
 
         self.serverConfiguration = serverConfigurationForConnection(serverConfiguration, reconnecting: reconnecting)
         if let config = self.txConfig {
-            self.callReportV2.configure(config, environment: self.serverConfiguration.callReportV2EnvironmentName, iceServers: self.serverConfiguration.webRTCIceServers)
+            self.callReportV2.configure(config, environment: self.serverConfiguration.callReportV2EnvironmentName, iceServers: self.serverConfiguration.webRTCIceServers, region: self.serverConfiguration.region.rawValue)
         }
         installSocket()
         self.aiAssistantManager.setSocket(self.socket)
@@ -1237,7 +1237,7 @@ public class TxClient: ScopedSDKLogSource {
 
         Logger.log.scoped(self).i(message: "TxClient:: serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
         if let config = self.txConfig {
-            self.callReportV2.configure(config, environment: self.serverConfiguration.callReportV2EnvironmentName, iceServers: self.serverConfiguration.webRTCIceServers)
+            self.callReportV2.configure(config, environment: self.serverConfiguration.callReportV2EnvironmentName, iceServers: self.serverConfiguration.webRTCIceServers, region: self.serverConfiguration.region.rawValue)
         }
         installSocket()
         self.aiAssistantManager.setSocket(self.socket)
@@ -1291,7 +1291,7 @@ public class TxClient: ScopedSDKLogSource {
         Logger.log.scoped(self).i(message: "TxClient:: serverConfiguration server: [\(self.serverConfiguration.signalingServer)] ICE Servers [\(self.serverConfiguration.webRTCIceServers)]")
         cleansUpStalePushToken = false
         if let config = self.txConfig {
-            self.callReportV2.configure(config, environment: self.serverConfiguration.callReportV2EnvironmentName, iceServers: self.serverConfiguration.webRTCIceServers)
+            self.callReportV2.configure(config, environment: self.serverConfiguration.callReportV2EnvironmentName, iceServers: self.serverConfiguration.webRTCIceServers, region: self.serverConfiguration.region.rawValue)
         }
         installSocket()
         self.socket?.connect(signalingServer: self.serverConfiguration.signalingServer)
@@ -1309,7 +1309,7 @@ public class TxClient: ScopedSDKLogSource {
         
         // Set the stored config as current config
         self.txConfig = storedConfig
-        callReportV2.configure(storedConfig, environment: self.serverConfiguration.callReportV2EnvironmentName, iceServers: self.serverConfiguration.webRTCIceServers)
+        callReportV2.configure(storedConfig, environment: self.serverConfiguration.callReportV2EnvironmentName, iceServers: self.serverConfiguration.webRTCIceServers, region: self.serverConfiguration.region.rawValue)
         
         // Get push token and push provider if available
         let pushToken = storedConfig.pushNotificationConfig?.pushDeviceToken
@@ -2701,7 +2701,7 @@ extension TxClient {
         }
 
         reportPushAttachTerminal("push_attach_failed", reason: "superseded")
-        callReportV2.configure(txConfig, environment: serverConfiguration.callReportV2EnvironmentName)
+        callReportV2.configure(txConfig, environment: serverConfiguration.callReportV2EnvironmentName, region: serverConfiguration.region.rawValue)
         v2PushOrigin = pushOrigin
         v2PushCallId = (pushMetaData["call_id"] as? String).flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
         if let callId = v2PushCallId, let origin = v2PushOrigin {

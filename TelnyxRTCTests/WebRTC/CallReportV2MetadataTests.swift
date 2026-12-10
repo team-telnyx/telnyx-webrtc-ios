@@ -593,11 +593,12 @@ final class CallReportV2MetadataTests: XCTestCase {
             "early_sdp_answer", "media_permissions_recovery", "ice_servers",
             "custom_ice_servers", "push_provider", "log_level", "telemetry_enabled",
         ]))
-        for unknownKey in ["login", "use_canary", "region", "keep_connection_alive_on_socket_close",
+        for unknownKey in ["login", "use_canary", "keep_connection_alive_on_socket_close",
                            "hangup_on_before_unload", "prefetch_ice_candidates", "muted_mic_on_start",
                            "early_sdp_answer", "media_permissions_recovery"] {
             XCTAssertTrue(options[unknownKey] is NSNull, "\(unknownKey) is an explicit null, never a fabricated value")
         }
+        XCTAssertEqual(options["region"] as? String, "auto", "region defaults to auto, like the JS producer")
         XCTAssertEqual(options["debug"] as? Bool, false)
         XCTAssertEqual(options["explicit_rtc_provided"] as? Bool, false)
         XCTAssertEqual(options["skip_trailing"] as? Bool, false)
@@ -618,9 +619,16 @@ final class CallReportV2MetadataTests: XCTestCase {
             telemetryEnabled: true, facts: facts,
             iceServers: [["url": "turn:turn.telnyx.com:3478?transport=udp", "has_credential": true]])
         let servedOptions = try XCTUnwrap(withServers["options"] as? [String: Any])
-        let servedIceServers = try XCTUnwrap(servedOptions["ice_servers"] as? [[String: Any]])
-        XCTAssertEqual(servedIceServers.first?["url"] as? String, "turn:turn.telnyx.com:3478?transport=udp")
-        XCTAssertEqual(servedIceServers.first?["has_credential"] as? Bool, true)
+        let servedIceServers = try XCTUnwrap(servedOptions["ice_servers"] as? [Any])
+        XCTAssertEqual((servedIceServers.first as? [String: Any])?["url"] as? String, "turn:turn.telnyx.com:3478?transport=udp")
+        XCTAssertEqual((servedIceServers.first as? [String: Any])?["has_credential"] as? Bool, true)
+        XCTAssertEqual(servedOptions["region"] as? String, "auto")
+        // A resolved region rides through verbatim (JS sends `options.region || 'auto'`).
+        let withRegion = NativeV2StartupPayloads.creationStarted(
+            login: "fixture-user", debug: false, loginType: "sip_credentials", trickleIce: true,
+            forceRelayCandidate: false, pushWhenActive: false, pushProvider: "none",
+            telemetryEnabled: true, facts: facts, region: "us-central")
+        XCTAssertEqual((withRegion["options"] as? [String: Any])?["region"] as? String, "us-central")
         let rawClientOptions = try XCTUnwrap(payload["raw_client_options"] as? [String: Any])
         XCTAssertTrue(rawClientOptions.isEmpty)
         let extra = try XCTUnwrap(payload["extra"] as? [String: Any])

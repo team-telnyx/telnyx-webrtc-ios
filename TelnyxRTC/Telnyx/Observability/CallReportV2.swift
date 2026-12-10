@@ -430,7 +430,7 @@ internal final class CallReportV2 {
         #endif
     }
 
-    func configure(_ config: TxConfig, environment: String, iceServers: [RTCIceServer] = []) {
+    func configure(_ config: TxConfig, environment: String, iceServers: [RTCIceServer] = [], region: String = Region.auto.rawValue) {
         ownerLock.lock(); defer { ownerLock.unlock() }
         telemetryAllowed = config.enableCallReportsV2 && !serverDisabled
         if !telemetryAllowed {
@@ -454,10 +454,10 @@ internal final class CallReportV2 {
                     onDisabled: { [weak self] in self?.disableFromServer(generation: generation) })
             }
             if !emittedCreationStarted, let owner = owner as? NativeV2Owner {
-                emittedCreationStarted = true; owner.creationStarted(config, iceServers: NativeV2RtpFacts.iceServerRows(iceServers))
+                emittedCreationStarted = true; owner.creationStarted(config, iceServers: NativeV2RtpFacts.iceServerRows(iceServers), region: region)
             }
             emitCreatedIfNeeded()
-            (owner as? NativeV2Owner)?.configure(config, iceServers: NativeV2RtpFacts.iceServerRows(iceServers))
+            (owner as? NativeV2Owner)?.configure(config, iceServers: NativeV2RtpFacts.iceServerRows(iceServers), region: region)
         }
         #endif
     }
@@ -1203,7 +1203,8 @@ internal enum NativeV2StartupPayloads {
     static func creationStarted(login: String?, debug: Bool, loginType: String, trickleIce: Bool,
                                 forceRelayCandidate: Bool, pushWhenActive: Bool, pushProvider: String,
                                 telemetryEnabled: Bool, facts: [String: Any],
-                                iceServers: [[String: Any]] = []) -> [String: Any] {
+                                iceServers: [[String: Any]] = [],
+                                region: String = Region.auto.rawValue) -> [String: Any] {
         let options: [String: Any] = [
             "login": login ?? NSNull(),
             "debug": debug,
@@ -1211,7 +1212,7 @@ internal enum NativeV2StartupPayloads {
             "explicit_rtc_provided": false,
             "use_canary": NSNull(),
             "skip_trailing": false,
-            "region": NSNull(),
+            "region": region,
             "keep_connection_alive_on_socket_close": NSNull(),
             "hangup_on_before_unload": NSNull(),
             "trickle_ice": trickleIce,
@@ -1942,6 +1943,20 @@ private final class NativeV2Owner {
     /// The credential-stripped ICE servers from the client configuration, reported by
     /// `call_started.extra.ice_servers` (JS `toIceServerInfo`).
     private var iceServerRows: [[String: Any]] = []
+    /// The configured signaling region, reported by `sdk_creation_started.options.region`
+    /// and `call_started.sdk_options.region` (JS sends `options.region || 'auto'`).
+    private var region: String = Region.auto.rawValue
+    /// The client-configuration facts the JS `sdkOptions()` snapshot carries
+    /// (`call_started.sdk_options`); set at construction and refreshed on configure.
+    private struct SdkConfigFacts {
+        var login: String?
+        var debug: Bool
+        var trickleIce: Bool
+        var forceRelayCandidate: Bool
+        var pushWhenActive: Bool
+        var pushProvider: SdkOptionsPushProvider
+    }
+    private var configFacts: SdkConfigFacts?
 
     struct RouteFacts {
         let inputDeviceCount: Double?
@@ -1982,6 +1997,7 @@ private final class NativeV2Owner {
         self.endpointUrl = config.callReportsV2Endpoint
         self.captureOnly = anonymous || config.captureCallReportsV2Only
         loginType = anonymous ? .anonymous : (config.token == nil ? ((config.sipUser ?? "").hasPrefix("gencred") ? .gencred : .sipCredentials) : .token)
+        configFacts = Self.configFacts(config, anonymous: anonymous)
         let client = ClientInfo(environment: environment == "production" ? .production : .development,
             sdk: .ios, sdk_version: Message.SDK_VERSION, os: .ios,
             os_version: ProcessInfo.processInfo.operatingSystemVersionString,
@@ -2315,10 +2331,11 @@ private final class NativeV2Owner {
         return String(cString: value)
     }
 
-    func creationStarted(_ config: TxConfig, iceServers: [[String: Any]] = []) {
+    func creationStarted(_ config: TxConfig, iceServers: [[String: Any]] = [], region: String = Region.auto.rawValue) {
         // Facts and timestamp are captured synchronously at the observation point, before
         // the async enqueue; the Kotlin-owned typed decode runs once and any failure is
         // content-free (the event is skipped, never substituted, and the queue is intact).
+        factsLock.lock(); self.region = region; factsLock.unlock()
         let facts = startupFactsJSON()
         let timestamp = Self.timestamp()
         let payload = NativeV2StartupPayloads.creationStarted(
@@ -2328,7 +2345,7 @@ private final class NativeV2Owner {
             forceRelayCandidate: config.forceRelayCandidate,
             pushWhenActive: config.pushWhenActive,
             pushProvider: config.pushNotificationConfig == nil ? "none" : "apns",
-            telemetryEnabled: !captureOnly, facts: facts, iceServers: iceServers)
+            telemetryEnabled: !captureOnly, facts: facts, iceServers: iceServers, region: region)
         guard let event = NativeV2Owner.startupEvent(payload, factory: { try AppleV2Values.shared.sdkCreationStarted(json: $0) }) else { return }
         enqueue { done in self.observe(event, timestamp: timestamp, done: done) }
     }
@@ -2577,8 +2594,56 @@ private final class NativeV2Owner {
                         timestamp: Self.timestamp(), target: nil)
     }
 
-    func configure(_ config: TxConfig, iceServers: [[String: Any]] = []) {
-        factsLock.lock(); iceServerRows = iceServers; factsLock.unlock()
+    /// The JS `sdkOptions()` facts read from the client configuration; no credentials
+    /// ever ride along (`login` drops the token/anonymous methods, JS parity).
+    private static func configFacts(_ config: TxConfig, anonymous: Bool) -> SdkConfigFacts {
+        let loginType = anonymous ? nil : (config.token != nil ? LoginType.token : ((config.sipUser ?? "").hasPrefix("gencred") ? .gencred : .sipCredentials))
+        return SdkConfigFacts(login: (loginType == .token || loginType == .anonymous) ? nil : config.sipUser,
+            debug: config.debug,
+            trickleIce: config.useTrickleIce,
+            forceRelayCandidate: config.forceRelayCandidate,
+            pushWhenActive: config.pushWhenActive,
+            pushProvider: config.pushNotificationConfig == nil ? .none : .apns)
+    }
+
+    /// The JS `sdkOptions()` snapshot for `call_started.sdk_options`, built from the
+    /// client configuration and the resolved region (Android builds the same struct
+    /// instead of relying on the shared runtime's fill).
+    private func callSdkOptions() -> SdkOptions {
+        factsLock.lock()
+        let rows = iceServerRows
+        let region = self.region
+        let facts = configFacts
+        factsLock.unlock()
+        let servers = rows.compactMap { row -> IceServerInfo? in
+            guard let url = row["url"] as? String, !url.isEmpty else { return nil }
+            return IceServerInfo(url: url, has_credential: (row["has_credential"] as? Bool) ?? false)
+        }
+        let loginType: SdkOptionsLoginType
+        switch self.loginType {
+        case .token: loginType = .token
+        case .anonymous: loginType = .anonymous
+        case .gencred: loginType = .gencred
+        default: loginType = .sipCredentials
+        }
+        return SdkOptions(login: facts?.login, debug: facts?.debug ?? false, login_type: loginType,
+            explicit_rtc_provided: false, use_canary: nil, skip_trailing: false, region: region,
+            keep_connection_alive_on_socket_close: KotlinBoolean(bool: false),
+            hangup_on_before_unload: KotlinBoolean(bool: false),
+            trickle_ice: facts?.trickleIce ?? false, prefetch_ice_candidates: KotlinBoolean(bool: false),
+            force_relay_candidate: KotlinBoolean(bool: facts?.forceRelayCandidate ?? false),
+            muted_mic_on_start: KotlinBoolean(bool: false),
+            push_when_active: KotlinBoolean(bool: facts?.pushWhenActive ?? false),
+            early_sdp_answer: KotlinBoolean(bool: false),
+            media_permissions_recovery: KotlinBoolean(bool: false),
+            ice_servers: servers, custom_ice_servers: false,
+            push_provider: facts?.pushProvider ?? .none, log_level: .info,
+            telemetry_enabled: !captureOnly, auto_reconnect: false)
+    }
+
+    func configure(_ config: TxConfig, iceServers: [[String: Any]] = [], region: String = Region.auto.rawValue) {
+        factsLock.lock(); iceServerRows = iceServers; self.region = region
+        configFacts = Self.configFacts(config, anonymous: false); factsLock.unlock()
         announcePushRegistration(config)
         enqueue { done in
             // A new connect cancels the deferred disconnect park of the previous cycle.
@@ -2783,13 +2848,14 @@ private final class NativeV2Owner {
                         custom_header_names: NativeV2RawCallOptions.customHeaderNames(options), remote_element_provided: nil, local_element_provided: nil,
                         mic_id_provided: false, speaker_id_provided: nil, camera_id_provided: nil, is_reattach: reattach)
                     let raw = Self.rawCallOptions(options)
+                    let sdkOptions = self.callSdkOptions()
                     var extraFields: [String: Any] = [:]
                     self.factsLock.lock(); let iceRows = self.iceServerRows; self.factsLock.unlock()
                     if !iceRows.isEmpty { extraFields["ice_servers"] = iceRows }
                     self.observe(EventPayload.CallStarted(value: CallStartedPayload(options: callOptions,
-                        raw_call_options: raw, sdk_options: nil, active_calls: nil,
+                        raw_call_options: raw, sdk_options: sdkOptions, active_calls: nil,
                         extra: extraFields.isEmpty ? nil : NativeV2RawCallOptions.kotlinOptions(extraFields))),
-                        call: call, timestamp: timestamp, done: done)  // shared runtime fills sdk_options
+                        call: call, timestamp: timestamp, done: done)
                     if !outbound, !reattach {
                         // JS parity: an inbound call's state path starts at new, then rings
                         // while the INVITE is presented; answer() moves it to answering.
