@@ -28,6 +28,45 @@ class Socket: ScopedSDKLogSource {
     /// after a connection timeout has already requested a reconnect.
     private var suppressDisconnectCallbackAfterConnectionTimeout = false
 
+    /// JS sender-parity socket counters for the `socket_closed` extra: the frames this
+    /// socket sent and received and when the last one happened. Reset on every connect,
+    /// like the JS `SocketState` per socket.
+    private let countersLock = NSLock()
+    private var framesSentCount = 0
+    private var framesReceivedCount = 0
+    private var lastSentAt: TimeInterval?
+    private var lastReceivedAt: TimeInterval?
+
+    private func noteFrameSent() {
+        countersLock.lock(); defer { countersLock.unlock() }
+        framesSentCount += 1
+        lastSentAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    private func noteFrameReceived() {
+        countersLock.lock(); defer { countersLock.unlock() }
+        framesReceivedCount += 1
+        lastReceivedAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// The measured close facts for this socket; the counters keep counting until the
+    /// next connect resets them.
+    private func socketClose(reason: String?, wasClean: Bool?) -> NativeV2SocketClose {
+        countersLock.lock()
+        let sent = framesSentCount
+        let received = framesReceivedCount
+        let sentAt = lastSentAt
+        let receivedAt = lastReceivedAt
+        countersLock.unlock()
+        let now = ProcessInfo.processInfo.systemUptime
+        return NativeV2SocketClose(reason: reason,
+                                   wasClean: wasClean,
+                                   framesSent: Double(sent),
+                                   framesReceived: Double(received),
+                                   sinceLastSentMs: sentAt.map { max(0, now - $0) * 1000 },
+                                   sinceLastReceivedMs: receivedAt.map { max(0, now - $0) * 1000 })
+    }
+
     /// Test seam that allows unit tests to validate request/timer setup without opening a network connection.
     internal var automaticallyConnectWebSocket = true
 
@@ -64,6 +103,13 @@ class Socket: ScopedSDKLogSource {
         #endif
 
         self.signalingServer = signalingServer
+        // A fresh socket attempt restarts the counted frames, like the JS SocketState.
+        countersLock.lock()
+        framesSentCount = 0
+        framesReceivedCount = 0
+        lastSentAt = nil
+        lastReceivedAt = nil
+        countersLock.unlock()
         callReportV2?.socketStarted(url: signalingServer)
         
         self.socket = WebSocket(request: request, certPinner: pinner)
@@ -111,6 +157,7 @@ class Socket: ScopedSDKLogSource {
            let socket = self.socket {
             let transmitted = telemetrySignalingMessage(message)
             callReportV2?.signaling(transmitted, outbound: true)
+            noteFrameSent()
             socket.write(string: transmitted)
             Logger.log.scoped(self).verto(message: "Socket:: sendMessage() message: \(message)", direction: .outbound)
         } else {
@@ -163,7 +210,8 @@ extension Socket : WebSocketDelegate {
             //This are server side disconnections
             cancelConnectionTimeout()
             isConnected = false
-            callReportV2?.socketClosed(code: Int(code), local: false, reconnect: reconnect)
+            callReportV2?.socketClosed(code: Int(code), local: false, reconnect: reconnect,
+                close: socketClose(reason: reason, wasClean: Int(code) != 1006))
             if suppressDisconnectCallbackAfterConnectionTimeout {
                 suppressDisconnectCallbackAfterConnectionTimeout = false
                 Logger.log.scoped(self).i(message: "Socket:: websocket disconnected after connection timeout: \(reason) with code: \(code)")
@@ -174,13 +222,15 @@ extension Socket : WebSocketDelegate {
             break;
             
         case .text(let message):
+            noteFrameReceived()
             callReportV2?.signaling(message, outbound: false)
             Logger.log.scoped(self).verto(message: "\(message)", direction: .inbound)
             self.delegate?.onMessageReceived(message: message)
             break;
 
         case .cancelled:
-            callReportV2?.socketClosed(code: nil, local: true, reconnect: reconnect)
+            callReportV2?.socketClosed(code: nil, local: true, reconnect: reconnect,
+                close: socketClose(reason: nil, wasClean: nil))
             cancelConnectionTimeout()
             isConnected = false
             if suppressDisconnectCallbackAfterConnectionTimeout {
@@ -195,7 +245,8 @@ extension Socket : WebSocketDelegate {
             
         case .error(let error):
             callReportV2?.socketClosed(code: nil, local: false,
-                reconnect: shouldFallbackToAuto(signalingServer: signalingServer), failed: true)
+                reconnect: shouldFallbackToAuto(signalingServer: signalingServer), failed: true,
+                close: socketClose(reason: nil, wasClean: false))
             cancelConnectionTimeout()
             isConnected = false
             if suppressDisconnectCallbackAfterConnectionTimeout {

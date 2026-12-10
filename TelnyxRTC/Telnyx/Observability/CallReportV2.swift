@@ -514,10 +514,11 @@ internal final class CallReportV2 {
         if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.socketStarted(url: url.absoluteString) }
         #endif
     }
-    func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool = false) {
+    func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool = false,
+                      close: NativeV2SocketClose? = nil) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) {
-            (owner as? NativeV2Owner)?.socketClosed(code: code, local: local, reconnect: reconnect, failed: failed)
+            (owner as? NativeV2Owner)?.socketClosed(code: code, local: local, reconnect: reconnect, failed: failed, close: close)
         }
         #endif
     }
@@ -1205,6 +1206,22 @@ internal enum NativeV2StartupPayloads {
 /// `MAX_PENDING_EVENTS = 1000`).
 internal enum NativeV2Ingress {
     static let maxPendingOperations = 1000
+}
+
+/// The measured signaling-socket facts at close time, shaped for the JS
+/// `socket_closed` extra (`session.ts` `socketEnded`). `frames_sent`/`frames_received`
+/// are counted per socket; `was_clean` is the W3C close fact (omitted for a
+/// client-requested teardown, like the JS `socketCloseRequested` path);
+/// `buffered_amount` cannot be measured with the native WebSocket layer (no public
+/// backlog) and stays absent, exactly like the JS `typeof buffered === 'number'`
+/// guard when the browser reports none.
+internal struct NativeV2SocketClose {
+    let reason: String?
+    let wasClean: Bool?
+    let framesSent: Double
+    let framesReceived: Double
+    let sinceLastSentMs: Double?
+    let sinceLastReceivedMs: Double?
 }
 
 internal enum NativeV2RawCallOptions {
@@ -2272,7 +2289,7 @@ private final class NativeV2Owner {
                 timestamp: timestamp, done: done)
         }
     }
-    func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool) {
+    func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool, close: NativeV2SocketClose?) {
         let timestamp = Self.timestamp()
         let observedAt = ProcessInfo.processInfo.systemUptime
         enqueue { done in
@@ -2283,13 +2300,34 @@ private final class NativeV2Owner {
                     close_code: code.map { KotlinDouble(double: Double($0)) }, attempt: self.socketAttempt,
                     will_retry: reconnect, extra: nil)), timestamp: timestamp, done: done)
             } else {
+                // JS `socketEnded` (session.ts): the close reason rides whole, the
+                // measured counters always carry, and the since-last timings and the
+                // clean fact only when observed.
+                var extra: [String: Any] = ["online": self.onlineNow]
+                if let close = close {
+                    extra["frames_sent"] = close.framesSent
+                    extra["frames_received"] = close.framesReceived
+                    if let wasClean = close.wasClean { extra["was_clean"] = wasClean }
+                    if let sinceSent = close.sinceLastSentMs { extra["since_last_sent_ms"] = sinceSent }
+                    if let sinceReceived = close.sinceLastReceivedMs { extra["since_last_received_ms"] = sinceReceived }
+                }
                 self.observeShared(EventPayload.SocketClosed(value: SocketClosedPayload(
-                    close_code: code.map { KotlinDouble(double: Double($0)) }, reason: nil,
-                    closed_by: local ? .client : .server,
+                    close_code: code.map { KotlinDouble(double: Double($0)) },
+                    reason: close?.reason.flatMap { $0.isEmpty ? nil : $0 },
+                    closed_by: Self.socketClosedBy(local: local, code: code),
                     open_duration_ms: self.socketOpenedAt.map { max(0, observedAt - $0) * 1000 } ?? 0,
-                    will_reconnect: KotlinBoolean(bool: reconnect), extra: nil)), timestamp: timestamp, done: done)
+                    will_reconnect: KotlinBoolean(bool: reconnect),
+                    extra: NativeV2RawCallOptions.kotlinOptions(extra))), timestamp: timestamp, done: done)
             }
         }
+    }
+
+    /// JS `closedBy`: a client-requested teardown is `client`, a missing close code is
+    /// `unknown`, 1006 is the network dropping it, any other close frame is the server's.
+    static func socketClosedBy(local: Bool, code: Int?) -> SocketClosedPayloadClosedBy {
+        if local { return .client }
+        guard let code = code else { return .unknown }
+        return code == 1006 ? .network : .server
     }
     func opened() {
         let timestamp = Self.timestamp()
