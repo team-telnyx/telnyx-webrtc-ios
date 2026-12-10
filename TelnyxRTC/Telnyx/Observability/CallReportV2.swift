@@ -816,6 +816,13 @@ internal final class CallReportV2Call {
         if #available(iOS 13.0, *) { (native as? NativeV2Call)?.start(peer) }
         #endif
     }
+    /// JS `icegatheringstatechange`: the owning peer began gathering, starting the
+    /// `ice_candidate.since_gathering_started_ms` anchor.
+    func gathering(_ state: RTCIceGatheringState) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.gathering(state) }
+        #endif
+    }
     /// Final statistics are requested before disposal. A 500ms bound keeps teardown nonblocking.
     /// The finish is terminal: the completion runs once, so the call state machine driven by
     /// the caller receives a single terminal event. While a final V2 flush is pending and a
@@ -1806,6 +1813,35 @@ extension NativeV2RtpFacts {
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return nil }
         return try? AppleV2Values.shared.mediaChanged(json: json)
+    }
+
+    /// JS `candidate.relayProtocol` (call.ts): only a relay candidate carries one, and
+    /// the transport is the TURN URL's `transport` parameter (tls over turns), falling
+    /// back to the SDP line's transport. Host/srflx/prflx candidates stay absent.
+    static func relayProtocol(_ candidate: RTCIceCandidate) -> IceCandidateRelayProtocol? {
+        guard let parsed = NativeV2MediaSnapshot.candidate(candidate.sdp), parsed.candidateType == "relay" else { return nil }
+        return relayProtocol(sdpTransport: parsed.transportProtocol, serverUrl: candidate.serverUrl)
+    }
+
+    /// The relay transport vocabulary for one gathered relay candidate: the TURN URL's
+    /// `transport` parameter wins (`turns:` with `transport=tcp` is `tls`), otherwise
+    /// the SDP line's transport.
+    static func relayProtocol(sdpTransport: String, serverUrl: String?) -> IceCandidateRelayProtocol? {
+        var transport = sdpTransport
+        if let url = serverUrl, let components = URLComponents(string: url) {
+            let parameter = components.queryItems?.first(where: { $0.name.lowercased() == "transport" })?.value?.lowercased()
+            if parameter == "tcp" {
+                transport = components.scheme?.lowercased() == "turns" ? "tls" : "tcp"
+            } else if parameter == "udp" {
+                transport = "udp"
+            }
+        }
+        switch transport {
+        case "udp": return .udp
+        case "tcp": return .tcp
+        case "tls": return .tls
+        default: return nil
+        }
     }
 }
 
@@ -2983,6 +3019,10 @@ private final class NativeV2Call {
     private var pairChangeCount = 0.0
     private var previousPairLocal: [String: Any]?
     private var previousPairRemote: [String: Any]?
+    /// JS `gatheringStartedPerf`: when the owning peer's gathering began, for the
+    /// `ice_candidate.since_gathering_started_ms` timing. Reset when the peer is
+    /// replaced so a reconnected peer reports its own gathering start.
+    private var gatheringStartedAt: Double?
     private var finished = false
     // FIX4 B4: a recovering call (DROPPED / RECONNECTING) is not terminal. The segment
     // ends network_lost (RECOVERY_ON_TIMER_EXPIRE/102, sdk:reconnection-timeout) only
@@ -3025,18 +3065,22 @@ private final class NativeV2Call {
     func candidate(_ candidate: RTCIceCandidate, remote: Bool = false) {
         guard let parsed = NativeV2MediaSnapshot.candidate(candidate.sdp) else { return }
         let timestamp = NativeV2Owner.timestamp()
-        let extraFields = NativeV2RtpFacts.candidateExtra(candidate)
+        let observedAt = ProcessInfo.processInfo.systemUptime
+        let relayProtocol = NativeV2RtpFacts.relayProtocol(candidate)
+        var extraFields = NativeV2RtpFacts.candidateExtra(candidate)
         let serverUrl = candidate.serverUrl.map(NativeV2RtpFacts.stripUrlCredentials).flatMap { $0.isEmpty ? nil : $0 }
         owner.enqueue { done in
             if remote { self.remoteCandidates += 1 } else { self.localCandidates += 1 }
+            if let gatheringState = latestPeer.map(NativeV2PeerStates.gathering) { extraFields["ice_gathering_state"] = gatheringState }
+            let sinceGathering = gatheringStartedAt.map { max(0, observedAt - $0) * 1000 }
             let extra = NativeV2RawCallOptions.kotlinOptions(extraFields)
             self.owner.observe(EventPayload.IceCandidate(value: IceCandidatePayload(candidate_type: Self.candidateType(parsed.candidateType),
-                protocol: parsed.transportProtocol == "udp" ? .udp : .tcp, relay_protocol: nil, network_type: nil,
+                protocol: parsed.transportProtocol == "udp" ? .udp : .tcp, relay_protocol: relayProtocol, network_type: nil,
                 foundation: parsed.foundation, priority: KotlinDouble(double: parsed.priority),
                 tcp_type: Self.tcpType(parsed.tcpType), address: parsed.address,
                 port: KotlinDouble(double: parsed.port), url: remote ? nil : serverUrl, side: remote ? .remote : .local,
                 ice_generation: self.iceGeneration, component: parsed.component == "rtp" ? .rtp : .rtcp,
-                since_gathering_started_ms: nil, signaled: nil, extra: extra.isEmpty ? nil : extra)), call: self, timestamp: timestamp, done: done)
+                since_gathering_started_ms: sinceGathering.map { KotlinDouble(double: $0) }, signaled: nil, extra: extra.isEmpty ? nil : extra)), call: self, timestamp: timestamp, done: done)
         }
     }
 
@@ -3272,6 +3316,18 @@ private final class NativeV2Call {
                 call: self, timestamp: timestamp, done: done)
         }
     }
+    /// JS `icegatheringstatechange`: when the owning peer begins gathering, the
+    /// `ice_candidate.since_gathering_started_ms` anchor starts. Runs on the peer
+    /// callback queue; the value is owned by the owner queue.
+    func gathering(_ state: RTCIceGatheringState) {
+        guard state == .gathering else { return }
+        let observedAt = ProcessInfo.processInfo.systemUptime
+        owner.enqueue { done in
+            if gatheringStartedAt == nil { gatheringStartedAt = observedAt }
+            done()
+        }
+    }
+
     func start(_ peer: RTCPeerConnection?) {
         sampleQueue.async {
             guard !self.finished, self.owner.isCollecting, let peer = peer else { return }
@@ -3285,6 +3341,7 @@ private final class NativeV2Call {
                 self.owner.enqueue { done in
                     guard let lease = self.lease else { done(); return }
                     self.iceGeneration += 1
+                    self.gatheringStartedAt = nil
                     self.owner.runtime.peerReplaced(lease: lease) { _ in done() }
                 }
             }

@@ -1044,6 +1044,7 @@ extension Peer : RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
         onIceGatheringChange?(newState)
         onIceGatheringStateChangeForLog?(newState)
+        callReportV2Call?.gathering(newState)
         switch newState {
         case .gathering:
             timingRecorder?.record(.iceGatheringStarted)

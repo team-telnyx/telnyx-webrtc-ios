@@ -803,6 +803,22 @@ final class CallReportV2MetadataTests: XCTestCase {
 
     // MARK: - Safe JSON bridging
 
+    /// `ice_candidate.relay_protocol` follows the JS `candidate.relayProtocol`: only a
+    /// relay candidate carries one, and the TURN URL's transport parameter decides the
+    /// udp/tcp/tls vocabulary.
+    func testIceCandidateRelayProtocolFromSdpAndTurnUrl() {
+        let host = RTCIceCandidate(sdp: "candidate:842163049 1 udp 1677729535 192.168.0.1 61540 typ host generation 0 ufrag EsGO", sdpMid: nil, sdpMLineIndex: 0)
+        XCTAssertNil(NativeV2RtpFacts.relayProtocol(host))
+        let srflx = RTCIceCandidate(sdp: "candidate:842163049 1 udp 1677729535 12.34.56.78 61540 typ srflx", sdpMid: nil, sdpMLineIndex: 0)
+        XCTAssertNil(NativeV2RtpFacts.relayProtocol(srflx))
+        XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "udp", serverUrl: nil), .udp)
+        XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "tcp", serverUrl: nil), .tcp)
+        XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "tcp", serverUrl: "turn:turn.telnyx.com:3478?transport=tcp"), .tcp)
+        XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "udp", serverUrl: "turn:turn.telnyx.com:3478?transport=UDP"), .udp)
+        XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "udp", serverUrl: "turns:turn.telnyx.com:443?transport=tcp"), .tls)
+        XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "tls", serverUrl: nil), nil)
+    }
+
     /// The `socket_failed` extra carries the attempt duration, the network fact, and
     /// the W3C clean fact (a socket that never opened was never clean).
     func testSocketFailedExtraCarriesAttemptFacts() {
