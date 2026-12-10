@@ -352,6 +352,17 @@ final class SignalingHealthMonitorTests: XCTestCase {
         wait(for: [settled], timeout: seconds + 1)
     }
 
+    /// Runs the main run loop until `condition` holds. Positive assertions use this
+    /// instead of a fixed delay so slow CI runners do not cause flaky failures;
+    /// fixed delays are kept only for asserting that nothing happens.
+    private func eventually(timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+        }
+        return condition()
+    }
+
     /// Feeds inbound packet counters one by one, `interval` apart.
     private func feedInboundRtp(_ counts: [Int], to monitor: SignalingHealthMonitor, for call: Call, interval: TimeInterval) {
         for count in counts {
@@ -367,8 +378,7 @@ final class SignalingHealthMonitorTests: XCTestCase {
         monitor.callStateDidChange(call)
 
         monitor.cellularRadioTechnologyDidChange(for: call)
-        settle(0.05)
-        XCTAssertEqual(counts.probes, 1, "signaling is probed first")
+        XCTAssertTrue(eventually { counts.probes == 1 }, "signaling is probed first")
         monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
         feedInboundRtp([100, 110, 120, 130, 140], to: monitor, for: call, interval: 0.06)
         settle(0.2)
@@ -378,8 +388,7 @@ final class SignalingHealthMonitorTests: XCTestCase {
 
         // The watch ended, so the monitor is idle and handles real failures again.
         monitor.peerConnectionStateDidChange(call, state: .failed)
-        settle(0.05)
-        XCTAssertEqual(counts.restarts, 1)
+        XCTAssertTrue(eventually { counts.restarts == 1 })
     }
 
     func testRadioChangeWithStalledMediaRestartsIceOnce() {
@@ -392,7 +401,9 @@ final class SignalingHealthMonitorTests: XCTestCase {
         monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
         feedInboundRtp([100, 100, 100, 100, 100], to: monitor, for: call, interval: 0.06)
 
-        XCTAssertEqual(counts.restarts, 1)
+        XCTAssertTrue(eventually { counts.restarts == 1 })
+        settle(0.1)
+        XCTAssertEqual(counts.restarts, 1, "only one ICE restart")
         XCTAssertEqual(counts.reattaches, 0)
     }
 
@@ -403,11 +414,10 @@ final class SignalingHealthMonitorTests: XCTestCase {
         monitor.callStateDidChange(call)
 
         monitor.cellularRadioTechnologyDidChange(for: call)
-        settle(0.2)
 
+        XCTAssertTrue(eventually { counts.reattaches == 1 })
         XCTAssertEqual(counts.probes, 1)
         XCTAssertEqual(counts.restarts, 0)
-        XCTAssertEqual(counts.reattaches, 1)
     }
 
     func testRadioChangeWithoutSignalingReattaches() {
@@ -417,10 +427,9 @@ final class SignalingHealthMonitorTests: XCTestCase {
         monitor.callStateDidChange(call)
 
         monitor.cellularRadioTechnologyDidChange(for: call)
-        settle(0.05)
 
+        XCTAssertTrue(eventually { counts.reattaches == 1 })
         XCTAssertEqual(counts.restarts, 0)
-        XCTAssertEqual(counts.reattaches, 1)
     }
 
     func testRadioChangeWithoutRtpSamplesDoesNothing() {
@@ -446,9 +455,8 @@ final class SignalingHealthMonitorTests: XCTestCase {
         monitor.cellularRadioTechnologyDidChange(for: call)
         monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
         monitor.peerConnectionStateDidChange(call, state: .failed)
-        settle(0.05)
 
-        XCTAssertEqual(counts.restarts, 1)
+        XCTAssertTrue(eventually { counts.restarts == 1 })
         XCTAssertEqual(counts.reattaches, 0)
     }
 
@@ -461,9 +469,9 @@ final class SignalingHealthMonitorTests: XCTestCase {
 
         monitor.cellularRadioTechnologyDidChange(for: call)
         monitor.signalingMessageReceived(makeResponse(id: "radio-probe-id"))
+        XCTAssertTrue(eventually { counts.probes == 1 })
         settle(0.3)
 
-        XCTAssertEqual(counts.probes, 1)
         XCTAssertEqual(counts.restarts, 0)
         XCTAssertEqual(counts.reattaches, 0)
     }
@@ -477,9 +485,9 @@ final class SignalingHealthMonitorTests: XCTestCase {
         monitor.peerConnectionStateDidChange(call, state: .failed)
         monitor.cellularRadioTechnologyDidChange(for: call)
         monitor.cellularRadioTechnologyDidChange(for: call)
-        settle(0.05)
 
-        XCTAssertEqual(counts.restarts, 1)
+        XCTAssertTrue(eventually { counts.restarts == 1 })
+        settle(0.05)
         XCTAssertEqual(counts.probes, 0, "radio hints do not interrupt recovery in progress")
     }
 
