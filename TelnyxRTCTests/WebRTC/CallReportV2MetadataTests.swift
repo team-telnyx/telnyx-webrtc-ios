@@ -728,6 +728,27 @@ final class CallReportV2MetadataTests: XCTestCase {
         }
     }
 
+    /// JS pair tracking: the first observed pair counts 1, each later move adds 1 and
+    /// a stats value that already grew is never decreased; the move itself is detected
+    /// by either candidate record differing from the last sent pair.
+    func testPairChangeCountTracksMoves() {
+        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 0, moved: false, hadPrevious: false, reported: 1), 1)
+        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 1, moved: true, hadPrevious: true, reported: 1), 2)
+        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 4, moved: false, hadPrevious: true, reported: 1), 4)
+        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 4, moved: false, hadPrevious: true, reported: 7), 7)
+        XCTAssertEqual(NativeV2Call.advancedPairChangeCount(count: 0, moved: true, hadPrevious: false, reported: nil), 1)
+
+        let local: [String: Any] = ["address": "10.0.0.1", "port": 1]
+        let movedRemote: [String: Any] = ["address": "10.0.0.2", "port": 2]
+        let otherRemote: [String: Any] = ["address": "10.0.0.3", "port": 3]
+        XCTAssertTrue(NativeV2Call.pairMoved(previousLocal: local, previousRemote: movedRemote,
+                                             local: local, remote: otherRemote))
+        XCTAssertFalse(NativeV2Call.pairMoved(previousLocal: local, previousRemote: movedRemote,
+                                              local: local, remote: movedRemote))
+        XCTAssertFalse(NativeV2Call.pairMoved(previousLocal: nil, previousRemote: movedRemote,
+                                              local: local, remote: otherRemote))
+    }
+
     // MARK: - Safe JSON bridging
 
     func testAllNativeMetadataDictionariesSerializeSafely() throws {

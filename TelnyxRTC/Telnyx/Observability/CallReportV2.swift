@@ -1432,8 +1432,8 @@ internal enum NativeV2MediaSnapshot {
             if let number = finiteNumber(value) { result[prefix + "." + key] = number }
         }
     }
-    private static func finiteNumber(_ value: Any?) -> Double? {
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return nil }
+    /// A finite, non-boolean number from the statistics rows; nil otherwise.
+    static func finiteNumber(_ value: Any?) -> Double? {        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return nil }
         return number.doubleValue
     }
     static func fields(_ rows: [String: [String: Any]]) -> [String: Any] {
@@ -2807,6 +2807,13 @@ private final class NativeV2Call {
     private let sampleQueue = DispatchQueue(label: "com.telnyx.v2.stats")
     private var sampling = false
     private var previousMedia: [String: Any] = [:]
+    /// JS pair tracking: the running count of selected-pair changes (JS totals the
+    /// transport's `selectedCandidatePairChanges` over every pair the call used; the
+    /// native value is trusted when it grows) and the last sent pair, whose candidates
+    /// ride as `previous_local_candidate`/`previous_remote_candidate` on a move.
+    private var pairChangeCount = 0.0
+    private var previousPairLocal: [String: Any]?
+    private var previousPairRemote: [String: Any]?
     private var finished = false
     // FIX4 B4: a recovering call (DROPPED / RECONNECTING) is not terminal. The segment
     // ends network_lost (RECOVERY_ON_TIMER_EXPIRE/102, sdk:reconnection-timeout) only
@@ -2862,6 +2869,29 @@ private final class NativeV2Call {
                 ice_generation: self.iceGeneration, component: parsed.component == "rtp" ? .rtp : .rtcp,
                 since_gathering_started_ms: nil, signaled: nil, extra: extra.isEmpty ? nil : extra)), call: self, timestamp: timestamp, done: done)
         }
+    }
+
+    /// JS pair-move detection: the selected pair moved when either side's candidate
+    /// record differs from the last sent pair event's record (JS `wireKey`).
+    static func pairMoved(previousLocal: [String: Any]?, previousRemote: [String: Any]?,
+                          local: [String: Any]?, remote: [String: Any]?) -> Bool {
+        guard let previousLocal = previousLocal, let previousRemote = previousRemote,
+              let local = local, let remote = remote else { return false }
+        return !NSDictionary(dictionary: local).isEqual(to: previousLocal)
+            || !NSDictionary(dictionary: remote).isEqual(to: previousRemote)
+    }
+
+    /// The call's running pair-change count: the first observed pair counts 1, each
+    /// later move adds 1, and a stats value that already grew is never decreased.
+    static func advancedPairChangeCount(count: Double, moved: Bool, hadPrevious: Bool,
+                                        reported: Double?) -> Double {
+        var advanced = count
+        if moved {
+            advanced += 1
+        } else if !hadPrevious {
+            advanced = max(count, 1)
+        }
+        return max(advanced, reported ?? 0)
     }
 
     private static func candidateType(_ value: String) -> IceCandidateCandidateType {
@@ -3050,6 +3080,20 @@ private final class NativeV2Call {
         let facts = owner.cachedRouteFacts()
         media = NativeV2MediaSnapshot.mediaWithRetainedFacts(media,
             inputDeviceCount: facts.inputDeviceCount, outputLabel: facts.outputLabel)
+        // JS `_lastPair`/`previous_local_candidate`/`previous_remote_candidate`: when the
+        // selected pair moved since the last snapshot, the prior pair's candidates ride
+        // on the event, and `pair_changes` is the call's running count of moves.
+        var pairMoved = false
+        if let local = media["local_candidate"] as? [String: Any], let remote = media["remote_candidate"] as? [String: Any] {
+            let reported = NativeV2MediaSnapshot.finiteNumber(media["pair_changes"])
+            pairMoved = Self.pairMoved(previousLocal: previousPairLocal, previousRemote: previousPairRemote,
+                                       local: local, remote: remote)
+            pairChangeCount = Self.advancedPairChangeCount(count: pairChangeCount, moved: pairMoved,
+                                                           hadPrevious: previousPairLocal != nil, reported: reported)
+            previousPairLocal = local
+            previousPairRemote = remote
+            media["pair_changes"] = max(reported ?? 0, pairChangeCount)
+        }
         var changed: [String] = []
         let fieldChanges: [(String, String)] = [("codec_in", "codec"), ("codec_out", "codec"), ("target_bitrate_bps", "codec"),
                               ("pair_changes", "candidate_pair"), ("echo_return_loss_db", "echo"), ("echo_return_loss_enhancement_db", "echo"), ("local_candidate", "candidate_pair"),
@@ -3084,7 +3128,12 @@ private final class NativeV2Call {
                 var extra: [String: Any] = [:]
                 switch area {
                 case "codec": extra = NativeV2RtpFacts.codecExtra(rows: rows, transceiver: transceiver)
-                case "candidate_pair": extra = NativeV2RtpFacts.pairExtra(rows: rows)
+                case "candidate_pair":
+                    extra = NativeV2RtpFacts.pairExtra(rows: rows)
+                    if pairMoved {
+                        if let previous = previousPairLocal { payload["previous_local_candidate"] = previous }
+                        if let previous = previousPairRemote { payload["previous_remote_candidate"] = previous }
+                    }
                 case "peer": extra = NativeV2RtpFacts.peerExtra(rows: rows, peer: latestPeer)
                 case "audio":
                     payload["sending"] = media["sending"]
