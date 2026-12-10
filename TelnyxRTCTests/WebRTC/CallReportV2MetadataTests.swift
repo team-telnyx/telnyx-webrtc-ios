@@ -819,6 +819,14 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertEqual(NativeV2RtpFacts.relayProtocol(sdpTransport: "tls", serverUrl: nil), nil)
     }
 
+    /// The resume identity is the `voice_sdk_id` the socket URL carries (the JS
+    /// `socketConnectStarted` query read); a fresh-connect URL carries none.
+    func testResumeVoiceSdkIdComesFromTheSocketURLQuery() {
+        XCTAssertEqual(NativeV2Owner.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket?voice_sdk_id=abc-123"), "abc-123")
+        XCTAssertNil(NativeV2Owner.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket"))
+        XCTAssertNil(NativeV2Owner.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket?other=1"))
+    }
+
     /// A mirrored error log carries its SDK/verto code when one is known: an embedded
     /// `code: NNNNN` wins verbatim, otherwise the SDK family base of the emitting path
     /// rides through (matching the TxError mapping).

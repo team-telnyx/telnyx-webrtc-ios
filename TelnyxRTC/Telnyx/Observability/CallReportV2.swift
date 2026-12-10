@@ -1885,6 +1885,9 @@ private final class NativeV2Owner {
     private let creationStartedAt: Double
     private var socketOpenedAt: Double?
     private var socketAttempt = 0.0
+    /// JS `socket.target.resumeVoiceSdkId`: the session identity the current socket
+    /// URL resumes (only set when the URL carries `voice_sdk_id`).
+    private var resumeVoiceSdkId: String?
     private var loginMethod: LoginMethod?
     private var loginStartedAt = ProcessInfo.processInfo.systemUptime
     private var ready = false
@@ -2467,17 +2470,26 @@ private final class NativeV2Owner {
     func socketStarted(url: String) {
         let timestamp = Self.timestamp()
         let observedAt = ProcessInfo.processInfo.systemUptime
+        let resume = Self.resumeVoiceSdkId(from: url)
         enqueue { done in
             self.socketUrl = url; self.socketStartedAt = observedAt; self.socketOpenedAt = nil
             if self.firstSocketStartedAt == nil { self.firstSocketStartedAt = observedAt }
             self.socketAttempt += 1; self.ready = false
+            self.resumeVoiceSdkId = resume
             self.observe(EventPayload.SocketConnectStarted(value: SocketConnectStartedPayload(
                 url: url, final_url: url, region: nil, rtc_ip: nil, rtc_port: nil,
                 use_canary_server: false, skip_last_voice_sdk_id: false, skip_trailing: false,
-                resume_voice_sdk_id: nil, is_reconnect: self.socketAttempt > 1,
+                resume_voice_sdk_id: resume, is_reconnect: self.socketAttempt > 1,
                 extra: self.sessionExtra(["attempt": self.socketAttempt, "online": self.onlineNow]))),
                 timestamp: timestamp, done: done)
         }
+    }
+
+    /// JS `socketConnectStarted` (session.ts): the resume routing identity is the
+    /// `voice_sdk_id` the socket URL carries when the SDK resumes a session.
+    static func resumeVoiceSdkId(from url: String) -> String? {
+        guard let components = URLComponents(string: url) else { return nil }
+        return components.queryItems?.first(where: { $0.name == "voice_sdk_id" })?.value
     }
     func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool, close: NativeV2SocketClose?) {
         let timestamp = Self.timestamp()
@@ -2543,7 +2555,7 @@ private final class NativeV2Owner {
                     self.observe(EventPayload.SocketConnected(value: SocketConnectedPayload(
                         url: self.socketUrl, final_url: self.socketUrl, region: nil, rtc_ip: nil, rtc_port: nil,
                         use_canary_server: false, skip_last_voice_sdk_id: false, skip_trailing: false,
-                        resume_voice_sdk_id: nil, connect_duration_ms: max(0, observedAt - self.socketStartedAt) * 1000,
+                        resume_voice_sdk_id: self.resumeVoiceSdkId, connect_duration_ms: max(0, observedAt - self.socketStartedAt) * 1000,
                         extra: self.sessionExtra(["attempt": self.socketAttempt]))), timestamp: timestamp, done: done)
                 }
         }
