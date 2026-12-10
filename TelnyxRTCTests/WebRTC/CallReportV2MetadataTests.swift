@@ -832,23 +832,23 @@ final class CallReportV2MetadataTests: XCTestCase {
     /// The resume identity is the `voice_sdk_id` the socket URL carries (the JS
     /// `socketConnectStarted` query read); a fresh-connect URL carries none.
     func testResumeVoiceSdkIdComesFromTheSocketURLQuery() {
-        XCTAssertEqual(NativeV2Owner.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket?voice_sdk_id=abc-123"), "abc-123")
-        XCTAssertNil(NativeV2Owner.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket"))
-        XCTAssertNil(NativeV2Owner.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket?other=1"))
+        XCTAssertEqual(NativeV2SocketFacts.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket?voice_sdk_id=abc-123"), "abc-123")
+        XCTAssertNil(NativeV2SocketFacts.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket"))
+        XCTAssertNil(NativeV2SocketFacts.resumeVoiceSdkId(from: "wss://rtc.telnyx.com/socket?other=1"))
     }
 
     /// A mirrored error log carries its SDK/verto code when one is known: an embedded
     /// `code: NNNNN` wins verbatim, otherwise the SDK family base of the emitting path
     /// rides through (matching the TxError mapping).
     func testMirroredErrorCodeFollowsTheSDKTaxonomy() {
-        XCTAssertEqual(NativeV2Owner.mirroredErrorCode("[TRICKLE-ICE] Peer:: ❌ Failed to add remote candidate: The remote description was invalid"),
+        XCTAssertEqual(NativeV2ErrorFacts.mirroredCode("[TRICKLE-ICE] Peer:: ❌ Failed to add remote candidate: The remote description was invalid"),
                        "44000")
-        XCTAssertEqual(NativeV2Owner.mirroredErrorCode("Call:: Error setting remote description: bad sdp"), "44000")
-        XCTAssertEqual(NativeV2Owner.mirroredErrorCode("Socket:: not connected..."), "45000")
-        XCTAssertEqual(NativeV2Owner.mirroredErrorCode("TxClient:: something failed (code: 46002)"), "46002")
-        XCTAssertNil(NativeV2Owner.mirroredErrorCode("TxClient:: gateway rejected (code: -32000)"))
-        XCTAssertNil(NativeV2Owner.mirroredErrorCode("TelnyxCallReportCollector: Not retrying (client error 429)"))
-        XCTAssertNil(NativeV2Owner.mirroredErrorCode("Failed to set audio session active: Error Domain=NSOSStatusErrorDomain Code=560559021"))
+        XCTAssertEqual(NativeV2ErrorFacts.mirroredCode("Call:: Error setting remote description: bad sdp"), "44000")
+        XCTAssertEqual(NativeV2ErrorFacts.mirroredCode("Socket:: not connected..."), "45000")
+        XCTAssertEqual(NativeV2ErrorFacts.mirroredCode("TxClient:: something failed (code: 46002)"), "46002")
+        XCTAssertNil(NativeV2ErrorFacts.mirroredCode("TxClient:: gateway rejected (code: -32000)"))
+        XCTAssertNil(NativeV2ErrorFacts.mirroredCode("TelnyxCallReportCollector: Not retrying (client error 429)"))
+        XCTAssertNil(NativeV2ErrorFacts.mirroredCode("Failed to set audio session active: Error Domain=NSOSStatusErrorDomain Code=560559021"))
     }
 
     /// The call_timings extras keep the first mark per field; later observations never
@@ -868,11 +868,11 @@ final class CallReportV2MetadataTests: XCTestCase {
                                         framesSent: 0, framesReceived: 0,
                                         sinceLastSentMs: nil, sinceLastReceivedMs: nil,
                                         attemptElapsedMs: 1234.5)
-        let extra = NativeV2Owner.socketFailedExtra(close: close, online: true)
+        let extra = NativeV2SocketFacts.failedExtra(close: close, online: true)
         XCTAssertEqual((extra["elapsed_ms"] as? NSNumber)?.doubleValue, 1234.5)
         XCTAssertEqual((extra["online"] as? NSNumber)?.boolValue, true)
         XCTAssertEqual((extra["was_clean"] as? NSNumber)?.boolValue, false)
-        let offline = NativeV2Owner.socketFailedExtra(close: nil, online: false)
+        let offline = NativeV2SocketFacts.failedExtra(close: nil, online: false)
         XCTAssertNil(offline["elapsed_ms"])
         XCTAssertEqual((offline["online"] as? NSNumber)?.boolValue, false)
         XCTAssertEqual((offline["was_clean"] as? NSNumber)?.boolValue, false)

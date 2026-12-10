@@ -1900,6 +1900,58 @@ extension NativeV2RtpFacts {
     }
 }
 
+/// The JS-parity facts the signaling socket carries at start/failure time, shaped for
+/// the `socket_connect_started`/`socket_connected` and `socket_failed` payloads.
+internal enum NativeV2SocketFacts {
+    /// JS `socketConnectStarted` (session.ts): the resume routing identity is the
+    /// `voice_sdk_id` the socket URL carries when the SDK resumes a session.
+    static func resumeVoiceSdkId(from url: String) -> String? {
+        guard let components = URLComponents(string: url) else { return nil }
+        return components.queryItems?.first(where: { $0.name == "voice_sdk_id" })?.value
+    }
+
+    /// JS `socketEnded` (session.ts) socket-failed extra: the attempt duration when
+    /// measured, the network fact, and the W3C clean fact (a socket that never opened
+    /// was never clean, like Android's parity).
+    static func failedExtra(close: NativeV2SocketClose?, online: Bool) -> [String: Any] {
+        var extra: [String: Any] = ["online": online]
+        if let elapsed = close?.attemptElapsedMs, elapsed.isFinite { extra["elapsed_ms"] = elapsed }
+        extra["was_clean"] = close?.wasClean ?? false
+        return extra
+    }
+}
+
+/// The SDK error-code facts the V2 `error` records carry, shared by the mirrored
+/// error-log path.
+internal enum NativeV2ErrorFacts {
+    /// The SDK error code a mirrored error log carries when one is known: an embedded
+    /// `code: NNNNN` (the SDK/verto 4xxxx call-control families) is reported verbatim,
+    /// otherwise the SDK family base of the emitting path rides through (Peer/Call
+    /// paths are call control, Socket paths the socket family), matching the `TxError`
+    /// mapping. `nil` when neither applies.
+    static func mirroredCode(_ message: String) -> String? {
+        if let match = embeddedCode(in: message) { return match }
+        if message.hasPrefix("Peer") || message.hasPrefix("Call::") { return "44000" }
+        if message.hasPrefix("Socket") { return "45000" }
+        return nil
+    }
+
+    /// The first `code: NNNNN` value in the message that falls into the SDK's 4xxxx
+    /// error-code families; server codes (-32000, HTTP 4xx) never qualify.
+    private static func embeddedCode(in message: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: "code\\s*[:=]\\s*(-?\\d+)\\b",
+            options: [.caseInsensitive]) else { return nil }
+        let range = NSRange(message.startIndex..., in: message)
+        for match in regex.matches(in: message, options: [], range: range) {
+            let nsRange = match.range(at: 1)
+            guard let swiftRange = Range(nsRange, in: message), let code = Int(String(message[swiftRange])),
+                (40000..<50000).contains(code) else { continue }
+            return String(code)
+        }
+        return nil
+    }
+}
+
 @available(iOS 13.0, *)
 private final class NativeV2Owner {
     let runtime: V2Runtime
@@ -2308,7 +2360,7 @@ private final class NativeV2Owner {
         enqueue { done in
             if fact.level == .error {
                 let error = ErrorInfo(name: "NativeSDKError", message: fact.message,
-                                      code: Self.mirroredErrorCode(fact.message),
+                                      code: NativeV2ErrorFacts.mirroredCode(fact.message),
                                       server_code: nil, server_message: nil, stack: nil)
                 self.observe(EventPayload.Error(value: ErrorPayload.Sdk(error: error, is_fatal: false, details: nil, extra: nil)),
                     call: call, timestamp: fact.timestamp) {
@@ -2320,36 +2372,6 @@ private final class NativeV2Owner {
             self.observe(EventPayload.Logs(value: TelnyxSharedModule.LogEntry(level: level, category: category,
                 message: fact.message, details: nil, extra: nil)), call: call, timestamp: fact.timestamp, done: done)
         }
-    }
-    /// The SDK error code a mirrored error log carries when one is known: an embedded
-    /// `code: NNNNN` (the SDK/verto 4xxxx call-control families) is reported verbatim,
-    /// otherwise the SDK family base of the emitting path rides through (Peer/Call
-    /// paths are call control, Socket paths the socket family), matching the `TxError`
-    /// mapping. `nil` when neither applies.
-    static func mirroredErrorCode(_ message: String) -> String? {
-        if let match = Self.embeddedErrorCode(in: message) { return match }
-        if message.hasPrefix("Peer") || message.hasPrefix("Call::") { return "44000" }
-        if message.hasPrefix("Socket") { return "45000" }
-        return nil
-    }
-
-    /// The first `code: NNNNN` value in the message that falls into the SDK's 4xxxx
-    /// error-code families; server codes (-32000, HTTP 4xx) never qualify.
-    private static func embeddedErrorCode(in message: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: "code\\s*[:=]\\s*(-?\\d+)\\b",
-            options: [.caseInsensitive]) else { return nil }
-        let range = NSRange(message.startIndex..., in: message)
-        for match in regex.matches(in: message, options: [], range: range) {
-            let first = rangeRangeOf(match, capture: 1, in: message).flatMap { Int($0) }
-            if let code = first, (40000..<50000).contains(code) { return String(code) }
-        }
-        return nil
-    }
-
-    private static func rangeRangeOf(_ match: NSTextCheckingResult, capture: Int, in text: String) -> String? {
-        let nsRange = match.range(at: capture)
-        guard let swiftRange = Range(nsRange, in: text) else { return nil }
-        return String(text[swiftRange])
     }
 
     /// The measured startup facts for this owner, read once from existing SDK context
@@ -2561,7 +2583,7 @@ private final class NativeV2Owner {
     func socketStarted(url: String) {
         let timestamp = Self.timestamp()
         let observedAt = ProcessInfo.processInfo.systemUptime
-        let resume = Self.resumeVoiceSdkId(from: url)
+        let resume = NativeV2SocketFacts.resumeVoiceSdkId(from: url)
         enqueue { done in
             self.socketUrl = url; self.socketStartedAt = observedAt; self.socketOpenedAt = nil
             if self.firstSocketStartedAt == nil { self.firstSocketStartedAt = observedAt }
@@ -2576,18 +2598,12 @@ private final class NativeV2Owner {
         }
     }
 
-    /// JS `socketConnectStarted` (session.ts): the resume routing identity is the
-    /// `voice_sdk_id` the socket URL carries when the SDK resumes a session.
-    static func resumeVoiceSdkId(from url: String) -> String? {
-        guard let components = URLComponents(string: url) else { return nil }
-        return components.queryItems?.first(where: { $0.name == "voice_sdk_id" })?.value
-    }
     func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool, close: NativeV2SocketClose?) {
         let timestamp = Self.timestamp()
         let observedAt = ProcessInfo.processInfo.systemUptime
         enqueue { done in
             if failed {
-                let failedExtra = Self.socketFailedExtra(close: close, online: self.onlineNow)
+                let failedExtra = NativeV2SocketFacts.failedExtra(close: close, online: self.onlineNow)
                 self.observeShared(EventPayload.SocketFailed(value: SocketFailedPayload(
                     error: CodedErrorInfo(name: "WebSocketError", message: "Signaling socket failed", code: "socket_error",
                         server_code: nil, server_message: nil, stack: nil),
@@ -2615,16 +2631,6 @@ private final class NativeV2Owner {
                     extra: NativeV2RawCallOptions.kotlinOptions(extra))), timestamp: timestamp, done: done)
             }
         }
-    }
-
-    /// JS `socketEnded` (session.ts) socket-failed extra: the attempt duration when
-    /// measured, the network fact, and the W3C clean fact (a socket that never opened
-    /// was never clean, like Android's parity).
-    static func socketFailedExtra(close: NativeV2SocketClose?, online: Bool) -> [String: Any] {
-        var extra: [String: Any] = ["online": online]
-        if let elapsed = close?.attemptElapsedMs, elapsed.isFinite { extra["elapsed_ms"] = elapsed }
-        extra["was_clean"] = close?.wasClean ?? false
-        return extra
     }
 
     /// JS `closedBy`: a client-requested teardown is `client`, a missing close code is
