@@ -619,15 +619,68 @@ final class CallReportV2MetadataTests: XCTestCase {
     }
 
     /// The sdk_created producer payload carries the exact creation duration, the SDK
-    /// instance id, and the same measured facts as `extra` (single nesting).
+    /// instance id, and the same measured facts as `extra` (single nesting), with the
+    /// JS media facts (`microphone_permission`, `camera_permission`, `devices`,
+    /// `rtp_capabilities`) merged beside the startup namespace.
     func testCreatedPayloadCarriesDurationInstanceAndStartupExtra() throws {
         let facts = startupFactsJSON()
-        let payload = NativeV2StartupPayloads.created(durationMs: 42.0, sdkInstanceId: "instance-id", facts: facts)
+        let payload = NativeV2StartupPayloads.created(durationMs: 42.0, sdkInstanceId: "instance-id", facts: facts,
+                                                      mediaFacts: ["microphone_permission": "granted",
+                                                                   "devices": []])
         XCTAssertEqual(payload["creation_duration_ms"] as? Double, 42.0)
         XCTAssertEqual(payload["sdk_instances"] as? [String], ["instance-id"])
         let extra = try XCTUnwrap(payload["extra"] as? [String: Any])
-        XCTAssertEqual(Set(extra.keys), Set(facts.keys))
-        XCTAssertNotNil(extra["startup"])
+        XCTAssertEqual(extra["startup"] as? [String: Any], facts["startup"] as? [String: Any])
+        XCTAssertEqual(extra["microphone_permission"] as? String, "granted")
+        XCTAssertEqual(extra["devices"] as? [Any], [])
+    }
+
+    /// The startup media facts keep the JS vocabulary: permission answers are
+    /// `granted`/`denied`/`prompt`, and the device rows keep the `device_id`/`kind`/
+    /// `label` shape with `audioinput`/`audiooutput` kinds, deduplicated by device id
+    /// and bounded.
+    func testStartupMediaPermissionAndDeviceRows() {
+        XCTAssertEqual(NativeV2StartupMedia.microphonePermission(.granted), "granted")
+        XCTAssertEqual(NativeV2StartupMedia.microphonePermission(.denied), "denied")
+        XCTAssertEqual(NativeV2StartupMedia.microphonePermission(.undetermined), "prompt")
+        XCTAssertEqual(NativeV2StartupMedia.cameraPermission(.authorized), "granted")
+        XCTAssertEqual(NativeV2StartupMedia.cameraPermission(.denied), "denied")
+        XCTAssertEqual(NativeV2StartupMedia.cameraPermission(.restricted), "denied")
+        XCTAssertEqual(NativeV2StartupMedia.cameraPermission(.notDetermined), "prompt")
+
+        let rows = NativeV2StartupMedia.deviceRows(
+            inputs: [("mic-id", "iPhone Microphone"), ("mic-id", "duplicate")],
+            outputs: [("speaker-id", "Receiver")])
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first.map { $0["device_id"] as? String }, "mic-id")
+        XCTAssertEqual(rows.first.map { $0["kind"] as? String }, "audioinput")
+        XCTAssertEqual(rows.first?.keys, Set(["device_id", "kind", "label"]))
+        XCTAssertEqual(rows.last.map { $0["kind"] as? String }, "audiooutput")
+    }
+
+    /// The `rtp_capabilities` rows keep the JS `RTCRtpCapabilities` shape: every
+    /// available direction carries `codecs` (mime_type, clock_rate, channels,
+    /// sdp_fmtp_line) and `header_extensions` URIs; a codec without a MIME type is
+    /// dropped and an all-failed read drops the whole object.
+    func testStartupMediaRtpCapabilityRows() throws {
+        let codec = NativeV2StartupMedia.codecRow(mime: "audio/opus", clock: 48000, channels: 2,
+                                                  parameters: ["minptime": "10"])
+        XCTAssertEqual(codec?["mime_type"] as? String, "audio/opus")
+        XCTAssertEqual(codec?["clock_rate"] as? Double, 48000)
+        XCTAssertEqual(codec?["channels"] as? Double, 2)
+        XCTAssertEqual(codec?["sdp_fmtp_line"] as? String, "minptime=10")
+        XCTAssertEqual(NativeV2StartupMedia.codecRow(mime: "", clock: nil, channels: nil, parameters: [:]), nil)
+
+        let direction = NativeV2StartupMedia.capabilityRows(codecs: [try XCTUnwrap(codec)],
+                                                            headerExtensions: ["urn:ietf:params:rtp-hdre:ssrc:audio-level"])
+        XCTAssertEqual(Set(try XCTUnwrap(direction).keys), Set(["codecs", "header_extensions"]))
+        XCTAssertEqual(direction["header_extensions"] as? [String], ["urn:ietf:params:rtp-hdre:ssrc:audio-level"])
+
+        let all = NativeV2StartupMedia.rtpCapabilities(audioSend: direction, audioReceive: nil,
+                                                       videoSend: nil, videoReceive: direction)
+        XCTAssertEqual(Set(try XCTUnwrap(all).keys), Set(["audio_send", "video_receive"]))
+        XCTAssertEqual(NativeV2StartupMedia.rtpCapabilities(audioSend: nil, audioReceive: nil,
+                                                            videoSend: nil, videoReceive: nil), nil)
     }
 
     /// Login semantics are preserved through the producer: any provided login value

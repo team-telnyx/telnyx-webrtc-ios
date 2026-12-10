@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import Network
 import WebRTC
+import AVFoundation
 #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
 import TelnyxSharedModule
 #endif
@@ -876,6 +877,136 @@ internal struct NativeV2StartupFacts: Equatable {
     }
 }
 
+/// JS `sdk_created.extra` media facts, measured once at SDK creation from the existing
+/// SDK/system context: the microphone and camera permission answer (JS vocabulary
+/// `granted`/`denied`/`prompt`, read - never requested), the audio devices in use
+/// (inputs from the available inventory, outputs from the current route) and the
+/// WebRTC RTP capabilities from the shared factory. Every failure means omission;
+/// nothing is requested, activated, or synthesized. Pure shaping helpers stay
+/// parameterized so the tests can pin the producer shape.
+internal enum NativeV2StartupMedia {
+    static let maxDevices = 32
+    static let maxCodecs = 48
+    static let maxHeaderExtensions = 32
+    static let maxText = 256
+
+    private static func clipped(_ value: String?) -> String? {
+        guard let value = value, !value.isEmpty else { return nil }
+        return String(value.prefix(maxText))
+    }
+
+    /// `AVAudioSession.RecordPermission` as the JS permission state.
+    static func microphonePermission(_ permission: AVAudioSession.RecordPermission) -> String? {
+        switch permission {
+        case .granted: return "granted"
+        case .denied: return "denied"
+        case .undetermined: return "prompt"
+        @unknown default: return nil
+        }
+    }
+
+    /// `AVCaptureDevice.authorizationStatus(for: .video)` as the JS permission state.
+    static func cameraPermission(_ status: AVAuthorizationStatus) -> String? {
+        switch status {
+        case .authorized: return "granted"
+        case .denied, .restricted: return "denied"
+        case .notDetermined: return "prompt"
+        @unknown default: return nil
+        }
+    }
+
+    /// JS `MediaDeviceInfo` shape: `device_id`, `kind` (`audioinput`/`audiooutput`)
+    /// and `label`, deduplicated by device id and bounded like Android.
+    static func deviceRows(inputs: [(id: String, label: String)],
+                           outputs: [(id: String, label: String)]) -> [[String: Any]] {
+        var rows: [[String: Any]] = []
+        var seen = Set<String>()
+        for (kind, entries) in [("audioinput", inputs), ("audiooutput", outputs)] {
+            for entry in entries where !entry.id.isEmpty {
+                guard !seen.contains(entry.id) else { continue }
+                guard rows.count < maxDevices else { return rows }
+                seen.insert(entry.id)
+                guard let deviceId = clipped(entry.id), let label = clipped(entry.label) else { continue }
+                rows.append(["device_id": deviceId, "kind": kind, "label": label])
+            }
+        }
+        return rows
+    }
+
+    /// JS `RTCRtpCapabilities.codec`: `mime_type`, `clock_rate`, `channels`, `sdp_fmtp_line`.
+    /// The row is omitted when the MIME type is missing or blank; finite numbers only.
+    static func codecRow(mime: String?, clock: Double?, channels: Double?,
+                         parameters: [String: String]) -> [String: Any]? {
+        guard let mime = clipped(mime) else { return nil }
+        var row: [String: Any] = ["mime_type": mime]
+        if let clock = clock, clock.isFinite { row["clock_rate"] = clock }
+        if let channels = channels, channels.isFinite { row["channels"] = channels }
+        let fmtp = parameters
+            .map { "\($0)=\($1)" }
+            .sorted()
+            .joined(separator: ";")
+        if let fmtp = clipped(fmtp) { row["sdp_fmtp_line"] = fmtp }
+        return row
+    }
+
+    /// One direction's capabilities: `codecs` and `header_extensions` (arrays even when
+    /// empty, mirroring the Android producer); absent only when the read failed.
+    static func capabilityRows(codecs: [[String: Any]], headerExtensions: [String]) -> [String: Any] {
+        ["codecs": codecs, "header_extensions": headerExtensions]
+    }
+
+    /// All four directions; the whole `rtp_capabilities` is omitted when none read.
+    static func rtpCapabilities(audioSend: [String: Any]?, audioReceive: [String: Any]?,
+                                videoSend: [String: Any]?, videoReceive: [String: Any]?) -> [String: Any]? {
+        var result: [String: Any] = [:]
+        result["audio_send"] = audioSend
+        result["audio_receive"] = audioReceive
+        result["video_send"] = videoSend
+        result["video_receive"] = videoReceive
+        return result.compactMapValues { $0 }.isEmpty ? nil : result
+    }
+
+    /// WebRTC adapter: one direction's capabilities as the JS rows.
+    static func capabilityRows(_ capabilities: RTCRtpCapabilities?) -> [String: Any]? {
+        guard let capabilities = capabilities else { return nil }
+        let codecs = capabilities.codecs.prefix(maxCodecs).compactMap { codec -> [String: Any]? in
+            codecRow(mime: codec.mimeType.isEmpty ? codec.name : codec.mimeType,
+                     clock: codec.clockRate?.doubleValue,
+                     channels: codec.numChannels?.doubleValue,
+                     parameters: codec.parameters)
+        }
+        let extensions = capabilities.headerExtensions.prefix(maxHeaderExtensions).compactMap { clipped($0.uri) }
+        return capabilityRows(codecs: codecs, headerExtensions: extensions)
+    }
+
+    /// The live media facts read from the SDK and system context. The microphone and
+    /// camera permissions are read (never requested); the devices come from the audio
+    /// session; the RTP capabilities from the shared WebRTC factory.
+    static func facts() -> [String: Any] {
+        var facts: [String: Any] = [:]
+        if let microphone = microphonePermission(AVAudioSession.sharedInstance().recordPermission) {
+            facts["microphone_permission"] = microphone
+        }
+        if let camera = cameraPermission(AVCaptureDevice.authorizationStatus(for: .video)) {
+            facts["camera_permission"] = camera
+        }
+        let session = AVAudioSession.sharedInstance()
+        let inputs: [(id: String, label: String)] = (session.availableInputs ?? [])
+            .map { ($0.uid, $0.portName) }
+        let outputs: [(id: String, label: String)] = session.currentRoute.outputs
+            .map { ($0.uid, $0.portName) }
+        let devices = deviceRows(inputs: inputs, outputs: outputs)
+        if !devices.isEmpty { facts["devices"] = devices }
+        let factory = Peer.factory
+        let rtp = rtpCapabilities(audioSend: capabilityRows(factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindAudio)),
+                                  audioReceive: capabilityRows(factory.rtpReceiverCapabilities(forKind: kRTCMediaStreamTrackKindAudio)),
+                                  videoSend: capabilityRows(factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindVideo)),
+                                  videoReceive: capabilityRows(factory.rtpReceiverCapabilities(forKind: kRTCMediaStreamTrackKindVideo)))
+        if let rtp = rtp { facts["rtp_capabilities"] = rtp }
+        return facts
+    }
+}
+
 /// Bounded, change-deduped observation of the native RTCStatisticsReport playout
 /// surface. Reports only allowlisted stat-family presence and the presence/type (never
 /// values) of media-playout members, especially the kind/mediaType qualification. A
@@ -1040,12 +1171,15 @@ internal enum NativeV2StartupPayloads {
         return startupPayload(options: options, facts: facts)
     }
 
-    static func created(durationMs: Double, sdkInstanceId: String, facts: [String: Any]) -> [String: Any] {
+    static func created(durationMs: Double, sdkInstanceId: String, facts: [String: Any],
+                        mediaFacts: [String: Any] = [:]) -> [String: Any] {
         let payload: [String: Any] = [
             "creation_duration_ms": durationMs,
             "sdk_instances": [sdkInstanceId],
         ]
-        return withExtra(payload, facts: facts)
+        var extra = facts
+        for (key, value) in mediaFacts where extra[key] == nil { extra[key] = value }
+        return withExtra(payload, facts: extra)
     }
 
     private static func startupPayload(options: [String: Any], facts: [String: Any]) -> [String: Any] {
@@ -1990,8 +2124,9 @@ private final class NativeV2Owner {
     }
     func created(durationMs: Double, sdkId: String) {
         let facts = startupFactsJSON()
+        let mediaFacts = NativeV2StartupMedia.facts()
         let timestamp = Self.timestamp()
-        let payload = NativeV2StartupPayloads.created(durationMs: durationMs, sdkInstanceId: sdkId, facts: facts)
+        let payload = NativeV2StartupPayloads.created(durationMs: durationMs, sdkInstanceId: sdkId, facts: facts, mediaFacts: mediaFacts)
         guard let event = NativeV2Owner.startupEvent(payload, factory: { try AppleV2Values.shared.sdkCreated(json: $0) }) else { return }
         enqueue { done in self.observe(event, timestamp: timestamp, done: done) }
     }
