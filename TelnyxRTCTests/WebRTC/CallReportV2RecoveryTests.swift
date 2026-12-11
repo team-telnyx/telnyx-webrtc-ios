@@ -294,3 +294,209 @@ final class CallReportV2RecoveryTests: XCTestCase {
     }
     #endif
 }
+
+/// OVN-IOS-9: recovery warnings 36003/36004 follow JS 2264df45 SignalingHealthMonitor:
+/// one 36004 per ICE restart (also after a probe proved stale signaling healthy, JS
+/// `_resolveProbe`), the JS reason texts, and the JS `source` values.
+final class SignalingHealthMonitorWarningTests: XCTestCase {
+    private final class WarningLog {
+        private let lock = NSLock()
+        private var items: [SignalingHealthMonitor.RecoveryWarning] = []
+        func append(_ warning: SignalingHealthMonitor.RecoveryWarning) { lock.lock(); items.append(warning); lock.unlock() }
+        var all: [SignalingHealthMonitor.RecoveryWarning] { lock.lock(); defer { lock.unlock() }; return items }
+        var media: [String] { all.compactMap { if case .mediaRecoveryRequired(let reason) = $0 { return reason }; return nil } }
+        var signaling: [(reason: String, source: String)] {
+            all.compactMap { if case .signalingRecoveryRequired(let reason, let source) = $0 { return (reason, source) }; return nil }
+        }
+    }
+
+    func testFreshSignalingIceFailureRaisesJSMediaReason() {
+        let call = makeCall()
+        let log = WarningLog()
+        let restarted = expectation(description: "ICE restart")
+        let monitor = SignalingHealthMonitor(
+            isSignalingAvailable: { true },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in restarted.fulfill() },
+            requestReattach: { _ in XCTFail("no reattach") },
+            onWarning: { _, warning in log.append(warning) }
+        )
+        monitor.iceConnectionStateDidChange(call, state: .failed)
+        wait(for: [restarted], timeout: 2)
+        XCTAssertEqual(log.media, ["Peer connection failure (ice_failed)"])
+        XCTAssertTrue(log.signaling.isEmpty)
+    }
+
+    func testHealthyProbeAfterStaleSignalingRaisesMediaRecoveryWarning() {
+        let call = makeCall()
+        let log = WarningLog()
+        let probed = expectation(description: "probe sent")
+        let restarted = expectation(description: "ICE restart after the matching probe response")
+        let monitor = SignalingHealthMonitor(
+            signalingProbeTimeout: 2,
+            recentInboundActivityThreshold: 0.01,
+            isSignalingAvailable: { true },
+            sendSignalingProbe: { probed.fulfill(); return "probe-1" },
+            startIceRestart: { _ in restarted.fulfill() },
+            requestReattach: { _ in XCTFail("no reattach") },
+            onWarning: { _, warning in log.append(warning) }
+        )
+        waitPast(0.03)
+        monitor.peerConnectionStateDidChange(call, state: .failed)
+        wait(for: [probed], timeout: 2)
+        XCTAssertTrue(log.all.isEmpty, "no warning while the probe is pending (JS defers the media recovery)")
+        monitor.signalingMessageReceived(response(id: "probe-1"))
+        wait(for: [restarted], timeout: 2)
+        XCTAssertEqual(log.media, ["Peer connection failure (connection_failed)"])
+        XCTAssertTrue(log.signaling.isEmpty)
+    }
+
+    func testProbeTimeoutRaisesProbeSourcedSignalingWarning() {
+        let call = makeCall()
+        let log = WarningLog()
+        let reattached = expectation(description: "reattach after probe timeout")
+        let monitor = SignalingHealthMonitor(
+            signalingProbeTimeout: 0.02,
+            recentInboundActivityThreshold: 0.01,
+            staleInboundActivityThreshold: 0.01,
+            isSignalingAvailable: { true },
+            sendSignalingProbe: { "probe-1" },
+            startIceRestart: { _ in XCTFail("no ICE restart") },
+            requestReattach: { _ in reattached.fulfill() },
+            onWarning: { _, warning in log.append(warning) }
+        )
+        waitPast(0.03)
+        monitor.iceConnectionStateDidChange(call, state: .failed)
+        wait(for: [reattached], timeout: 2)
+        XCTAssertTrue(log.media.isEmpty)
+        XCTAssertEqual(log.signaling.map { $0.source }, ["probe"])
+        XCTAssertEqual(log.signaling.first?.reason, "Signaling health probe timed out: no inbound WS activity after probe")
+    }
+
+    func testPeerFailureWithSignalingDownRaisesPeerFailureSource() {
+        let call = makeCall()
+        let log = WarningLog()
+        let reattached = expectation(description: "reattach")
+        let monitor = SignalingHealthMonitor(
+            isSignalingAvailable: { false },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in XCTFail("no ICE restart") },
+            requestReattach: { _ in reattached.fulfill() },
+            onWarning: { _, warning in log.append(warning) }
+        )
+        monitor.peerConnectionStateDidChange(call, state: .failed)
+        wait(for: [reattached], timeout: 2)
+        XCTAssertEqual(log.signaling.count, 1)
+        XCTAssertEqual(log.signaling.first?.reason, "Peer failure detected (connection_failed) while signaling is unhealthy")
+        XCTAssertEqual(log.signaling.first?.source, "peer_failure")
+    }
+
+    func testIceRestartRequestFailureNamesTheCall() {
+        let call = makeCall()
+        let log = WarningLog()
+        let restarted = expectation(description: "ICE restart")
+        let reattached = expectation(description: "reattach")
+        let monitor = SignalingHealthMonitor(
+            isSignalingAvailable: { true },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in restarted.fulfill() },
+            requestReattach: { _ in reattached.fulfill() },
+            onWarning: { _, warning in log.append(warning) }
+        )
+        monitor.peerConnectionStateDidChange(call, state: .failed)
+        wait(for: [restarted], timeout: 2)
+        monitor.iceRestartRequestDidFail(for: call, error: NSError(domain: "test", code: 1))
+        wait(for: [reattached], timeout: 2)
+        XCTAssertEqual(log.media, ["Peer connection failure (connection_failed)"])
+        XCTAssertEqual(log.signaling.first?.reason,
+                       "ICE restart failed for call \(call.signalingCallId.uuidString.lowercased())")
+        XCTAssertEqual(log.signaling.first?.source, "peer_failure")
+    }
+
+    func testIceRestartTimeoutIsARequestTimeout() {
+        let call = makeCall()
+        let log = WarningLog()
+        let reattached = expectation(description: "reattach")
+        let monitor = SignalingHealthMonitor(
+            iceRestartTimeout: 0.02,
+            isSignalingAvailable: { true },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in },
+            requestReattach: { _ in reattached.fulfill() },
+            onWarning: { _, warning in log.append(warning) }
+        )
+        monitor.iceConnectionStateDidChange(call, state: .failed)
+        wait(for: [reattached], timeout: 2)
+        XCTAssertEqual(log.signaling.first?.source, "request")
+        XCTAssertEqual(log.signaling.first?.reason,
+                       "Critical signaling request timed out (method=telnyx_rtc.modify, timeout=20ms)")
+    }
+
+    func testNoInboundRtpAfterRestartIsANoRtpRecovery() {
+        let call = makeCall()
+        let log = WarningLog()
+        let restarted = expectation(description: "ICE restart")
+        let reattached = expectation(description: "reattach")
+        let monitor = SignalingHealthMonitor(
+            postIceRestartMediaTimeout: 0.02,
+            isSignalingAvailable: { true },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in restarted.fulfill() },
+            requestReattach: { _ in reattached.fulfill() },
+            onWarning: { _, warning in log.append(warning) }
+        )
+        monitor.peerConnectionStateDidChange(call, state: .failed)
+        wait(for: [restarted], timeout: 2)
+        monitor.iceRestartDidComplete(for: call)
+        wait(for: [reattached], timeout: 2)
+        XCTAssertEqual(log.signaling.first?.source, "no_rtp")
+        XCTAssertEqual(log.signaling.first?.reason, "No RTP inbound 20ms after ICE restart")
+    }
+
+    func testSocketDownDuringActiveCallRaisesNoWarning() {
+        let call = makeCall()
+        let log = WarningLog()
+        let reattached = expectation(description: "reattach")
+        reattached.assertForOverFulfill = false
+        let monitor = SignalingHealthMonitor(
+            signalingHealthCheckInterval: 0.01,
+            isSignalingAvailable: { false },
+            sendSignalingProbe: { "probe-id" },
+            startIceRestart: { _ in XCTFail("no ICE restart") },
+            requestReattach: { _ in reattached.fulfill() },
+            onWarning: { _, warning in log.append(warning) }
+        )
+        monitor.callStateDidChange(call)
+        wait(for: [reattached], timeout: 2)
+        XCTAssertTrue(log.all.isEmpty, "JS _check() raises no warning while the socket is down")
+    }
+
+    private func waitPast(_ seconds: TimeInterval) {
+        let passed = expectation(description: "time passes")
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { passed.fulfill() }
+        wait(for: [passed], timeout: 2)
+    }
+
+    private func response(id: String) -> Message {
+        Message().decode(message: "{\"jsonrpc\":\"2.0\",\"id\":\"\(id)\",\"result\":{}}")!
+    }
+
+    private func makeCall() -> Call {
+        let call = Call(
+            callId: UUID(),
+            remoteSdp: "",
+            sessionId: "test-session",
+            socket: Socket(),
+            delegate: delegate,
+            iceServers: []
+        )
+        call.callState = .ACTIVE
+        return call
+    }
+
+    private let delegate = WarningTestsCallDelegate()
+}
+
+private final class WarningTestsCallDelegate: CallProtocol {
+    func callStateUpdated(call: Call) {}
+}

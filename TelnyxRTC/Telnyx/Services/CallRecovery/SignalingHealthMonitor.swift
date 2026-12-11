@@ -26,6 +26,21 @@ internal final class SignalingHealthMonitor {
             case .signalingRecoveryRequired(_, let source): return source
             }
         }
+
+        /// JS 2264df45 `onPeerFailure` evidence: `ice_failed` / `connection_failed`.
+        /// The sustained-disconnection fallback is iOS-only and keeps its own word.
+        static func peerFailureEvidence(_ trigger: String) -> String {
+            switch trigger {
+            case "peer_connection_failed": return "connection_failed"
+            case "peer_connection_disconnected": return "connection_disconnected"
+            default: return trigger
+            }
+        }
+
+        /// JS `_triggerIceRestart(callId, mediaReason)` from `onPeerFailure`.
+        static func mediaRecovery(trigger: String) -> RecoveryWarning {
+            .mediaRecoveryRequired(reason: "Peer connection failure (\(peerFailureEvidence(trigger)))")
+        }
     }
 
     /// Serializes recovery transitions and timer callbacks independently of the
@@ -41,7 +56,9 @@ internal final class SignalingHealthMonitor {
     }
 
     private enum SignalingProbePurpose {
-        case mediaRecovery
+        /// Carries the held peer failure, like JS `_pendingMediaRecovery`, so the
+        /// ICE restart that follows a healthy probe raises its 36004 warning.
+        case mediaRecovery(trigger: String)
         case healthCheck
     }
 
@@ -168,9 +185,11 @@ internal final class SignalingHealthMonitor {
             self.cancelSignalingProbeTimeout()
             self.recoveryMode = .idle
             switch purpose {
-            case .mediaRecovery:
+            case .mediaRecovery(let trigger):
                 guard let call = self.recoveringCall else { return }
-                self.startIceRestartRecovery(for: call)
+                // JS `_resolveProbe`: the pending media recovery becomes an ICE
+                // restart with its original reason (36004).
+                self.startIceRestartRecovery(for: call, trigger: trigger)
             case .healthCheck:
                 self.recoveringCall = nil
             }
@@ -199,7 +218,9 @@ internal final class SignalingHealthMonitor {
         executeOnQueue { [weak self] in
             guard let self = self, self.recoveryMode == .iceRestarting, self.recoveringCall === call else { return }
             Logger.log.e(message: "[CALL-RECOVERY] ICE restart failed: \(error.localizedDescription)")
-            self.beginReattach(reason: "restart_failed")
+            self.beginReattach(.signalingRecoveryRequired(
+                reason: "ICE restart failed for call \(call.signalingCallId.uuidString.lowercased())",
+                source: "peer_failure"))
         }
     }
 
@@ -251,13 +272,16 @@ internal final class SignalingHealthMonitor {
         shouldEvaluateRelayFallback = true
         if !isSignalingAvailable() {
             Logger.log.w(message: "[CALL-RECOVERY] \(trigger) with signaling unavailable; starting reconnect/reattach")
-            beginReattach(reason: "signaling_unavailable")
+            let evidence = RecoveryWarning.peerFailureEvidence(trigger)
+            beginReattach(.signalingRecoveryRequired(
+                reason: "Peer failure detected (\(evidence)) while signaling is unhealthy",
+                source: "peer_failure"))
         } else if hasRecentSignalingActivity() {
             Logger.log.w(message: "[CALL-RECOVERY] \(trigger) with signaling available; starting ICE restart")
             startIceRestartRecovery(for: call, trigger: trigger)
         } else {
             Logger.log.w(message: "[CALL-RECOVERY] \(trigger) with stale signaling; probing before ICE restart")
-            startSignalingProbe(for: call, purpose: .mediaRecovery)
+            startSignalingProbe(for: call, purpose: .mediaRecovery(trigger: trigger))
         }
     }
 
@@ -272,9 +296,9 @@ internal final class SignalingHealthMonitor {
         iceRestartStartedAt = Date()
         startIceRestartTimeout(for: call)
         // JS parity (VSDK-393): media-only recovery underway (signaling healthy,
-        // ICE restart requested). The probe-succeeded path keeps its own course.
+        // ICE restart requested), whether signaling was fresh or a probe proved it.
         if let trigger = trigger {
-            emit(call, .mediaRecoveryRequired(reason: trigger))
+            emit(call, .mediaRecovery(trigger: trigger))
         }
         startIceRestart(call)
     }
@@ -282,7 +306,8 @@ internal final class SignalingHealthMonitor {
     private func startSignalingProbe(for call: Call, purpose: SignalingProbePurpose) {
         guard let probeId = sendSignalingProbe() else {
             Logger.log.e(message: "[CALL-RECOVERY] Unable to send signaling health probe")
-            beginReattach(reason: "probe_send_failed")
+            beginReattach(.signalingRecoveryRequired(
+                reason: "Signaling health probe could not be sent", source: "probe"))
             return
         }
 
@@ -296,7 +321,7 @@ internal final class SignalingHealthMonitor {
                   self.recoveryMode == .probing,
                   self.recoveringCall === call else { return }
             Logger.log.e(message: "[CALL-RECOVERY] Signaling health probe timed out after \(self.signalingProbeTimeout)s")
-            self.beginReattach(reason: "probe_timeout")
+            self.beginReattach(self.probeTimeoutWarning())
         }
         signalingProbeTimeoutWorkItem = workItem
         queue.asyncAfter(deadline: .now() + signalingProbeTimeout, execute: workItem)
@@ -387,7 +412,9 @@ internal final class SignalingHealthMonitor {
             Logger.log.w(message: "[CALL-RECOVERY] Signaling socket is unavailable during an active call")
             recoveringCall = call
             shouldEvaluateRelayFallback = false
-            beginReattach(reason: "active_call_signaling_unavailable")
+            // JS `_check()` returns while the socket is down and raises no
+            // warning; the socket's own close/reconnect path reports it.
+            beginReattach(nil)
             return
         }
 
@@ -417,7 +444,11 @@ internal final class SignalingHealthMonitor {
                   self.recoveryMode == .iceRestarting,
                   self.recoveringCall === call else { return }
             Logger.log.e(message: "[CALL-RECOVERY] ICE restart timed out after \(self.iceRestartTimeout)s")
-            self.beginReattach(reason: "restart_timeout")
+            // JS: the ICE restart modify times out as a critical request.
+            let timeoutMs = Int((self.iceRestartTimeout * 1000).rounded())
+            self.beginReattach(.signalingRecoveryRequired(
+                reason: "Critical signaling request timed out (method=telnyx_rtc.modify, timeout=\(timeoutMs)ms)",
+                source: "request"))
         }
         iceRestartTimeoutWorkItem = workItem
         queue.asyncAfter(deadline: .now() + iceRestartTimeout, execute: workItem)
@@ -431,19 +462,31 @@ internal final class SignalingHealthMonitor {
                   self.recoveryMode == .verifyingMedia,
                   self.recoveringCall === call else { return }
             Logger.log.e(message: "[CALL-RECOVERY] ICE restart did not restore inbound RTP after \(self.postIceRestartMediaTimeout)s; reattaching")
-            self.beginReattach(reason: "media_verify_timeout")
+            let timeoutMs = Int((self.postIceRestartMediaTimeout * 1000).rounded())
+            self.beginReattach(.signalingRecoveryRequired(
+                reason: "No RTP inbound \(timeoutMs)ms after ICE restart", source: "no_rtp"))
         }
         mediaVerificationTimeoutWorkItem = workItem
         queue.asyncAfter(deadline: .now() + postIceRestartMediaTimeout, execute: workItem)
     }
 
-    /// JS parity (VSDK-393): signaling is unhealthy, socket-level recovery is being
-    /// forced. The `reason` is the escalation trigger; the `source` is `probe` when the
-    /// probe timed out, `peer_failure` otherwise.
-    private func beginReattach(reason: String) {
-        let warning = RecoveryWarning.signalingRecoveryRequired(reason: reason,
-                                                                 source: reason.hasPrefix("probe") ? "probe" : "peer_failure")
-        emit(recoveringCall, warning)
+    /// JS `_check()` probe-timeout reasons: which direction went stale.
+    private func probeTimeoutWarning() -> RecoveryWarning {
+        let inboundIsStale = Date().timeIntervalSince(lastInboundSignalingActivity) >= staleInboundActivityThreshold
+        return .signalingRecoveryRequired(
+            reason: inboundIsStale
+                ? "Signaling health probe timed out: no inbound WS activity after probe"
+                : "Signaling health probe timed out: inbound WS activity is flowing but no outbound request is being answered",
+            source: "probe")
+    }
+
+    /// JS parity (VSDK-393, `_triggerSignalingRecovery`): signaling is unhealthy and
+    /// socket-level recovery is being forced. `warning` carries the JS reason text and
+    /// source (`probe`, `request`, `peer_failure`, `no_rtp`); nil raises none.
+    private func beginReattach(_ warning: RecoveryWarning?) {
+        if let warning = warning {
+            emit(recoveringCall, warning)
+        }
         recoveringCall?.setCallReportMediaVerificationSamplingEnabled(false)
         cancelRecoveryTimeouts()
         recoveryMode = .reattaching
