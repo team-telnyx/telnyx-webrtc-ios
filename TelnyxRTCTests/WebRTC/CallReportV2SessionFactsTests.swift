@@ -89,6 +89,17 @@ final class CallReportV2SessionFactsTests: XCTestCase {
         let errors = events.filter { $0["name"] as? String == "error" }
         XCTAssertFalse(errors.isEmpty)
         XCTAssertTrue(errors.allSatisfy { callId(of: $0) == "live-call" })
+        // JS SignalingHealthMonitor: exactly one NETWORK_OFFLINE per offline edge (the
+        // repeated noConnection is no edge), stage socket, non-fatal, after network_changed.
+        let offline = errors.filter { errorCode(of: $0) == "48001" }
+        XCTAssertEqual(offline.count, 1)
+        let offlinePayload = offline.first?["payload"] as? [String: Any]
+        XCTAssertEqual(offlinePayload?["stage"] as? String, "socket")
+        XCTAssertEqual((offlinePayload?["is_fatal"] as? NSNumber)?.boolValue, false)
+        XCTAssertEqual((offlinePayload?["error"] as? [String: Any])?["name"] as? String, "NETWORK_OFFLINE")
+        let names = events.compactMap { $0["name"] as? String }
+        let offlineAt = events.firstIndex { errorCode(of: $0) == "48001" } ?? -1
+        XCTAssertEqual(offlineAt > 0 ? names[offlineAt - 1] : nil, "network_changed")
 
         for name in ["socket_closed", "socket_failed"] {
             let event = events.first { $0["name"] as? String == name }
@@ -96,6 +107,86 @@ final class CallReportV2SessionFactsTests: XCTestCase {
             XCTAssertEqual(callId(of: event ?? [:]), "live-call")
         }
         _ = call
+    }
+
+    /// A reconnect while a call is live (net-loss recovery): every session lifecycle fact JS stamps
+    /// with the active call (socket_connect_started/connected, login_*, gateway_*, client_ready,
+    /// session_timings, device changes) carries that call's id; before the call they stay call-less.
+    @available(iOS 13.0, *)
+    func testReconnectSessionFactsDuringACallCarryTheActiveCallId() {
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
+        let report = makeCaptureOnlyReport()
+        func connect(_ cycle: Int) {
+            report.socketStarted(url: URL(string: "wss://loopback.invalid/\(cycle)")!)
+            report.opened()
+            report.signaling("{\"id\":\"login-\(cycle)\",\"method\":\"login\",\"params\":{\"login\":\"probe\",\"passwd\":\"pw\"}}",
+                             outbound: true)
+            report.signaling("{\"id\":\"login-\(cycle)\",\"result\":{\"sessid\":\"session-\(cycle)\"}}", outbound: false)
+            report.gatewayCheckStarted(id: "gw-\(cycle)")
+            report.gatewayCheckResult(.REGED, id: "gw-\(cycle)", params: ["state": "REGED"])
+            report.gateway(.REGED)
+            report.ready()
+        }
+        connect(1)
+        let call = report.begin(id: "live-call", outbound: true, reattach: false, trickleIce: true,
+                                forceRelay: false, iceServerCount: 1)
+        report.socketClosed(code: 1006, local: false, reconnect: true)
+        connect(2)
+        report.inputDevice(id: "mic-2", label: "Headset Microphone")
+        report.outputDevice(id: "out-2", label: "Headphones")
+        let events = waitForFrames(report)
+
+        let lifecycle = ["socket_connect_started", "socket_connected", "login_started", "login_succeeded",
+                         "gateway_check_started", "gateway_check_succeeded", "gateway_state", "client_ready",
+                         "session_timings",
+        ]
+        for name in lifecycle {
+            let stamps = events.filter { $0["name"] as? String == name }.map { callId(of: $0) }
+            XCTAssertEqual(stamps, [nil, "live-call"],
+                           "\(name): call-less before the call, stamped with the live call on the reconnect")
+        }
+        // Only the devices this test selects: the simulator's own route facts may also land.
+        for (name, id) in [("input_device_changed", "mic-2"), ("output_device_changed", "out-2")] {
+            let stamps = events.filter {
+                $0["name"] as? String == name
+                    && (($0["payload"] as? [String: Any])?["device"] as? [String: Any])?["id"] as? String == id
+            }.map { callId(of: $0) }
+            XCTAssertFalse(stamps.isEmpty, "\(name) must be captured")
+            XCTAssertTrue(stamps.allSatisfy { $0 == "live-call" }, "\(name) during the call carries its id")
+        }
+        _ = call
+    }
+
+    /// The coded socket-stage errors (JS 45002/45003 `telnyx.error`) ride the live call with
+    /// stage socket; only the reconnection give-up is fatal.
+    @available(iOS 13.0, *)
+    func testSocketStageErrorsAreCodedAndStampedWithTheLiveCall() {
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
+        let report = makeCaptureOnlyReport()
+        let call = report.begin(id: "live-call", outbound: true, reattach: false, trickleIce: true,
+                                forceRelay: false, iceServerCount: 1)
+        report.socketError(.websocketError)
+        report.socketError(.reconnectionExhausted)
+        let events = waitForFrames(report)
+        let errors = events.filter { $0["name"] as? String == "error" }
+        XCTAssertEqual(errors.map { errorCode(of: $0) }, ["45002", "45003"])
+        for event in errors {
+            let payload = event["payload"] as? [String: Any]
+            XCTAssertEqual(payload?["stage"] as? String, "socket")
+            XCTAssertEqual(callId(of: event), "live-call")
+        }
+        let fatal = errors.map { (($0["payload"] as? [String: Any])?["is_fatal"] as? NSNumber)?.boolValue }
+        XCTAssertEqual(fatal, [false, true])
+        XCTAssertEqual(((errors.first?["payload"] as? [String: Any])?["error"] as? [String: Any])?["name"] as? String,
+                       "WEBSOCKET_ERROR")
+        _ = call
+    }
+
+    private func errorCode(of event: [String: Any]) -> String? {
+        guard event["name"] as? String == "error" else { return nil }
+        return ((event["payload"] as? [String: Any])?["error"] as? [String: Any])?["code"] as? String
     }
 
     @available(iOS 13.0, *)

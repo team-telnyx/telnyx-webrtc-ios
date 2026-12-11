@@ -267,6 +267,9 @@ extension Socket : WebSocketDelegate {
             break
             
         case .error(let error):
+            // JS Connection.ts onerror: every socket error raises WEBSOCKET_ERROR (45002,
+            // non-fatal) next to the close facts.
+            callReportV2?.socketError(.websocketError)
             callReportV2?.socketClosed(code: nil, local: false,
                 reconnect: shouldFallbackToAuto(signalingServer: signalingServer), failed: true,
                 close: socketClose(reason: nil, wasClean: false))

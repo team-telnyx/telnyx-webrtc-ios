@@ -223,6 +223,28 @@ final class CallReportV2MediaPermissionTests: XCTestCase {
         XCTAssertEqual(granted(payload), true)
     }
 
+    /// TxClient builds the ATTACH call (whose init already begins the reattach segment with
+    /// the attach's options) and then calls acceptReAttach: one reattach = one call_started.
+    @available(iOS 13.0, *)
+    func testAttachConstructedCallEmitsOneReattachCallStarted() throws {
+        configureCapture()
+        let callId = UUID()
+        let call = Call(callId: callId, remoteSdp: "v=0", sessionId: "session-1", socket: socket,
+                        delegate: client, iceServers: [], isAttach: true,
+                        telemetryCallOptions: ["callerName": "Probe", "customHeaders": ["X-Probe": "1"]])
+        client.calls[callId] = call
+        CallMicrophonePermission.setTestingProbe(.granted)
+
+        call.acceptReAttach(peer: nil)
+        let events = waitForFrames(report)
+
+        let started = events.filter { $0["name"] as? String == "call_started" }
+        XCTAssertEqual(started.count, 1, "the ATTACH init and acceptReAttach share one reattach segment")
+        let options = (started.first?["payload"] as? [String: Any])?["options"] as? [String: Any]
+        XCTAssertEqual((options?["is_reattach"] as? NSNumber)?.boolValue, true)
+        XCTAssertEqual(permissionEvents(in: events).count, 1, "the reattach attempt still records media_permission")
+    }
+
     // MARK: - E5: denial is recorded and the call ends failed
 
     @available(iOS 13.0, *)

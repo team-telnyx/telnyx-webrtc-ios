@@ -377,6 +377,15 @@ internal final class CallReportV2 {
         }
         #endif
     }
+    /// A coded socket-stage `error` (45002/45003/48001) recorded on the report only,
+    /// fanned out to every live call (call-less when none is live).
+    func socketError(_ code: NativeV2SocketErrorCode) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) {
+            (owner as? NativeV2Owner)?.socketError(code)
+        }
+        #endif
+    }
     func nativeFact(_ fact: String, fields: [String: Any] = [:], timestamp: String? = nil) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) {
@@ -1331,6 +1340,43 @@ internal struct NativeV2SocketClose {
     let attemptElapsedMs: Double?
 }
 
+/// The coded socket-stage errors JS raises as `telnyx.error` around a network loss
+/// (`errors.ts` 450xx/48001; Android `TelnyxErrorRegistry`): recorded as `error`
+/// events with stage `socket` and stamped with every live call. iOS records them
+/// only; the app-facing error flow is unchanged.
+internal enum NativeV2SocketErrorCode: Equatable {
+    /// 45002: the established signaling socket errored (JS `Connection.ts` onerror).
+    case websocketError
+    /// 45003: automatic reconnection gave up (JS `BaseSession` / Android give-up).
+    case reconnectionExhausted
+    /// 48001: the device went offline (JS `SignalingHealthMonitor` `offline`).
+    case networkOffline
+
+    var code: String {
+        switch self {
+        case .websocketError: return "45002"
+        case .reconnectionExhausted: return "45003"
+        case .networkOffline: return "48001"
+        }
+    }
+    var name: String {
+        switch self {
+        case .websocketError: return "WEBSOCKET_ERROR"
+        case .reconnectionExhausted: return "RECONNECTION_EXHAUSTED"
+        case .networkOffline: return "NETWORK_OFFLINE"
+        }
+    }
+    var message: String {
+        switch self {
+        case .websocketError: return "Connection to server lost"
+        case .reconnectionExhausted: return "Unable to reconnect to server"
+        case .networkOffline: return "Device is offline"
+        }
+    }
+    /// JS `errors.ts` `fatal`: only the reconnection give-up is terminal.
+    var isFatal: Bool { self == .reconnectionExhausted }
+}
+
 internal enum NativeV2RawCallOptions {
     /// The credential-ish keys JS redacts at any depth (`isSecretKey`).
     private static let secretKeys: Set<String> = ["password", "passwd", "token", "login_token", "telemetry_token",
@@ -1861,12 +1907,35 @@ enum NativeV2RtpFacts {
         for (side, key) in [("local", "localCertificateId"), ("remote", "remoteCertificateId")] {
             extra["\(side)_certificate_algorithm"] = (transport?[key] as? String).flatMap { rows[$0]?["fingerprintAlgorithm"] as? String }
         }
+        if extra["remote_certificate_algorithm"] == nil {
+            let dtlsState = transport?["dtlsState"] as? String
+            extra["remote_certificate_algorithm"] = remoteCertificateAlgorithm(dtlsState: dtlsState, remoteSdp: peer?.remoteDescription?.sdp)
+        }
         if let peer = peer {
             extra["signaling_state"] = signalingState(peer.signalingState)
             extra["ice_gathering_state"] = gatheringState(peer.iceGatheringState)
             extra["peer_configuration"] = peerConfiguration(peer.configuration)
         }
         return extra
+    }
+    /// The remote certificate's fingerprint algorithm when the stats cannot name it.
+    /// libwebrtc caches certificate stats per transport and only clears that cache on
+    /// renegotiation or an SCTP state change, so on an audio-only call whose first
+    /// getStats ran before DTLS completed, the transport never gains
+    /// `remoteCertificateId` (prod iOS: 0 of 10 connected snapshots; loopback probe
+    /// reproduces it media-only and not with a data channel). Once DTLS is `connected`,
+    /// the remote certificate has been verified against the remote description's
+    /// `a=fingerprint:<algorithm>`, so that algorithm is its fingerprint algorithm.
+    static func remoteCertificateAlgorithm(dtlsState: String?, remoteSdp: String?) -> String? {
+        guard dtlsState == "connected", let sdp = remoteSdp else { return nil }
+        // `\.isNewline`: Swift reads "\r\n" as ONE Character, so matching "\n"/"\r" never splits SDP.
+        for raw in sdp.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("a=fingerprint:") else { continue }
+            let algorithm = line.dropFirst("a=fingerprint:".count).split(separator: " ").first.map { $0.lowercased() }
+            if let algorithm = algorithm, !algorithm.isEmpty { return algorithm }
+        }
+        return nil
     }
     /// ice_candidate.extra (JS `parseCandidate().extra` + sdp_mid/sdp_m_line_index).
     static func candidateExtra(_ candidate: RTCIceCandidate) -> [String: Any] {
@@ -1977,9 +2046,19 @@ internal enum NativeV2SocketFacts {
     /// was never clean, like Android's parity).
     static func failedExtra(close: NativeV2SocketClose?, online: Bool) -> [String: Any] {
         var extra: [String: Any] = ["online": online]
+        if let reason = close?.reason, !reason.isEmpty { extra["close_reason"] = reason }
         if let elapsed = close?.attemptElapsedMs, elapsed.isFinite { extra["elapsed_ms"] = elapsed }
         extra["was_clean"] = close?.wasClean ?? false
         return extra
+    }
+
+    /// JS `socketEnded` (session.ts) socket_failed error: `SocketError` with the
+    /// WEBSOCKET_CONNECTION_FAILED code (45001), the close reason as its message when the
+    /// close carried one, else the never-opened default.
+    static let connectionFailedCode = "45001"
+    static let connectionFailedName = "SocketError"
+    static func failedMessage(close: NativeV2SocketClose?) -> String {
+        close?.reason.flatMap { $0.isEmpty ? nil : $0 } ?? "WebSocket closed before the connection was established"
     }
 }
 
@@ -2170,7 +2249,7 @@ private final class NativeV2Owner {
                 self.enqueue { done in
                     if state == .foreground { self.samplePermission() }
                     let previous = self.appState; self.appState = state
-                    self.observe(EventPayload.AppStateChanged(value: AppStateChangedPayload(state: state,
+                    self.observeShared(EventPayload.AppStateChanged(value: AppStateChangedPayload(state: state,
                         previous_state: previous, extra: nil)), timestamp: timestamp, done: done)
                 }
             })
@@ -2229,7 +2308,7 @@ private final class NativeV2Owner {
         let added = inventory.keys.sorted().filter { previous[$0] == nil }.map { listed($0, inventory[$0]!) }
         let removed = previous.keys.sorted().filter { inventory[$0] == nil }.map { listed($0, previous[$0]!) }
         let timestamp = Self.timestamp()
-        enqueue { done in self.observe(EventPayload.DeviceListChanged(value: DeviceListChangedPayload(devices: devices,
+        enqueue { done in self.observeShared(EventPayload.DeviceListChanged(value: DeviceListChangedPayload(devices: devices,
             added: added, removed: removed, extra: nil)), timestamp: timestamp, done: done) }
     }
     /// Preserve host callback order without unbounded tasks. This is not a delivery/retry queue.
@@ -2343,6 +2422,20 @@ private final class NativeV2Owner {
             self.observe(EventPayload.Error(value: ErrorPayload.Sdk(error: info, is_fatal: isFatal, details: nil, extra: nil)),
                 call: call, timestamp: timestamp, done: done)
         }
+    }
+    /// A coded socket-stage `error` (JS 450xx/48001 `telnyx.error`, Android
+    /// `ErrorPayload.Socket`): recorded with stage `socket`, fanned out to every live call.
+    func socketError(_ code: NativeV2SocketErrorCode) {
+        let timestamp = Self.timestamp()
+        enqueue { done in
+            self.emitSocketError(code, timestamp: timestamp, done: done)
+        }
+    }
+    private func emitSocketError(_ code: NativeV2SocketErrorCode, timestamp: String, done: @escaping () -> Void) {
+        let info = ErrorInfo(name: code.name, message: code.message, code: code.code,
+                             server_code: nil, server_message: nil, stack: nil)
+        let payload = ErrorPayload.Socket(error: info, is_fatal: code.isFatal, details: nil, extra: nil)
+        observeShared(EventPayload.Error(value: payload), timestamp: timestamp, done: done)
     }
     /// A coded `error` event from a real `TxError`: the SDK error type's name,
     /// its code family, and the message, with the server code preserved when the
@@ -2500,7 +2593,7 @@ private final class NativeV2Owner {
             let previousAt = self.previousGatewayAt; self.previousGatewayAt = observedAt
             // iOS learns the gateway state only from the gatewayState poll's answer
             // (JS source `result`); it has no gateway notification path.
-            self.observe(EventPayload.GatewayState(value: GatewayStatePayload(state: mapped,
+            self.observeShared(EventPayload.GatewayState(value: GatewayStatePayload(state: mapped,
                 raw_state: state.rawValue, previous_state: previous,
                 extra: self.sessionExtra(["since_previous_ms": previousAt.map { max(0, observedAt - $0) * 1000 },
                                           "source": "result"]))), timestamp: timestamp, done: done)
@@ -2523,7 +2616,7 @@ private final class NativeV2Owner {
         let timestamp = Self.timestamp(); let observedAt = ProcessInfo.processInfo.systemUptime
         enqueue { done in
             self.gatewayCheckId = id; self.gatewayCheckAt = observedAt; self.gatewayCheckNumber += 1
-            self.observe(EventPayload.GatewayCheckStarted(value: GatewayCheckStartedPayload(
+            self.observeShared(EventPayload.GatewayCheckStarted(value: GatewayCheckStartedPayload(
                 check_number: self.gatewayCheckNumber, extra: self.sessionExtra(["rpc_id": id.isEmpty ? nil : id]))),
                 timestamp: timestamp, done: done)
         }
@@ -2536,7 +2629,7 @@ private final class NativeV2Owner {
             if params != nil { self.lastGatewayParams = serverResult }
             guard self.gatewayCheckId == id else { done(); return }
             self.gatewayCheckId = nil
-            self.observe(EventPayload.GatewayCheckSucceeded(value: GatewayCheckSucceededPayload(
+            self.observeShared(EventPayload.GatewayCheckSucceeded(value: GatewayCheckSucceededPayload(
                 check_number: self.gatewayCheckNumber, state: Self.gatewayState(state), raw_state: state.rawValue,
                 response_time_ms: max(0, observedAt - self.gatewayCheckAt) * 1000,
                 extra: self.sessionExtra(["rpc_id": id.isEmpty ? nil : id, "server_result": serverResult]))),
@@ -2554,7 +2647,7 @@ private final class NativeV2Owner {
             // announced once with `initial = true`; later reports carry false.
             let initial = (self.inputDeviceAnnounced == false)
             self.inputDeviceAnnounced = true
-            self.observe(EventPayload.InputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
+            self.observeShared(EventPayload.InputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
                 device_count: self.cachedRouteFacts().inputDeviceCount.map { KotlinDouble(double: $0) },
                 extra: nil, initial: KotlinBoolean(bool: initial))), timestamp: timestamp, done: done)
         }
@@ -2582,10 +2675,15 @@ private final class NativeV2Owner {
             else if !previous!.online && online { trigger = "online" }
             else { trigger = "connection_change" }
             self.previousNetwork = (type, online)
+            // JS `SignalingHealthMonitor`: the `offline` edge also raises NETWORK_OFFLINE
+            // (48001, non-fatal), recorded right after the network fact on the live calls.
+            let offlineEdge = trigger == "offline"
             self.observeShared(EventPayload.NetworkChanged(value: NetworkChangedPayload(initial: previous == nil,
                 network_type: type, online: online, effective_type: nil,
                 downlink_mbps: nil, extra: NativeV2RawCallOptions.kotlinOptions(["trigger": trigger]))),
-                timestamp: timestamp, done: done)
+                timestamp: timestamp, done: offlineEdge ? {
+                    self.emitSocketError(.networkOffline, timestamp: timestamp, done: done)
+                } : done)
         }
     }
     func outputDevice(id: String, label: String) {
@@ -2599,7 +2697,7 @@ private final class NativeV2Owner {
             // inventory, and iOS has no public all-available-output inventory to measure.
             let initial = (self.outputDeviceAnnounced == false)
             self.outputDeviceAnnounced = true
-            self.observe(EventPayload.OutputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
+            self.observeShared(EventPayload.OutputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
                 device_count: nil, extra: nil, initial: KotlinBoolean(bool: initial))), timestamp: timestamp, done: done)
         }
     }
@@ -2612,7 +2710,7 @@ private final class NativeV2Owner {
             if self.firstSocketStartedAt == nil { self.firstSocketStartedAt = observedAt }
             self.socketAttempt += 1; self.ready = false
             self.resumeVoiceSdkId = resume
-            self.observe(EventPayload.SocketConnectStarted(value: SocketConnectStartedPayload(
+            self.observeShared(EventPayload.SocketConnectStarted(value: SocketConnectStartedPayload(
                 url: url, final_url: url, region: nil, rtc_ip: nil, rtc_port: nil,
                 use_canary_server: false, skip_last_voice_sdk_id: false, skip_trailing: false,
                 resume_voice_sdk_id: resume, is_reconnect: self.socketAttempt > 1,
@@ -2627,9 +2725,12 @@ private final class NativeV2Owner {
         enqueue { done in
             if failed {
                 let failedExtra = NativeV2SocketFacts.failedExtra(close: close, online: self.onlineNow)
+                let failure = CodedErrorInfo(name: NativeV2SocketFacts.connectionFailedName,
+                                             message: NativeV2SocketFacts.failedMessage(close: close),
+                                             code: NativeV2SocketFacts.connectionFailedCode,
+                                             server_code: nil, server_message: nil, stack: nil)
                 self.observeShared(EventPayload.SocketFailed(value: SocketFailedPayload(
-                    error: CodedErrorInfo(name: "WebSocketError", message: "Signaling socket failed", code: "socket_error",
-                        server_code: nil, server_message: nil, stack: nil),
+                    error: failure,
                     close_code: code.map { KotlinDouble(double: Double($0)) }, attempt: self.socketAttempt,
                     will_retry: reconnect, extra: NativeV2RawCallOptions.kotlinOptions(failedExtra))), timestamp: timestamp, done: done)
             } else {
@@ -2673,7 +2774,7 @@ private final class NativeV2Owner {
             self.runtime.updateSignalingContext(generation: KotlinLong(longLong: self.generation),
                 voiceSdkId: self.voiceSdkId, serverSessionId: nil, loginType: self.loginType) { _ in
                     self.socketOpenedAt = observedAt
-                    self.observe(EventPayload.SocketConnected(value: SocketConnectedPayload(
+                    self.observeShared(EventPayload.SocketConnected(value: SocketConnectedPayload(
                         url: self.socketUrl, final_url: self.socketUrl, region: nil, rtc_ip: nil, rtc_port: nil,
                         use_canary_server: false, skip_last_voice_sdk_id: false, skip_trailing: false,
                         resume_voice_sdk_id: self.resumeVoiceSdkId, connect_duration_ms: max(0, observedAt - self.socketStartedAt) * 1000,
@@ -2793,9 +2894,11 @@ private final class NativeV2Owner {
         runtime.observe(payload: payload, timestamp: timestamp, lease: call?.lease, noActiveCall: call == nil,
             telnyxLegId: call?.legId, telnyxSessionId: call?.sessionId) { _ in done() }
     }
-    /// Shared session fact (network, socket closed/failed, untokenized session error) raised while
-    /// calls are live: the recorder fans it out to every active call (JS stamps the active call_id),
-    /// and stays call-less when nothing is active. An explicit call target keeps its own lease.
+    /// Shared session fact (network, socket lifecycle, login, gateway, client_ready/session_timings,
+    /// device and app-state changes, untokenized session error) raised while calls are live: the
+    /// recorder fans it out to every active call (JS stamps the active call_id; Android uses the same
+    /// default fan-out), and stays call-less when nothing is active. An explicit call target keeps
+    /// its own lease. SDK creation, logs and signaling records keep their own scoping via `observe`.
     func observeShared(_ payload: EventPayload, call: NativeV2Call? = nil, timestamp: String? = nil, done: @escaping () -> Void) {
         runtime.observe(payload: payload, timestamp: timestamp, lease: call?.lease, noActiveCall: false,
             telnyxLegId: call?.legId, telnyxSessionId: call?.sessionId) { _ in done() }
@@ -2824,7 +2927,7 @@ private final class NativeV2Owner {
                 self.loginMethod = login; self.loginRequestId = object["id"] as? String
                 self.loginStartedAt = observedAt; self.loginAttempt += 1; self.ready = false
                 let rpcId = object["id"] as? String
-                self.observe(EventPayload.LoginStarted(value: LoginStartedPayload(method: login,
+                self.observeShared(EventPayload.LoginStarted(value: LoginStartedPayload(method: login,
                     is_reconnect: self.generation > 1,
                     resume_session_id: (self.generation > 1) ? self.previousSessionId : nil,
                     extra: self.sessionExtra(["attempt": self.loginAttempt,
@@ -2839,7 +2942,7 @@ private final class NativeV2Owner {
             enqueue { done in
                 guard id == self.loginRequestId, !self.loginSucceeded, let method = self.loginMethod else { done(); return }
                 self.loginSucceeded = true; self.loginSucceededAt = observedAt; self.loginRequestId = nil
-                self.observe(EventPayload.LoginSucceeded(value: LoginSucceededPayload(method: method,
+                self.observeShared(EventPayload.LoginSucceeded(value: LoginSucceededPayload(method: method,
                     is_reconnect: self.generation > 1, login_duration_ms: max(0, observedAt - self.loginStartedAt) * 1000,
                     extra: self.sessionExtra(["attempt": self.loginAttempt, "server_result": serverResult]))),
                     timestamp: timestamp, done: done)
@@ -2857,7 +2960,7 @@ private final class NativeV2Owner {
             enqueue { done in
                 if id == self.loginRequestId, let method = self.loginMethod {
                     self.loginRequestId = nil; self.noteAnsweredFailure(id)
-                    self.observe(EventPayload.LoginFailed(value: LoginFailedPayload(method: method,
+                    self.observeShared(EventPayload.LoginFailed(value: LoginFailedPayload(method: method,
                         is_reconnect: self.generation > 1,
                         error: CodedErrorInfo(name: "ServerError", message: message, code: sdkRangeCode ?? "46001",
                             server_code: rawCode, server_message: message.isEmpty ? nil : message, stack: nil),
@@ -2867,7 +2970,7 @@ private final class NativeV2Owner {
                         timestamp: timestamp, done: done)
                 } else if id == self.gatewayCheckId {
                     self.gatewayCheckId = nil; self.noteAnsweredFailure(id)
-                    self.observe(EventPayload.GatewayCheckFailed(value: GatewayCheckFailedPayload(check_number: self.gatewayCheckNumber,
+                    self.observeShared(EventPayload.GatewayCheckFailed(value: GatewayCheckFailedPayload(check_number: self.gatewayCheckNumber,
                         error: ErrorInfo(name: "ServerError", message: message, code: sdkRangeCode, server_code: rawCode,
                             server_message: message.isEmpty ? nil : message, stack: nil), will_retry: false,
                         extra: self.sessionExtra(["rpc_id": id.isEmpty ? nil : id,
@@ -2898,10 +3001,10 @@ private final class NativeV2Owner {
             // JS `app_wait_ms`: client creation → the first connect, on the first connect only.
             let appWait: Double? = self.generation > 1 ? nil
                 : self.firstSocketStartedAt.map { max(0, $0 - self.creationStartedAt) * 1000 }
-            self.observe(EventPayload.ClientReady(value: ClientReadyPayload(is_reconnect: self.generation > 1,
+            self.observeShared(EventPayload.ClientReady(value: ClientReadyPayload(is_reconnect: self.generation > 1,
                     remote_element_provided: nil, mic_id_provided: false, speaker_id_provided: nil,
                     reattached_call_ids: reattachedCallIds, extra: readyExtra)), timestamp: timestamp) {
-                    self.observe(EventPayload.SessionTimings(value: SessionTimingsPayload(is_reconnect: self.generation > 1,
+                    self.observeShared(EventPayload.SessionTimings(value: SessionTimingsPayload(is_reconnect: self.generation > 1,
                         time_to_ready_ms: max(0, observedAt - self.creationStartedAt) * 1000,
                         connect_to_ready_ms: max(0, observedAt - self.socketStartedAt) * 1000,
                         app_wait_ms: appWait.map { KotlinDouble(double: $0) }, socket_connect_ms: self.socketOpenedAt.map { KotlinDouble(double: max(0, $0 - self.socketStartedAt) * 1000) },
@@ -2937,6 +3040,7 @@ private final class NativeV2Owner {
         let options = callOptions ?? [:]
         let timestamp = Self.timestamp()
         let recovering = liveCalls.removeValue(forKey: id)
+        if reattach, let recovering = recovering { call.inheritPairMemory(from: recovering) }
         enqueue { done in
             let beginSegment: () -> Void = {
                 self.runtime.beginCall(callId: id) { lease, _ in
@@ -3257,6 +3361,19 @@ private final class NativeV2Call {
     private var pairChangeCount = 0.0
     private var previousPairLocal: [String: Any]?
     private var previousPairRemote: [String: Any]?
+    /// JS keeps one call object across a net-loss reattach, so its `_lastPair` and
+    /// `pair_changes` survive the re-attach: the new segment inherits the recovered
+    /// segment's pair memory and reports the re-selected pair as a move from it.
+    /// Both segments mutate pair memory on their own stats queue only.
+    func inheritPairMemory(from recovered: NativeV2Call) {
+        let count = recovered.sampleQueue.sync { recovered.pairChangeCount }
+        let pair = recovered.sampleQueue.sync { (recovered.previousPairLocal, recovered.previousPairRemote) }
+        sampleQueue.async {
+            self.pairChangeCount = count
+            self.previousPairLocal = pair.0
+            self.previousPairRemote = pair.1
+        }
+    }
     /// JS `gatheringStartedPerf`: when the owning peer's gathering began, for the
     /// `ice_candidate.since_gathering_started_ms` timing. Reset when the peer is
     /// replaced so a reconnected peer reports its own gathering start.

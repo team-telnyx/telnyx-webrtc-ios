@@ -1296,16 +1296,23 @@ extension Call {
         }
         // The reattach report re-states the call's own options (the caller
         // identity and the session/leg bindings this call already holds).
-        var reattachCallOptions: [String: Any] = [:]
-        if let callerName = self.callInfo?.callerName, !callerName.isEmpty { reattachCallOptions["callerName"] = callerName }
-        if let callerNumber = self.callInfo?.callerNumber, !callerNumber.isEmpty { reattachCallOptions["callerNumber"] = callerNumber }
-        if let telnyxSessionId = self.telnyxSessionId?.uuidString, !telnyxSessionId.isEmpty { reattachCallOptions["telnyxSessionId"] = telnyxSessionId }
-        if let telnyxLegId = self.telnyxLegId?.uuidString, !telnyxLegId.isEmpty { reattachCallOptions["telnyxLegId"] = telnyxLegId }
-        self.callReportV2Call = self.socket?.callReportV2?.begin(id: self.signalingCallId.uuidString.lowercased(),
-            outbound: self.direction == .OUTBOUND, reattach: true, trickleIce: self.useTrickleIce,
-            forceRelay: self.forceRelayCandidate, iceServerCount: self.iceServers.count,
-            legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased(),
-            telemetryCallOptions: reattachCallOptions)
+        // A call constructed from the ATTACH message already began its reattach
+        // segment in init (with the attach's own options): beginning again here
+        // would emit a second call_started for the same reattach and orphan the
+        // first segment. JS emits one call_started per reattach.
+        let attachSegmentBegun = self.direction == .ATTACH && (self.callReportV2Call?.isEnabled ?? false)
+        if !attachSegmentBegun {
+            var reattachCallOptions: [String: Any] = [:]
+            if let callerName = self.callInfo?.callerName, !callerName.isEmpty { reattachCallOptions["callerName"] = callerName }
+            if let callerNumber = self.callInfo?.callerNumber, !callerNumber.isEmpty { reattachCallOptions["callerNumber"] = callerNumber }
+            if let telnyxSessionId = self.telnyxSessionId?.uuidString, !telnyxSessionId.isEmpty { reattachCallOptions["telnyxSessionId"] = telnyxSessionId }
+            if let telnyxLegId = self.telnyxLegId?.uuidString, !telnyxLegId.isEmpty { reattachCallOptions["telnyxLegId"] = telnyxLegId }
+            self.callReportV2Call = self.socket?.callReportV2?.begin(id: self.signalingCallId.uuidString.lowercased(),
+                outbound: self.direction == .OUTBOUND, reattach: true, trickleIce: self.useTrickleIce,
+                forceRelay: self.forceRelayCandidate, iceServerCount: self.iceServers.count,
+                legId: self.telnyxLegId?.uuidString.lowercased(), sessionId: self.telnyxSessionId?.uuidString.lowercased(),
+                telemetryCallOptions: reattachCallOptions)
+        }
         guard observeV2MicrophonePermission(afterRecovery: true) else {
             completion?(false)
             return

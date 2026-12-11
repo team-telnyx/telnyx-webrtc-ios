@@ -3037,6 +3037,9 @@ extension TxClient : SocketDelegate {
                 
                 self.reconnectTimeoutTimer = nil
                 let generation = self.connectionGeneration
+                // JS BaseSession / Android give-up: RECONNECTION_EXHAUSTED (45003, fatal) is
+                // recorded on the recovering calls before they end as network_lost.
+                self.callReportV2.socketError(.reconnectionExhausted)
                 self.updateActiveCallsState(callState: CallState.DONE(reason: nil))
                 guard self.connectionGeneration == generation else { return }
                 self.disconnect()

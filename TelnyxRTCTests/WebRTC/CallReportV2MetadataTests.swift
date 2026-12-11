@@ -865,6 +865,42 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertEqual((offline["online"] as? NSNumber)?.boolValue, false)
         XCTAssertEqual((offline["was_clean"] as? NSNumber)?.boolValue, false)
         XCTAssertTrue(offline.allSatisfy { $0.value is NSNumber })
+        XCTAssertNil(extra["close_reason"], "no close reason, no close_reason")
+    }
+
+    /// JS `socketEnded` socket_failed error: SocketError / 45001 (WEBSOCKET_CONNECTION_FAILED),
+    /// the close reason as message when present, else the never-opened default; the reason
+    /// also rides as extra.close_reason.
+    func testSocketFailedErrorMatchesJsConnectionFailed() {
+        XCTAssertEqual(NativeV2SocketFacts.connectionFailedName, "SocketError")
+        XCTAssertEqual(NativeV2SocketFacts.connectionFailedCode, "45001")
+        XCTAssertEqual(NativeV2SocketFacts.failedMessage(close: nil), "WebSocket closed before the connection was established")
+        let reasoned = NativeV2SocketClose(reason: "gateway_down", wasClean: true, bufferedAmount: nil,
+                                           framesSent: 0, framesReceived: 0,
+                                           sinceLastSentMs: nil, sinceLastReceivedMs: nil, attemptElapsedMs: 5)
+        XCTAssertEqual(NativeV2SocketFacts.failedMessage(close: reasoned), "gateway_down")
+        XCTAssertEqual(NativeV2SocketFacts.failedExtra(close: reasoned, online: true)["close_reason"] as? String,
+                       "gateway_down")
+    }
+
+    /// Audio-only calls never get `remoteCertificateId` from libwebrtc's cached certificate
+    /// stats; once DTLS is connected the remote SDP fingerprint names the algorithm.
+    func testRemoteCertificateAlgorithmFallsBackToTheVerifiedSdpFingerprint() {
+        let sdp = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+            + "a=fingerprint:SHA-256 AB:CD:EF\r\na=setup:actpass\r\n"
+        XCTAssertEqual(NativeV2RtpFacts.remoteCertificateAlgorithm(dtlsState: "connected", remoteSdp: sdp), "sha-256")
+        XCTAssertNil(NativeV2RtpFacts.remoteCertificateAlgorithm(dtlsState: "connecting", remoteSdp: sdp),
+                     "not verified before DTLS completes")
+        XCTAssertNil(NativeV2RtpFacts.remoteCertificateAlgorithm(dtlsState: "connected", remoteSdp: "v=0\r\n"))
+        XCTAssertNil(NativeV2RtpFacts.remoteCertificateAlgorithm(dtlsState: "connected", remoteSdp: nil))
+
+        let rows: [String: [String: Any]] = [
+            "T01": ["type": "transport", "dtlsState": "connected", "localCertificateId": "CFL", "remoteCertificateId": "CFR"],
+            "CFL": ["type": "certificate", "fingerprintAlgorithm": "sha-256"],
+            "CFR": ["type": "certificate", "fingerprintAlgorithm": "sha-384"],
+        ]
+        XCTAssertEqual(NativeV2RtpFacts.peerExtra(rows: rows, peer: nil)["remote_certificate_algorithm"] as? String,
+                       "sha-384", "the stats row wins when libwebrtc reports it")
     }
 
     /// The raw_client_options are the app-provided options with credentials redacted
