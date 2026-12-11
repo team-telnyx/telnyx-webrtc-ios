@@ -670,7 +670,9 @@ class CallReportCollectorTests: XCTestCase {
     private func waitForCollectedStats(
         in collector: TelnyxCallReportCollector,
         minimumCount: Int = 1,
-        timeout: TimeInterval = 3.0,
+        // Only a ceiling: the loop returns as soon as the 0.1 s timer has sampled. A stalled CI
+        // runner (run 48760637982) collected nothing within 3 s.
+        timeout: TimeInterval = 30.0,
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
