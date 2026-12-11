@@ -1790,16 +1790,19 @@ enum NativeV2RtpFacts {
         return extra
     }
     /// call_audio_changed `input_settings` as applied (JS `track.getSettings()`): the
-    /// session's measured hardware sample rate and input channel count. The stock iOS ADM
-    /// (VoiceProcessingIO) exposes no read of its echo cancellation / AGC / noise
-    /// suppression, so those stay absent rather than assumed. Nil without a live input.
+    /// session's measured hardware sample rate, input channel count and input latency
+    /// (JS `latency`, in ms). The stock iOS ADM (VoiceProcessingIO) exposes no read of its
+    /// echo cancellation / AGC / noise suppression, so those stay absent rather than
+    /// assumed. Nil without a live input.
     static func inputSettings(session: AVAudioSession) -> [String: Any]? {
-        inputSettings(sampleRate: session.sampleRate, inputChannels: session.inputNumberOfChannels)
+        inputSettings(sampleRate: session.sampleRate, inputChannels: session.inputNumberOfChannels,
+                      inputLatency: session.inputLatency)
     }
-    static func inputSettings(sampleRate: Double, inputChannels: Int) -> [String: Any]? {
+    static func inputSettings(sampleRate: Double, inputChannels: Int, inputLatency: TimeInterval = .nan) -> [String: Any]? {
         var settings: [String: Any] = [:]
         if sampleRate.isFinite, sampleRate > 0 { settings["sample_rate"] = sampleRate }
         if inputChannels > 0 { settings["channel_count"] = Double(inputChannels) }
+        if inputLatency.isFinite, inputLatency > 0 { settings["latency_ms"] = inputLatency * 1000 }
         return settings.isEmpty ? nil : settings
     }
     /// call_audio_changed typed `muted`/`direction` and extra requested_direction, the local
@@ -2248,7 +2251,11 @@ private final class NativeV2Owner {
                 let timestamp = Self.timestamp()
                 self.enqueue { done in
                     if state == .foreground { self.samplePermission() }
-                    let previous = self.appState; self.appState = state
+                    // These notifications are edges: entering the background means the app was in
+                    // the foreground (and vice versa), so the first report names its previous state
+                    // like JS (which seeds it from the page visibility) instead of omitting it.
+                    let previous = self.appState ?? (state == .foreground ? .background : .foreground)
+                    self.appState = state
                     self.observeShared(EventPayload.AppStateChanged(value: AppStateChangedPayload(state: state,
                         previous_state: previous, extra: nil)), timestamp: timestamp, done: done)
                 }

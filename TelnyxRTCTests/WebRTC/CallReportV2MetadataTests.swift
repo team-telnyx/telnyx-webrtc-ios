@@ -983,6 +983,11 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertNil(NativeV2RtpFacts.inputSettings(sampleRate: 0, inputChannels: 0))
         XCTAssertNil(NativeV2RtpFacts.inputSettings(sampleRate: .nan, inputChannels: 0))
         XCTAssertEqual(NativeV2RtpFacts.inputSettings(sampleRate: 0, inputChannels: 2)?["channel_count"] as? Double, 2)
+        // JS `latency` (ms): the session's measured input latency, absent when unmeasured.
+        let latency = NativeV2RtpFacts.inputSettings(sampleRate: 48000, inputChannels: 1, inputLatency: 0.012)
+        XCTAssertEqual(try XCTUnwrap(latency?["latency_ms"] as? Double), 12, accuracy: 0.0001)
+        XCTAssertNil(settings["latency_ms"])
+        XCTAssertNil(NativeV2RtpFacts.inputSettings(sampleRate: 48000, inputChannels: 1, inputLatency: -1)?["latency_ms"])
         // The Kotlin decode accepts the area payload with input_settings.
         if #available(iOS 13.0, *) {
             let audio: [String: Any] = ["changed": ["sending"], "sending": true, "input_settings": settings]

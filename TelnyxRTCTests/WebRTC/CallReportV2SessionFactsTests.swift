@@ -5,6 +5,7 @@
 //  Copyright © 2026 Telnyx LLC. All rights reserved.
 //
 
+import UIKit
 import XCTest
 @testable import TelnyxRTC
 
@@ -202,6 +203,22 @@ final class CallReportV2SessionFactsTests: XCTestCase {
         let stampable = events.filter { ["network_changed", "socket_closed", "socket_failed", "error"].contains($0["name"] as? String) }
         XCTAssertTrue(stampable.allSatisfy { callId(of: $0) == nil },
                       "with no active call the shared facts stay call-less")
+    }
+
+    /// The first app-state edge names the state it left (JS seeds it from page visibility):
+    /// a background notification means the app was in the foreground.
+    @available(iOS 13.0, *)
+    func testFirstAppStateEdgeNamesItsPreviousState() {
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
+        let report = makeCaptureOnlyReport()
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        let transitions = waitForFrames(report)
+            .filter { $0["name"] as? String == "app_state_changed" }
+            .compactMap { $0["payload"] as? [String: Any] }
+            .map { "\($0["previous_state"] ?? "nil")->\($0["state"] ?? "nil")" }
+        XCTAssertEqual(transitions, ["foreground->background", "background->foreground"])
     }
     #endif
 }
