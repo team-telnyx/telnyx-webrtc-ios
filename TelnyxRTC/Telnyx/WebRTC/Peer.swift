@@ -7,7 +7,7 @@
 //
 
 import Foundation
-import WebRTC
+import TelnyxWebRTC
 import AVFoundation
 
 protocol PeerDelegate: AnyObject {

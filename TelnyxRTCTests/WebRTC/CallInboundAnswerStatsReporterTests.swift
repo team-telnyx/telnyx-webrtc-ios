@@ -7,7 +7,7 @@
 //
 
 import XCTest
-import WebRTC
+import TelnyxWebRTC
 @testable import TelnyxRTC
 
 /// [VSUP-269] Regression tests for the bug where `Call.answer(debug: true)` on an

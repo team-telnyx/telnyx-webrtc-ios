@@ -7,7 +7,7 @@
 
 import XCTest
 import AVFoundation
-import WebRTC
+import TelnyxWebRTC
 @testable import TelnyxRTC
 
 /// Regression tests for GitHub issue #377: the CallKit speaker button does not stay in sync

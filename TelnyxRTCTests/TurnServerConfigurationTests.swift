@@ -7,7 +7,7 @@
 //
 
 import XCTest
-import WebRTC
+import TelnyxWebRTC
 @testable import TelnyxRTC
 
 /// Tests for TURN server configuration to ensure UDP is used as default with TCP as fallback

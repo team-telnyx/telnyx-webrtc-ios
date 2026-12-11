@@ -1,5 +1,5 @@
 import Foundation
-import WebRTC
+import TelnyxWebRTC
 
 /// Decides whether a failed active call restarts ICE or uses reconnect/reattach.
 ///

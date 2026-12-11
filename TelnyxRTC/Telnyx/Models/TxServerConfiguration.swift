@@ -6,7 +6,7 @@
 //  Copyright © 2021 Telnyx LLC. All rights reserved.
 //
 
-import WebRTC
+import TelnyxWebRTC
 import Foundation
 
 public enum WebRTCEnvironment {

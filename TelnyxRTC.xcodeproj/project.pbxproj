@@ -135,6 +135,7 @@
 		B309D1EC25F024B900A2AADF /* LoginMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D1EB25F024B900A2AADF /* LoginMessage.swift */; };
 		B309D22925F06C6900A2AADF /* Call.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D22825F06C6900A2AADF /* Call.swift */; };
 		B309D23125F06CA800A2AADF /* Peer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D23025F06CA800A2AADF /* Peer.swift */; };
+		23533597BABB2FFE87F8F420 /* TelnyxWebRTCTypeAliases.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FBF3A5F9CBE55FB24C9B838 /* TelnyxWebRTCTypeAliases.swift */; };
 		B309D23625F06D2100A2AADF /* TxCallInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D23525F06D2100A2AADF /* TxCallInfo.swift */; };
 		B309D23B25F06DC000A2AADF /* TxCallOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D23A25F06DC000A2AADF /* TxCallOptions.swift */; };
 		B309D24025F06EA600A2AADF /* InviteMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D23F25F06EA600A2AADF /* InviteMessage.swift */; };
@@ -175,7 +176,7 @@
 		B3E1033225F7F94900227DCE /* incoming_call.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = B3E1033025F7F94900227DCE /* incoming_call.mp3 */; };
 		B3E1033325F7F94900227DCE /* ringback_tone.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = B3E1033125F7F94900227DCE /* ringback_tone.mp3 */; };
 		B7F3531AD0E07D9D5279B02F /* Starscream in Frameworks */ = {isa = PBXBuildFile; productRef = F2F416A0563B2D10C5B3A1F1 /* Starscream */; };
-		B8E045CBCFA6145A3AAF0315 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 50F1DD89B7257240D9BEE44B /* WebRTC */; };
+		B8E045CBCFA6145A3AAF0315 /* TelnyxWebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 50F1DD89B7257240D9BEE44B /* TelnyxWebRTC */; };
 		C14000102F52000000000001 /* PushCallUUIDResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = C14000132F52000000000001 /* PushCallUUIDResolver.swift */; };
 		C14000112F52000000000001 /* PushCallUUIDResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = C14000132F52000000000001 /* PushCallUUIDResolver.swift */; };
 		C14000122F52000000000001 /* PushCallUUIDResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C14000142F52000000000001 /* PushCallUUIDResolverTests.swift */; };
@@ -189,7 +190,7 @@
 		EE86693A62374741B26131B1 /* PushWhenActiveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D782FEEDDED406F80AE6143 /* PushWhenActiveTests.swift */; };
 		EF34C2D6AE0BB2A070E93290 /* FirebaseCore in Frameworks */ = {isa = PBXBuildFile; productRef = C99FAA67F1B933B6CD2237FD /* FirebaseCore */; };
 		F1A5B00C0100000000000A01 /* MOSCalculatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A5B00D0100000000000A01 /* MOSCalculatorTests.swift */; };
-		FA81EA8DBEF02B8DB94A9917 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = D62C16F93C50B34ABAE735C8 /* WebRTC */; };
+		FA81EA8DBEF02B8DB94A9917 /* TelnyxWebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = D62C16F93C50B34ABAE735C8 /* TelnyxWebRTC */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -349,6 +350,7 @@
 		B309D1EB25F024B900A2AADF /* LoginMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginMessage.swift; sourceTree = "<group>"; };
 		B309D22825F06C6900A2AADF /* Call.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Call.swift; sourceTree = "<group>"; };
 		B309D23025F06CA800A2AADF /* Peer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Peer.swift; sourceTree = "<group>"; };
+		7FBF3A5F9CBE55FB24C9B838 /* TelnyxWebRTCTypeAliases.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelnyxWebRTCTypeAliases.swift; sourceTree = "<group>"; };
 		B309D23525F06D2100A2AADF /* TxCallInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TxCallInfo.swift; sourceTree = "<group>"; };
 		B309D23A25F06DC000A2AADF /* TxCallOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TxCallOptions.swift; sourceTree = "<group>"; };
 		B309D23F25F06EA600A2AADF /* InviteMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteMessage.swift; sourceTree = "<group>"; };
@@ -417,7 +419,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				0868F4960D5975B4921CD230 /* Starscream in Frameworks */,
-				B8E045CBCFA6145A3AAF0315 /* WebRTC in Frameworks */,
+				B8E045CBCFA6145A3AAF0315 /* TelnyxWebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -427,7 +429,7 @@
 			files = (
 				B368BED625EDDBC90032AE52 /* TelnyxRTC.framework in Frameworks */,
 				B7F3531AD0E07D9D5279B02F /* Starscream in Frameworks */,
-				FA81EA8DBEF02B8DB94A9917 /* WebRTC in Frameworks */,
+				FA81EA8DBEF02B8DB94A9917 /* TelnyxWebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -669,6 +671,7 @@
 				4C3D8EC626B740CCBFC6D5A6178C87FE /* Call+IceRestart.swift */,
 				B309D23025F06CA800A2AADF /* Peer.swift */,
 				B7DA9FEE6464493BA99C53B5930AA3CB /* Peer+IceRestart.swift */,
+				7FBF3A5F9CBE55FB24C9B838 /* TelnyxWebRTCTypeAliases.swift */,
 			);
 			path = WebRTC;
 			sourceTree = "<group>";
@@ -951,7 +954,7 @@
 			name = TelnyxRTC;
 			packageProductDependencies = (
 				9A81CEDB45F0CFA46BD870FC /* Starscream */,
-				50F1DD89B7257240D9BEE44B /* WebRTC */,
+				50F1DD89B7257240D9BEE44B /* TelnyxWebRTC */,
 			);
 			productName = WebRTCSDK;
 			productReference = B368BEC025EDDB610032AE52 /* TelnyxRTC.framework */;
@@ -973,7 +976,7 @@
 			name = TelnyxRTCTests;
 			packageProductDependencies = (
 				F2F416A0563B2D10C5B3A1F1 /* Starscream */,
-				D62C16F93C50B34ABAE735C8 /* WebRTC */,
+				D62C16F93C50B34ABAE735C8 /* TelnyxWebRTC */,
 			);
 			productName = WebRTCSDKTests;
 			productReference = B368BED125EDDBC90032AE52 /* TelnyxRTCTests.xctest */;
@@ -1041,7 +1044,7 @@
 				F298DFE6672D0F208BE55F99 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
 				AC96B0B621F15AFE8E4E4680 /* XCRemoteSwiftPackageReference "Reachability.swift" */,
 				1322F878AD99DCC76EC337BE /* XCRemoteSwiftPackageReference "Starscream" */,
-				5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "WebRTC" */,
+				5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "ios-webrtc-library" */,
 			);
 			productRefGroup = B368BEC125EDDB610032AE52 /* Products */;
 			projectDirPath = "";
@@ -1146,6 +1149,7 @@
 				3B1BE6F72AA9A467000B7962 /* TxPushIPConfig.swift in Sources */,
 				996C67C22CFEA5870056E508 /* RTCSdpSemantics+Extension.swift in Sources */,
 				B309D23125F06CA800A2AADF /* Peer.swift in Sources */,
+				23533597BABB2FFE87F8F420 /* TelnyxWebRTCTypeAliases.swift in Sources */,
 				EAA0358E635D404F9594CDA38CD57A76 /* Peer+IceRestart.swift in Sources */,
 				996C67CA2CFEA6740056E508 /* RTCIceTransportPolicy+Extension.swift in Sources */,
 				9905E4772EA81D41000AC89D /* CandidateMessage.swift in Sources */,
@@ -1720,12 +1724,12 @@
 				minimumVersion = 4.0.8;
 			};
 		};
-		5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+		5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "ios-webrtc-library" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/stasel/WebRTC.git";
+			repositoryURL = "https://github.com/team-telnyx/ios-webrtc-library.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 150.0.0;
+				minimumVersion = 150.0.1;
 			};
 		};
 		AC96B0B621F15AFE8E4E4680 /* XCRemoteSwiftPackageReference "Reachability.swift" */ = {
@@ -1752,10 +1756,10 @@
 			package = F298DFE6672D0F208BE55F99 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseAnalytics;
 		};
-		50F1DD89B7257240D9BEE44B /* WebRTC */ = {
+		50F1DD89B7257240D9BEE44B /* TelnyxWebRTC */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "WebRTC" */;
-			productName = WebRTC;
+			package = 5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "ios-webrtc-library" */;
+			productName = TelnyxWebRTC;
 		};
 		7D5143F758F1245A2597A150 /* telnyx-webrtc-ios */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -1772,10 +1776,10 @@
 			package = F298DFE6672D0F208BE55F99 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseCore;
 		};
-		D62C16F93C50B34ABAE735C8 /* WebRTC */ = {
+		D62C16F93C50B34ABAE735C8 /* TelnyxWebRTC */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "WebRTC" */;
-			productName = WebRTC;
+			package = 5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "ios-webrtc-library" */;
+			productName = TelnyxWebRTC;
 		};
 		F2F416A0563B2D10C5B3A1F1 /* Starscream */ = {
 			isa = XCSwiftPackageProductDependency;

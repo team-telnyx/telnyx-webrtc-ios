@@ -7,7 +7,7 @@
 //
 
 import Foundation
-import WebRTC
+import TelnyxWebRTC
 
 // MARK: - Production Servers
 private let prodHost = "wss://rtc.telnyx.com"

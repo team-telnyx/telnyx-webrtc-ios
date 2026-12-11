@@ -12,14 +12,14 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/daltoniam/Starscream.git", from: "4.0.8"),
-        .package(url: "https://github.com/stasel/WebRTC.git", from: "150.0.0")
+        .package(url: "https://github.com/team-telnyx/ios-webrtc-library.git", from: "150.0.1")
     ],
     targets: [
         .target(
             name: "TelnyxRTC",
             dependencies: [
                 .product(name: "Starscream", package: "Starscream"),
-                .product(name: "WebRTC", package: "WebRTC")
+                .product(name: "TelnyxWebRTC", package: "ios-webrtc-library")
             ],
             path: "TelnyxRTC",
             resources: [.copy("PrivacyInfo.xcprivacy")]
