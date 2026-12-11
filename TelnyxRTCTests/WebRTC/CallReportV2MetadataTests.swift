@@ -998,4 +998,86 @@ final class CallReportV2MetadataTests: XCTestCase {
             XCTAssertTrue(event.contains("echo_cancellation=null"), event)
         }
     }
+
+    // MARK: - Records without a binary form (PROD sequence gaps, OVN-IOS-3)
+
+    /// PROD 9cfbedc5 lost seq 339/634: `changed:[initial,candidate_pair]` with only
+    /// `pair_changes` has no call_candidate_pair_changed form, so the proxy dropped it.
+    func testPairAreaNeedsBothCandidates() {
+        XCTAssertNil(NativeV2PairTracking.pairAreaFields(media: ["pair_changes": 0.0], movedFrom: (nil, nil)))
+        let oneSided: [String: Any] = ["local_candidate": ["candidate_type": "host"], "pair_changes": 2.0]
+        XCTAssertNil(NativeV2PairTracking.pairAreaFields(media: oneSided, movedFrom: (nil, nil)))
+    }
+
+    /// A move carries the whole current pair plus the pair it moved away from (not a copy
+    /// of the current one), so previous_*.relay_protocol reports the old path.
+    func testPairAreaCarriesWholePairAndThePairItMovedFrom() throws {
+        let oldLocal: [String: Any] = ["candidate_type": "relay", "protocol": "udp", "relay_protocol": "tls"]
+        let oldRemote: [String: Any] = ["candidate_type": "host", "protocol": "udp"]
+        let local: [String: Any] = ["candidate_type": "srflx", "protocol": "udp"]
+        let remote: [String: Any] = ["candidate_type": "host", "protocol": "udp"]
+        let fields = try XCTUnwrap(NativeV2PairTracking.pairAreaFields(
+            media: ["local_candidate": local, "remote_candidate": remote, "pair_changes": 2.0, "sending": true],
+            movedFrom: (oldLocal, oldRemote)))
+        XCTAssertEqual((fields["local_candidate"] as? [String: Any])?["candidate_type"] as? String, "srflx")
+        XCTAssertEqual((fields["remote_candidate"] as? [String: Any])?["candidate_type"] as? String, "host")
+        XCTAssertEqual((fields["previous_local_candidate"] as? [String: Any])?["relay_protocol"] as? String, "tls")
+        XCTAssertNotNil(fields["previous_remote_candidate"])
+        XCTAssertEqual(fields["pair_changes"] as? Double, 2)
+        XCTAssertNil(fields["sending"], "only pair-area fields")
+        let still = try XCTUnwrap(NativeV2PairTracking.pairAreaFields(
+            media: ["local_candidate": local, "remote_candidate": remote], movedFrom: (nil, nil)))
+        XCTAssertNil(still["previous_local_candidate"])
+        XCTAssertNil(still["previous_remote_candidate"])
+        if #available(iOS 13.0, *) {
+            var record = fields
+            record["changed"] = ["candidate_pair"]
+            XCTAssertNotNil(NativeV2RtpFacts.mediaEvent(record))
+        }
+    }
+
+    /// PROD 9cfbedc5 lost seq 63: callkit_action_completed with action `start`
+    /// (CXStartCallAction) has no NativeCallAction value (ANSWER/DECLINE/END only).
+    func testCallkitDiagnosticSendsOnlyTypedActions() {
+        let start = NativeV2PushPayloads.diagnostic(kind: "callkit_action_completed", observationSource: "callkit_api",
+                                                    outcome: "fulfilled", action: "start")
+        XCTAssertNil(start["action"])
+        XCTAssertEqual((start["extra"] as? [String: Any])?["callkit_action"] as? String, "start")
+        let answer = NativeV2PushPayloads.diagnostic(kind: "callkit_action_completed", observationSource: "callkit_api",
+                                                     outcome: "fulfilled", action: "Answer")
+        XCTAssertEqual(answer["action"] as? String, "answer")
+        XCTAssertNil(answer["extra"])
+        for action in ["decline", "end"] {
+            XCTAssertEqual(NativeV2PushPayloads.diagnosticAction(action), action)
+        }
+        let unbounded = NativeV2PushPayloads.diagnostic(kind: "callkit_action_completed", observationSource: "callkit_api",
+                                                        action: "set held; with a raw label")
+        XCTAssertNil(unbounded["action"])
+        XCTAssertNil(unbounded["extra"], "unbounded values are never forwarded")
+        XCTAssertNil(NativeV2PushPayloads.diagnostic(kind: "pushkit_handler_completed", observationSource: "pushkit")["extra"])
+    }
+
+    /// A host `extra` still rides along; SDK-owned keys win on conflict.
+    func testHostExtraMergesUnderSdkOwnedKeys() {
+        let merged = NativeV2PushObservation.mergedExtra(["callkit_action": "start"],
+                                                         host: #"{"callkit_action":"host","app":"demo"}"#)
+        XCTAssertEqual(merged?["callkit_action"] as? String, "start")
+        XCTAssertEqual(merged?["app"] as? String, "demo")
+        XCTAssertEqual(NativeV2PushObservation.mergedExtra(nil, host: #"{"app":"demo"}"#)?["app"] as? String, "demo")
+        XCTAssertNil(NativeV2PushObservation.mergedExtra(nil, host: nil))
+        XCTAssertNil(NativeV2PushObservation.mergedExtra(nil, host: "[1]"))
+    }
+
+    /// PROD d8fede84/221e4a9a lost every SDK-API call_action: observation_source `sdk_api`
+    /// is not an ObservationSource (native_push.proto), so the typed encode failed.
+    func testSdkApiCallActionUsesProtoObservationSource() {
+        let protoSources: Set<String> = ["os_callback", "sdk_entry", "sdk_signaling", "notification_api", "host_ui", "callkit_api", "fcm_callback"]
+        for action in ["answer", "decline", "end"] {
+            let payload = Call.sdkApiCallActionPayload(action)
+            XCTAssertTrue(protoSources.contains(payload["observation_source"] as? String ?? ""), "\(payload)")
+            XCTAssertEqual(payload["observation_source"] as? String, "sdk_entry")
+            XCTAssertEqual(payload["interaction_source"] as? String, "sdk_api")
+            XCTAssertEqual(payload["action"] as? String, action)
+        }
+    }
 }

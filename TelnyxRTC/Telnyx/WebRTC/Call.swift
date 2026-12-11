@@ -314,14 +314,20 @@ public class Call: ScopedSDKLogSource {
         return "end"
     }
     /// Emits the typed `call_action` for a request made directly on this call by the
-    /// integration through the public SDK API (observation_source `sdk_api`). It is
+    /// integration through the public SDK API (observation_source `sdk_entry`, the
+    /// proto ObservationSource for SDK entry points; interaction_source `sdk_api`). It is
     /// attributed to this call's own V2 capture and never to another call, and the
     /// existing lease/stale-drop rules inside the owner apply unchanged.
     private func reportSdkApiCallAction(_ action: String) {
         guard let capture = nativePushCallTarget else { return }
-        capture.nativePushEvent("call_action", payload: NativeV2PushPayloads.callAction(
-            action: action, observationSource: "sdk_api", interactionSource: "sdk_api",
-            observationId: NativeV2PushObservation.newObservationId()))
+        capture.nativePushEvent("call_action", payload: Call.sdkApiCallActionPayload(action))
+    }
+    /// The SDK-API `call_action` payload. An observation_source outside the proto enum
+    /// (`sdk_api` is an interaction source, not an observation source) fails the typed
+    /// encode and the proxy drops the record after it took a sequence number.
+    static func sdkApiCallActionPayload(_ action: String) -> [String: Any] {
+        NativeV2PushPayloads.callAction(action: action, observationSource: "sdk_entry", interactionSource: "sdk_api",
+                                        observationId: NativeV2PushObservation.newObservationId())
     }
     weak var socket: Socket?
     weak var delegate: CallProtocol?

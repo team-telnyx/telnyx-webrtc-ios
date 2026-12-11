@@ -107,6 +107,14 @@ internal enum NativeV2PushObservation {
         return object
     }
 
+    /// The SDK-owned `extra` (if any) with a host-provided `extra` merged under it: host
+    /// keys fill only what the SDK did not set. nil when neither carries anything.
+    static func mergedExtra(_ owned: Any?, host json: String?) -> [String: Any]? {
+        let sdk = owned as? [String: Any] ?? [:]
+        let merged = sdk.merging(parsedExtra(json) ?? [:], uniquingKeysWith: { current, _ in current })
+        return merged.isEmpty ? nil : merged
+    }
+
     /// Merges the correlation with the earlier `incoming_call` delivery of the same
     /// call into the `extra` object: host-provided keys are preserved and
     /// `extra.incoming_push_id` is added only when the correlation is genuinely known.
@@ -239,11 +247,25 @@ internal enum NativeV2PushPayloads {
                            action: String? = nil, push: [String: Any]? = nil,
                            observationId: String? = nil) -> [String: Any] {
         var payload: [String: Any] = ["kind": kind, "observation_source": observationSource]
+        let typedAction = diagnosticAction(action)
         NativeV2PushObservation.set(&payload, [("outcome", outcome), ("reason", reason),
                                                ("duration_ms", durationMs), ("error_code", errorCode),
-                                               ("action", action), ("push", push),
+                                               ("action", typedAction), ("push", push),
                                                ("observation_id", observationId)])
+        // Any other CallKit action (CXStartCallAction is `start`) has no NativeCallAction
+        // value: sent as `action`, the record fails its typed encode and the proxy drops
+        // it after it took a sequence number. It rides as a bounded extra fact instead.
+        if typedAction == nil, let other = action?.lowercased(),
+           other.range(of: "^[a-z][a-z_]{0,31}$", options: .regularExpression) != nil {
+            payload["extra"] = ["callkit_action": other]
+        }
         return payload
+    }
+
+    /// `PushDiagnosticPayload.action`: ANSWER, DECLINE or END only (native_push.proto).
+    static func diagnosticAction(_ action: String?) -> String? {
+        guard let action = action?.lowercased(), ["answer", "decline", "end"].contains(action) else { return nil }
+        return action
     }
 }
 
@@ -420,11 +442,8 @@ internal final class CallReportV2 {
             guard telemetryAllowed else { return }
             let observedAt = timestamp ?? NativeV2Owner.timestamp()
             var payload = payload
-            // SDK-owned producers never set `extra`; a host-provided one fills the
-            // space only when it is still vacant (first-wins: SDK-owned stays).
-            if let extra = NativeV2PushObservation.parsedExtra(extraJson), payload["extra"] == nil {
-                payload["extra"] = extra
-            }
+            // A host-provided `extra` merges under any SDK-owned keys (SDK-owned stays).
+            payload["extra"] = NativeV2PushObservation.mergedExtra(payload["extra"], host: extraJson)
             guard let json = NativeV2PushObservation.frozenJSON(payload) else { return }
             let nativeTarget = target?.native as? NativeV2Call
             // Explicit known-call intent is preserved: when the caller supplied a call
@@ -769,9 +788,7 @@ internal final class CallReportV2Call {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) {
             var payload = payload
-            if let extra = NativeV2PushObservation.parsedExtra(extraJson), payload["extra"] == nil {
-                payload["extra"] = extra
-            }
+            payload["extra"] = NativeV2PushObservation.mergedExtra(payload["extra"], host: extraJson)
             guard let json = NativeV2PushObservation.frozenJSON(payload),
                   let target = native as? NativeV2Call else { return }
             target.owner.nativePushEvent(name: name, json: json,
@@ -1991,6 +2008,22 @@ internal enum NativeV2PairTracking {
             advanced = max(count, 1)
         }
         return max(advanced, reported ?? 0)
+    }
+
+    /// The candidate_pair area's fields, or nil when the record has no binary form.
+    /// `call_candidate_pair_changed` needs both candidates: a pair_changes-only record
+    /// (pair not resolved yet, or gone while the peer fails) would be dropped by the
+    /// proxy after it took a sequence number, so it is not emitted. Both candidates ride
+    /// on every pair record (a one-sided move still names the whole pair), and on a move
+    /// the pair the call moved away from rides as `previous_*`.
+    static func pairAreaFields(media: [String: Any], movedFrom: (local: [String: Any]?, remote: [String: Any]?)) -> [String: Any]? {
+        guard let local = media["local_candidate"] as? [String: Any],
+              let remote = media["remote_candidate"] as? [String: Any] else { return nil }
+        var fields: [String: Any] = ["local_candidate": local, "remote_candidate": remote]
+        if let count = media["pair_changes"] { fields["pair_changes"] = count }
+        if let previous = movedFrom.local { fields["previous_local_candidate"] = previous }
+        if let previous = movedFrom.remote { fields["previous_remote_candidate"] = previous }
+        return fields
     }
 }
 
@@ -3802,12 +3835,16 @@ private final class NativeV2Call {
         // selected pair moved since the last snapshot, the prior pair's candidates ride
         // on the event, and `pair_changes` is the call's running count of moves.
         var pairMoved = false
+        // The pair the call moved away from: captured before the tracking advances, so the
+        // event names the prior pair rather than repeating the current one.
+        var movedFrom: (local: [String: Any]?, remote: [String: Any]?) = (nil, nil)
         if let local = media["local_candidate"] as? [String: Any], let remote = media["remote_candidate"] as? [String: Any] {
             let reported = NativeV2MediaSnapshot.finiteNumber(media["pair_changes"])
             pairMoved = NativeV2PairTracking.pairMoved(previousLocal: previousPairLocal, previousRemote: previousPairRemote,
                                        local: local, remote: remote)
             pairChangeCount = NativeV2PairTracking.advancedPairChangeCount(count: pairChangeCount, moved: pairMoved,
                                                            hadPrevious: previousPairLocal != nil, reported: reported)
+            if pairMoved { movedFrom = (previousPairLocal, previousPairRemote) }
             previousPairLocal = local
             previousPairRemote = remote
             media["pair_changes"] = max(reported ?? 0, pairChangeCount)
@@ -3838,7 +3875,8 @@ private final class NativeV2Call {
             previousMedia.merge(media, uniquingKeysWith: { _, new in new })
             for (area, changes) in areas {
                 let areaChanges = changed.filter { changes.contains($0) }
-                guard !areaChanges.isEmpty else { continue }
+                // The audio record's binary form requires the measured `sending` state.
+                guard !areaChanges.isEmpty, area != "audio" || media["sending"] != nil else { continue }
                 var payload: [String: Any] = [:]
                 for (key, change) in fieldChanges where changes.contains(change) && (initial || areaChanges.contains(change)) {
                     payload[key] = media[key]
@@ -3847,11 +3885,9 @@ private final class NativeV2Call {
                 switch area {
                 case "codec": extra = NativeV2RtpFacts.codecExtra(rows: rows, transceiver: transceiver)
                 case "candidate_pair":
+                    guard let fields = NativeV2PairTracking.pairAreaFields(media: media, movedFrom: movedFrom) else { continue }
+                    payload = fields
                     extra = NativeV2RtpFacts.pairExtra(rows: rows)
-                    if pairMoved {
-                        if let previous = previousPairLocal { payload["previous_local_candidate"] = previous }
-                        if let previous = previousPairRemote { payload["previous_remote_candidate"] = previous }
-                    }
                 case "audio":
                     payload["sending"] = media["sending"]
                     payload.merge(audioFacts.fields, uniquingKeysWith: { current, _ in current })
