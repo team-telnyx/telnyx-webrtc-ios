@@ -70,7 +70,11 @@ final class CallReportV2SessionFactsTests: XCTestCase {
         report.network(.wifi)
         let call = report.begin(id: "live-call", outbound: true, reattach: false, trickleIce: true,
                                 forceRelay: false, iceServerCount: 1)
-        report.socketClosed(code: 1006, local: false, reconnect: true, failed: true)
+        // Two sockets: one that never opened (socket_failed), one that opened (socket_closed).
+        report.socketStarted(url: URL(string: "wss://loopback.invalid/failed")!)
+        report.socketClosed(code: 1006, local: false, reconnect: true, transportError: true)
+        report.socketStarted(url: URL(string: "wss://loopback.invalid/closed")!)
+        report.opened()
         report.socketClosed(code: 1001, local: false, reconnect: true)
         report.error(TxError.socketConnectionFailed(reason: .socketNotConnected), isFatal: true)
         report.network(.noConnection)
@@ -198,7 +202,7 @@ final class CallReportV2SessionFactsTests: XCTestCase {
         report.network(.wifi)
         report.network(.noConnection)
         report.error(TxError.socketConnectionFailed(reason: .socketNotConnected), isFatal: true)
-        report.socketClosed(code: nil, local: true, reconnect: false, failed: false)
+        report.socketClosed(code: nil, local: true, reconnect: false, transportError: false)
         let events = waitForFrames(report)
         let stampable = events.filter { ["network_changed", "socket_closed", "socket_failed", "error"].contains($0["name"] as? String) }
         XCTAssertTrue(stampable.allSatisfy { callId(of: $0) == nil },
@@ -219,6 +223,85 @@ final class CallReportV2SessionFactsTests: XCTestCase {
             .compactMap { $0["payload"] as? [String: Any] }
             .map { "\($0["previous_state"] ?? "nil")->\($0["state"] ?? "nil")" }
         XCTAssertEqual(transitions, ["foreground->background", "background->foreground"])
+    }
+
+    // MARK: - One end per socket (JS session.ts socketEnded)
+
+    private func close(reason: String? = nil, wasClean: Bool?) -> NativeV2SocketClose {
+        NativeV2SocketClose(reason: reason, wasClean: wasClean, bufferedAmount: 0, framesSent: 3,
+                            framesReceived: 4, sinceLastSentMs: 10, sinceLastReceivedMs: 20,
+                            attemptElapsedMs: 500)
+    }
+
+    private func socketEnds(_ events: [[String: Any]]) -> [(name: String, payload: [String: Any])] {
+        events.compactMap { event in
+            guard let name = event["name"] as? String, ["socket_closed", "socket_failed"].contains(name) else { return nil }
+            return (name, event["payload"] as? [String: Any] ?? [:])
+        }
+    }
+
+    /// PROD c03 net-loss (OVN-SEQ-1 00:31Z): an open socket errored ("Network is down") and
+    /// Starscream then reported its own `.cancelled`; iOS recorded socket_failed AND a client
+    /// socket_closed. JS records one socket_closed: no close frame, so 1006 / network / unclean.
+    @available(iOS 13.0, *)
+    func testOpenSocketTransportErrorClosesOnceAsNetwork() {
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
+        let report = makeCaptureOnlyReport()
+        report.socketStarted(url: URL(string: "wss://loopback.invalid/open")!)
+        report.opened()
+        report.socketClosed(code: nil, local: false, reconnect: true, transportError: true,
+                            close: close(wasClean: false))
+        report.socketClosed(code: nil, local: true, reconnect: true, close: close(wasClean: nil))
+        let ends = socketEnds(waitForFrames(report))
+        XCTAssertEqual(ends.map { $0.name }, ["socket_closed"], "one end per socket, and it opened")
+        let payload = ends.first?.payload ?? [:]
+        XCTAssertEqual((payload["close_code"] as? NSNumber)?.intValue, 1006)
+        XCTAssertEqual(payload["closed_by"] as? String, "network")
+        XCTAssertEqual(((payload["extra"] as? [String: Any])?["was_clean"] as? NSNumber)?.boolValue, false)
+        XCTAssertNil(payload["reason"])
+    }
+
+    /// JS d6c00243: a server close frame (4014 gateway_down) is the socket's end; the
+    /// teardown Starscream reports after it adds nothing.
+    @available(iOS 13.0, *)
+    func testServerCloseIsTheOnlyEndOfItsSocket() {
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
+        let report = makeCaptureOnlyReport()
+        report.socketStarted(url: URL(string: "wss://loopback.invalid/server-close")!)
+        report.opened()
+        report.socketClosed(code: 4014, local: false, reconnect: true,
+                            close: close(reason: "gateway_down", wasClean: true))
+        report.socketClosed(code: nil, local: true, reconnect: true, close: close(wasClean: nil))
+        let ends = socketEnds(waitForFrames(report))
+        XCTAssertEqual(ends.map { $0.name }, ["socket_closed"])
+        let payload = ends.first?.payload ?? [:]
+        XCTAssertEqual((payload["close_code"] as? NSNumber)?.intValue, 4014)
+        XCTAssertEqual(payload["reason"] as? String, "gateway_down")
+        XCTAssertEqual(payload["closed_by"] as? String, "server")
+        XCTAssertEqual(((payload["extra"] as? [String: Any])?["was_clean"] as? NSNumber)?.boolValue, true)
+    }
+
+    /// A socket that never opened fails once, whichever Starscream event ends it; the next
+    /// socket gets its own end.
+    @available(iOS 13.0, *)
+    func testNeverOpenedSocketFailsOnceAndTheNextSocketEndsAgain() {
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
+        let report = makeCaptureOnlyReport()
+        report.socketStarted(url: URL(string: "wss://loopback.invalid/1")!)
+        report.socketClosed(code: nil, local: false, reconnect: true, transportError: true,
+                            close: close(wasClean: false))
+        report.socketClosed(code: nil, local: true, reconnect: true, close: close(wasClean: nil))
+        report.socketStarted(url: URL(string: "wss://loopback.invalid/2")!)
+        report.socketClosed(code: nil, local: true, reconnect: false, close: close(wasClean: nil))
+        let ends = socketEnds(waitForFrames(report))
+        XCTAssertEqual(ends.map { $0.name }, ["socket_failed", "socket_failed"],
+                       "a client teardown before open is a failed attempt too (JS openedAt)")
+        XCTAssertEqual((ends.first?.payload["attempt"] as? NSNumber)?.intValue, 1)
+        XCTAssertEqual((ends.last?.payload["attempt"] as? NSNumber)?.intValue, 2)
+        XCTAssertEqual(((ends.first?.payload["error"] as? [String: Any])?["code"] as? String), "45001")
     }
     #endif
 }

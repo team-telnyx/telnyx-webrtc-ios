@@ -620,11 +620,12 @@ internal final class CallReportV2 {
         if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.socketStarted(url: url.absoluteString) }
         #endif
     }
-    func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool = false,
+    func socketClosed(code: Int?, local: Bool, reconnect: Bool, transportError: Bool = false,
                       close: NativeV2SocketClose? = nil) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) {
-            (owner as? NativeV2Owner)?.socketClosed(code: code, local: local, reconnect: reconnect, failed: failed, close: close)
+            (owner as? NativeV2Owner)?.socketClosed(code: code, local: local, reconnect: reconnect,
+                                                    transportError: transportError, close: close)
         }
         #endif
     }
@@ -2131,6 +2132,8 @@ private final class NativeV2Owner {
     /// `connect_to_ready_ms` keeps its socket-start anchor.
     private let creationStartedAt: Double
     private var socketOpenedAt: Double?
+    /// JS `socket.ended`: the current socket's end is already recorded.
+    private var socketEnded = false
     private var socketAttempt = 0.0
     /// JS `socket.target.resumeVoiceSdkId`: the session identity the current socket
     /// URL resumes (only set when the URL carries `voice_sdk_id`).
@@ -2747,6 +2750,7 @@ private final class NativeV2Owner {
         let resume = NativeV2SocketFacts.resumeVoiceSdkId(from: url)
         enqueue { done in
             self.socketUrl = url; self.socketStartedAt = observedAt; self.socketOpenedAt = nil
+            self.socketEnded = false
             if self.firstSocketStartedAt == nil { self.firstSocketStartedAt = observedAt }
             self.socketAttempt += 1; self.ready = false
             self.resumeVoiceSdkId = resume
@@ -2759,11 +2763,19 @@ private final class NativeV2Owner {
         }
     }
 
-    func socketClosed(code: Int?, local: Bool, reconnect: Bool, failed: Bool, close: NativeV2SocketClose?) {
+    /// JS `socketEnded` (session.ts): one end per socket, and the socket's own history
+    /// picks the record: `socket_failed` when it never opened, else `socket_closed`.
+    /// Starscream reports a server close or a transport error and then its own
+    /// `.cancelled` teardown for the same socket; only the first end is recorded.
+    /// A transport error on an open socket carries no close frame, so its close code
+    /// is 1006 (RFC 6455 §7.1.5; the browser's close event for a lost network).
+    func socketClosed(code: Int?, local: Bool, reconnect: Bool, transportError: Bool, close: NativeV2SocketClose?) {
         let timestamp = Self.timestamp()
         let observedAt = ProcessInfo.processInfo.systemUptime
         enqueue { done in
-            if failed {
+            guard !self.socketEnded else { done(); return }
+            self.socketEnded = true
+            if self.socketOpenedAt == nil {
                 let failedExtra = NativeV2SocketFacts.failedExtra(close: close, online: self.onlineNow)
                 let failure = CodedErrorInfo(name: NativeV2SocketFacts.connectionFailedName,
                                              message: NativeV2SocketFacts.failedMessage(close: close),
@@ -2786,10 +2798,11 @@ private final class NativeV2Owner {
                     if let sinceSent = close.sinceLastSentMs { extra["since_last_sent_ms"] = sinceSent }
                     if let sinceReceived = close.sinceLastReceivedMs { extra["since_last_received_ms"] = sinceReceived }
                 }
+                let closeCode = code ?? (transportError ? 1006 : nil)
                 self.observeShared(EventPayload.SocketClosed(value: SocketClosedPayload(
-                    close_code: code.map { KotlinDouble(double: Double($0)) },
+                    close_code: closeCode.map { KotlinDouble(double: Double($0)) },
                     reason: close?.reason.flatMap { $0.isEmpty ? nil : $0 },
-                    closed_by: Self.socketClosedBy(local: local, code: code),
+                    closed_by: Self.socketClosedBy(local: local, code: closeCode),
                     open_duration_ms: self.socketOpenedAt.map { max(0, observedAt - $0) * 1000 } ?? 0,
                     will_reconnect: KotlinBoolean(bool: reconnect),
                     extra: NativeV2RawCallOptions.kotlinOptions(extra))), timestamp: timestamp, done: done)

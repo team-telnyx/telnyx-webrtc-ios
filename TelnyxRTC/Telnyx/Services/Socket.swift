@@ -219,6 +219,9 @@ extension Socket : WebSocketDelegate {
 
     
     func didReceive(event: WebSocketEvent, client: WebSocketClient) {
+        // Telemetry describes the current socket only: a replaced socket's late teardown
+        // must not end the socket that superseded it (JS keys its SocketState per ws).
+        let isCurrentSocket = client === socket
         switch event {
         case .connected(let headers):
             // Connection successful - cancel timeout timer
@@ -233,8 +236,10 @@ extension Socket : WebSocketDelegate {
             //This are server side disconnections
             cancelConnectionTimeout()
             isConnected = false
-            callReportV2?.socketClosed(code: Int(code), local: false, reconnect: reconnect,
-                close: socketClose(reason: reason, wasClean: Int(code) != 1006))
+            if isCurrentSocket {
+                callReportV2?.socketClosed(code: Int(code), local: false, reconnect: reconnect,
+                    close: socketClose(reason: reason, wasClean: Int(code) != 1006))
+            }
             if suppressDisconnectCallbackAfterConnectionTimeout {
                 suppressDisconnectCallbackAfterConnectionTimeout = false
                 Logger.log.scoped(self).i(message: "Socket:: websocket disconnected after connection timeout: \(reason) with code: \(code)")
@@ -252,8 +257,10 @@ extension Socket : WebSocketDelegate {
             break;
 
         case .cancelled:
-            callReportV2?.socketClosed(code: nil, local: true, reconnect: reconnect,
-                close: socketClose(reason: nil, wasClean: nil))
+            if isCurrentSocket {
+                callReportV2?.socketClosed(code: nil, local: true, reconnect: reconnect,
+                    close: socketClose(reason: nil, wasClean: nil))
+            }
             cancelConnectionTimeout()
             isConnected = false
             if suppressDisconnectCallbackAfterConnectionTimeout {
@@ -270,9 +277,11 @@ extension Socket : WebSocketDelegate {
             // JS Connection.ts onerror: every socket error raises WEBSOCKET_ERROR (45002,
             // non-fatal) next to the close facts.
             callReportV2?.socketError(.websocketError)
-            callReportV2?.socketClosed(code: nil, local: false,
-                reconnect: shouldFallbackToAuto(signalingServer: signalingServer), failed: true,
-                close: socketClose(reason: nil, wasClean: false))
+            if isCurrentSocket {
+                callReportV2?.socketClosed(code: nil, local: false,
+                    reconnect: shouldFallbackToAuto(signalingServer: signalingServer), transportError: true,
+                    close: socketClose(reason: nil, wasClean: false))
+            }
             cancelConnectionTimeout()
             isConnected = false
             if suppressDisconnectCallbackAfterConnectionTimeout {
