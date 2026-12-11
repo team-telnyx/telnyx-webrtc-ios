@@ -4,6 +4,7 @@
 
 ### Breaking Changes
 - **Swift Package Manager Only**: The SDK is now distributed through Swift Package Manager only. Starting with 4.3.0, new versions are no longer published to CocoaPods; existing pod versions remain available. Add the SDK with `https://github.com/team-telnyx/telnyx-webrtc-ios` in Xcode or `Package.swift` ([#435](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/435)).
+- **Telnyx WebRTC Build**: The SDK now uses Telnyx's own build of Google WebRTC (`team-telnyx/ios-webrtc-library` 150.0.1, module `TelnyxWebRTC`) instead of `stasel/WebRTC`. Its Objective-C classes carry a `TNX` prefix so they cannot collide with another WebRTC framework in your app. `TelnyxRTC` exports the usual names (`RTCIceServer`, `RTCPeerConnection` and so on) as type aliases, so apps that only `import TelnyxRTC` compile unchanged. If your app has `import WebRTC` only for these types, replace it with `import TelnyxRTC` ([#451](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/451)).
 
 ### Enhancements
 - **Call Recovery on Cellular Radio Changes**: The SDK now observes cellular data changes that `NWPathMonitor` does not report. A dual-SIM data line switch reconnects and reattaches active and held calls, as a Wi-Fi/cellular switch does. A radio technology change, such as LTE to 5G, first probes signaling and samples inbound RTP, and restarts ICE or reattaches only if signaling or media has stopped, so healthy calls are not interrupted ([#447](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/447)).
