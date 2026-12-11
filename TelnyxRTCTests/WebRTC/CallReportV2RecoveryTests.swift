@@ -70,6 +70,15 @@ final class CallReportV2RecoveryTests: XCTestCase {
         }
     }
 
+    /// The event's occurred-at stamp (ISO-8601), whichever key the frame carries it under.
+    private func stamp(of event: [String: Any]) -> String? {
+        for key in ["occurred_at", "ts", "timestamp"] {
+            if let value = event[key] as? String { return value }
+        }
+        XCTFail("no timestamp key in event: \(event.keys.sorted())")
+        return nil
+    }
+
     // MARK: - Drop keeps recovering; reattach ends the segment
 
     #if canImport(TelnyxSharedModule)
@@ -99,7 +108,17 @@ final class CallReportV2RecoveryTests: XCTestCase {
         XCTAssertEqual((ended["cause_code"] as? NSNumber)?.doubleValue ?? 0, 16.0, accuracy: 0.01)
         XCTAssertEqual(((ended["extra"] as? [String: Any])?["hangup_initiator"] as? String) ?? "",
                        "sdk:attach-recovery")
-        XCTAssertEqual(ended["last_state"] as? String, "recovering")
+        // JS telemetry never records recovering as last_state: the replaced segment
+        // reports the state it was in before recovery (JS 07b6e4b3 seq 788,
+        // d6c00243 seq 1763: last_state active).
+        XCTAssertEqual(ended["last_state"] as? String, "active")
+        // JS stamps the old segment's call_ended before the reattached call_started.
+        let endedEvent = events.first { $0["name"] as? String == "call_ended" } ?? [:]
+        let reattachStarted = events.last { $0["name"] as? String == "call_started" } ?? [:]
+        if let endedAt = stamp(of: endedEvent), let startedAt = stamp(of: reattachStarted) {
+            XCTAssertLessThanOrEqual(endedAt, startedAt,
+                                     "the replaced segment ends no later than the reattached one starts")
+        }
 
         XCTAssertEqual(states(events), ["<null>->active", "active->recovering",
                                         "new->recovering", "recovering->active"])
@@ -132,7 +151,8 @@ final class CallReportV2RecoveryTests: XCTestCase {
         XCTAssertEqual(ended["end_reason"] as? String, "network_lost")
         XCTAssertEqual(ended["cause"] as? String, "RECOVERY_ON_TIMER_EXPIRE")
         XCTAssertEqual((ended["cause_code"] as? NSNumber)?.doubleValue ?? 0, 102.0, accuracy: 0.01)
-        XCTAssertEqual(ended["last_state"] as? String, "recovering")
+        XCTAssertEqual(ended["last_state"] as? String, "active",
+                       "JS last_state skips recovering: the call was active before it was lost")
         XCTAssertEqual(((ended["extra"] as? [String: Any])?["hangup_initiator"] as? String) ?? "",
                        "sdk:reconnection-timeout")
         XCTAssertTrue(callId(of: events.first { $0["name"] as? String == "call_ended" } ?? [:]) == "lost-call")
@@ -154,6 +174,65 @@ final class CallReportV2RecoveryTests: XCTestCase {
         let events = waitForFrames(report)
         XCTAssertFalse(events.contains { $0["name"] as? String == "error" },
                        "no call-less fatal error may follow the terminal call_ended")
+    }
+
+    @available(iOS 13.0, *)
+    func testHeldCallLostInRecoveryReportsHeldAsLastState() {
+        let report = makeCaptureOnlyReport()
+        let call = report.begin(id: "held-lost-call", outbound: true, reattach: false, trickleIce: true,
+                                forceRelay: false, iceServerCount: 1)
+        call.state(.ACTIVE)
+        call.state(.HELD)
+        call.state(.DROPPED(reason: .networkLost))
+        call.state(.RECONNECTING(reason: .networkLost))
+        call.state(.DONE())
+        call.finish(peer: nil, reason: CallTerminationReason(cause: "NORMAL_CLEARING", causeCode: 16),
+                    local: true, sdkInitiated: false) {}
+        let ended = endedPayload(waitForFrames(report))
+        XCTAssertEqual(ended["end_reason"] as? String, "network_lost")
+        XCTAssertEqual(ended["last_state"] as? String, "held")
+    }
+
+    @available(iOS 13.0, *)
+    func testReattachedSegmentLostBeforeActiveReportsNew() {
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
+        let report = makeCaptureOnlyReport()
+        let original = report.begin(id: "relost-call", outbound: true, reattach: false, trickleIce: true,
+                                    forceRelay: false, iceServerCount: 1)
+        original.state(.ACTIVE)
+        original.state(.DROPPED(reason: .networkLost))
+        _ = waitForFrames(report)
+        // JS: the attach-built call starts at new and onState(recovering) is not a
+        // last_state, so a reattach that never reaches active ends with last_state new.
+        let reattached = report.begin(id: "relost-call", outbound: true, reattach: true, trickleIce: true,
+                                      forceRelay: false, iceServerCount: 1)
+        reattached.state(.DONE())
+        reattached.finish(peer: nil, reason: CallTerminationReason(cause: "NORMAL_CLEARING", causeCode: 16),
+                          local: true, sdkInitiated: false) {}
+        let events = waitForFrames(report)
+        let ended = events.filter { $0["name"] as? String == "call_ended" }
+            .compactMap { $0["payload"] as? [String: Any] }
+        XCTAssertEqual(ended.count, 2)
+        XCTAssertEqual(ended.first?["last_state"] as? String, "active")
+        XCTAssertEqual(ended.last?["end_reason"] as? String, "network_lost")
+        XCTAssertEqual(ended.last?["last_state"] as? String, "new")
+    }
+
+    @available(iOS 13.0, *)
+    func testDoneBeforeFinishKeepsTheLastLiveStateNotHangup() {
+        let report = makeCaptureOnlyReport()
+        let call = report.begin(id: "done-first-call", outbound: true, reattach: false, trickleIce: true,
+                                forceRelay: false, iceServerCount: 1)
+        call.state(.ACTIVE)
+        call.state(.DONE())
+        call.finish(peer: nil, reason: CallTerminationReason(cause: "NORMAL_CLEARING", causeCode: 16),
+                    local: true, sdkInitiated: false) {}
+        let events = waitForFrames(report)
+        let ended = endedPayload(events)
+        // JS telemetry never records hangup as last_state.
+        XCTAssertEqual(ended["last_state"] as? String, "active")
+        XCTAssertEqual(states(events), ["<null>->active", "active->hangup", "hangup->destroy"])
     }
     #endif
 }
