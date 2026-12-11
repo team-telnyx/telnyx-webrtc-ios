@@ -2266,14 +2266,48 @@ extension TxClient : SocketDelegate {
             timer.setEventHandler { [weak self] in
                 guard let self = self else { return }
                 Logger.log.i(message: "Reconnect TimeOut : after \(self.txConfig?.reconnectTimeout ?? TxConfig.DEFAULT_TIMEOUT) secs")
-                
+
+                // VSDK-336 / IOS-C20: Hop the calls-touching work onto the main queue.
+                //
+                // This timer fires on `reconnectQueue` (a private serial GCD queue). It used
+                // to call `updateActiveCallsState()` and `disconnect()` directly from this
+                // queue, which iterate the `calls: [UUID: Call]` dictionary. All other
+                // `self.calls` mutations (newCall, endFromCallkit, createIncomingCall,
+                // callStateUpdated, disconnect) happen on the main thread, so iterating
+                // `self.calls` from `reconnectQueue` while the main thread was mutating it
+                // produced an unsynchronized-dictionary race that could crash with
+                // EXC_BAD_INSTRUCTION (mutated during iteration) or yield torn reads.
+                //
+                // Dispatching the calls-touching work to `.main` serializes every read and
+                // write of `self.calls` on a single thread and matches the comment that
+                // already documented this intent ("Execute timeout actions on main queue
+                // for UI updates"). `disconnect()` preserves local hangups without
+                // arguments now (VSUP-307 / PR #429 made preservation unconditional), so
+                // the reconnect-timeout path keeps calling the plain API.
+                //
+                // Main's connection-generation guards (2af2c7a8) travel with the hop: the
+                // generation is snapshotted here on `reconnectQueue`, and each
+                // calls-touching step re-checks it on the main queue, so a reconnect that
+                // raced the timeout bails out instead of tearing down a live session or
+                // publishing a stale reconnectFailed error. `disconnect()` bumps the
+                // generation by exactly 1, which is what the second guard expects before
+                // the error is emitted.
+
                 let generation = self.connectionGeneration
+
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.updateActiveCallsState(callState: CallState.DONE(reason: nil))
+                    guard self.connectionGeneration == generation else { return }
+                    self.disconnect()
+                    guard self.connectionGeneration == generation &+ 1 else { return }
+                    self.delegate?.onClientError(error: TxError.callFailed(reason: .reconnectFailed))
+                }
+
+                // Timer reference cleanup stays on `reconnectQueue` — it does not touch
+                // `self.calls` and must run on the queue that owns the DispatchSourceTimer
+                // lifecycle.
                 self.reconnectTimeoutTimer = nil
-                self.updateActiveCallsState(callState: CallState.DONE(reason: nil))
-                guard self.connectionGeneration == generation else { return }
-                self.disconnect()
-                guard self.connectionGeneration == generation &+ 1 else { return }
-                self.delegate?.onClientError(error: TxError.callFailed(reason: .reconnectFailed))
             }
             
             // Store reference and start timer
