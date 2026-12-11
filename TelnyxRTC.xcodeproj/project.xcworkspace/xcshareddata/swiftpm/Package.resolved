@@ -1,5 +1,5 @@
 {
-  "originHash" : "d20cce45de75abca3941b06f8b64ca0fd41e316d97c19902a5a43e15e5859083",
+  "originHash" : "dbf0f3672d36cfcc3f73be2e82c9214940c65999e6b4e102fc7b970628686dd1",
   "pins" : [
     {
       "identity" : "abseil-cpp-binary",
@@ -92,6 +92,15 @@
       }
     },
     {
+      "identity" : "ios-webrtc-library",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/team-telnyx/ios-webrtc-library.git",
+      "state" : {
+        "revision" : "8c22696774238a98fbaac439985b17a8622cb17c",
+        "version" : "150.0.1"
+      }
+    },
+    {
       "identity" : "leveldb",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/firebase/leveldb.git",
@@ -143,15 +152,6 @@
       "state" : {
         "revision" : "fed2f76413026cb0ae90999a8c9116949dfe6aa6",
         "version" : "1.41.0"
-      }
-    },
-    {
-      "identity" : "webrtc",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/stasel/WebRTC.git",
-      "state" : {
-        "revision" : "6ed87f05368632f71dc95c89c14c051561710925",
-        "version" : "150.0.0"
       }
     }
   ],

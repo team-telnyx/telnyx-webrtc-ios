@@ -1,21 +1,21 @@
 {
   "pins" : [
     {
+      "identity" : "ios-webrtc-library",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/team-telnyx/ios-webrtc-library.git",
+      "state" : {
+        "revision" : "8c22696774238a98fbaac439985b17a8622cb17c",
+        "version" : "150.0.1"
+      }
+    },
+    {
       "identity" : "starscream",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/daltoniam/Starscream.git",
       "state" : {
         "revision" : "c6bfd1af48efcc9a9ad203665db12375ba6b145a",
         "version" : "4.0.8"
-      }
-    },
-    {
-      "identity" : "webrtc",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/stasel/WebRTC.git",
-      "state" : {
-        "revision" : "6ed87f05368632f71dc95c89c14c051561710925",
-        "version" : "150.0.0"
       }
     }
   ],

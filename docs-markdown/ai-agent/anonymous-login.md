@@ -79,7 +79,7 @@ client.anonymousLogin(
 ### With Custom Server Configuration
 
 ```swift
-import WebRTC
+import TelnyxWebRTC
 
 // Example 1: Custom signaling server only
 let customSignalingServer = URL(string: "wss://your-custom-signaling-server.com")!

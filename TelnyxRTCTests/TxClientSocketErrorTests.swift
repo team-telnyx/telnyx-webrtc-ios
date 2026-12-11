@@ -7,7 +7,7 @@
 
 import XCTest
 import CallKit
-import WebRTC
+import TelnyxWebRTC
 @testable import TelnyxRTC
 
 final class TxClientRoutingIdentityTests: XCTestCase {

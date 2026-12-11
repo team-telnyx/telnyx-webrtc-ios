@@ -6,7 +6,7 @@
 //
 
 import XCTest
-import WebRTC
+import TelnyxWebRTC
 @testable import TelnyxRTC
 
 /// Tiny deterministic Bundle fixture: `NativeV2StartupFacts.read(bundle:...)` consults

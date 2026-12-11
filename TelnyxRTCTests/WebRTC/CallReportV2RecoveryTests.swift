@@ -5,7 +5,7 @@
 //  Copyright © 2026 Telnyx LLC. All rights reserved.
 //
 
-import WebRTC
+import TelnyxWebRTC
 import XCTest
 @testable import TelnyxRTC
 

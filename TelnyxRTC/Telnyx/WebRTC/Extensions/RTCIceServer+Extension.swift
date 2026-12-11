@@ -1,4 +1,4 @@
-import WebRTC
+import TelnyxWebRTC
 import Foundation
 
 // MARK: - RTCIceServer Extension

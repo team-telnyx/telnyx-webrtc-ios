@@ -17,6 +17,25 @@
 - **Shared Module 0.2.10**: The SDK consumes the published `TelnyxSharedModule` 0.2.10 release (SwiftPM), which adds the `login_failed` end-reason mapping and the `media_permission` event payload to the shared Call Report V2 contract. No host behavior change.
 - **Shared Module 0.2.9**: The SDK consumes the published `TelnyxSharedModule` 0.2.9 release (SwiftPM), where a pre-login `1000 telemetry_disabled` close turns telemetry off exactly like `telemetry_control {"enabled": false}` — no reconnect or retry, queued telemetry dropped, one local debug log. The runtime status (`sends_to_server`, `disabled_by_server`) is authoritative per owner and never resets for the SDK instance.
 
+## [4.3.0](https://github.com/team-telnyx/telnyx-webrtc-ios/releases/tag/4.3.0) (2026-12-11)
+
+### Breaking Changes
+- **Swift Package Manager Only**: The SDK is now distributed through Swift Package Manager only. Starting with 4.3.0, new versions are no longer published to CocoaPods; existing pod versions remain available. Add the SDK with `https://github.com/team-telnyx/telnyx-webrtc-ios` in Xcode or `Package.swift` ([#435](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/435)).
+- **Telnyx WebRTC Build**: The SDK now uses Telnyx's own build of Google WebRTC (`team-telnyx/ios-webrtc-library` 150.0.1, module `TelnyxWebRTC`) instead of `stasel/WebRTC`. Its Objective-C classes carry a `TNX` prefix so they cannot collide with another WebRTC framework in your app. `TelnyxRTC` exports the usual names (`RTCIceServer`, `RTCPeerConnection` and so on) as type aliases, so apps that only `import TelnyxRTC` compile unchanged. If your app has `import WebRTC` only for these types, replace it with `import TelnyxRTC` ([#451](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/451)).
+
+### Enhancements
+- **Call Recovery on Cellular Radio Changes**: The SDK now observes cellular data changes that `NWPathMonitor` does not report. A dual-SIM data line switch reconnects and reattaches active and held calls, as a Wi-Fi/cellular switch does. A radio technology change, such as LTE to 5G, first probes signaling and samples inbound RTP, and restarts ICE or reattaches only if signaling or media has stopped, so healthy calls are not interrupted ([#447](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/447)).
+- **ICE Restart Media-Path Diagnostics**: Call reports now include correlated before/after ufrag and RTP counter snapshots around each ICE restart. These are diagnostic only and do not change recovery ([#447](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/447)).
+
+### Bug Fixes
+- **ICE Restart With Trickle ICE**: The ICE restart offer is now sent when trickle ICE is enabled. Previously the candidate-wait timer never fired, so every ICE restart timed out after 15 seconds and fell back to a reattach ([#447](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/447)).
+- **Failures During a Signaling Probe**: A peer-connection or ICE failure, or a sustained disconnection, that arrives while a signaling probe is pending is now held and recovered once the probe resolves, instead of being dropped. A held disconnection is discarded if the peer reconnects first ([#447](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/447)).
+- **Network Updates After Monitoring Stops**: `NetworkMonitor` now ignores path updates delivered after `stopMonitoring()` ([#447](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/447)).
+- **Push Routing and Reconnect Session Identity**: Fresh credential and token logins no longer send `sessid` or `attach_call`, so they cannot inherit push routing or attach state from an earlier push. The reconnect routing ID is discarded when the region or environment changes, including regional fallback, and kept on same-region reconnects. Stale socket callbacks, queued reconnects and delayed declines can no longer replace a newer connection ([#437](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/437)).
+
+### Demo App
+- **Swift Package Manager Dependencies**: The demo app now gets Firebase, Reachability and the SDK through Swift Package Manager, and builds against the SDK source in the checkout. Open `TelnyxRTC.xcodeproj`; no CocoaPods workspace is needed ([#435](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/435), [#449](https://github.com/team-telnyx/telnyx-webrtc-ios/pull/449)).
+
 ## [4.2.4](https://github.com/team-telnyx/telnyx-webrtc-ios/releases/tag/4.2.4) (2026-11-12)
 
 ### Bug Fixes

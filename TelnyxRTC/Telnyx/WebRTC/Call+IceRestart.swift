@@ -1,5 +1,5 @@
 import Foundation
-import WebRTC
+import TelnyxWebRTC
 
 /// Per-call attempt state; raw SDP, ICE passwords and ufrags never enter logs.
 internal struct IceRestartDiagnosticAttempt {

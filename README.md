@@ -31,7 +31,7 @@ The repository includes `Config.xcconfig` with default values. To use Pre-call D
 
 ### Local SDK development and SDK tests (Swift Package Manager)
 
-Open `TelnyxRTC.xcodeproj`. Select `TelnyxRTC` to build the local SDK or `TelnyxRTCTests` to run tests. Both resolve Starscream and WebRTC through SPM. `bundle exec fastlane tests` runs credential-free tests; the protected integration workflow runs credentialed tests. No generated CocoaPods workspace is required.
+Open `TelnyxRTC.xcodeproj`. Select `TelnyxRTC` to build the local SDK or `TelnyxRTCTests` to run tests. Both resolve Starscream and Telnyx's WebRTC build (`TelnyxWebRTC`, from `team-telnyx/ios-webrtc-library`) through SPM. `bundle exec fastlane tests` runs credential-free tests; the protected integration workflow runs credentialed tests. No generated CocoaPods workspace is required.
 
 
 ## SIP Credentials
@@ -98,6 +98,8 @@ try telnyxClient.connect(txConfig: txConfig, serverConfiguration: serverConfig)
 
 ## Adding Telnyx SDK to your iOS Client Application:
 Future SDK releases are distributed through Swift Package Manager only. Existing CocoaPods releases remain available, but new versions will not be published to CocoaPods. Remove the old TelnyxRTC/WebRTC pods before adding the package to avoid duplicate binaries.
+
+The SDK uses Telnyx's own build of Google WebRTC, published as the `TelnyxWebRTC` module. Its Objective-C classes carry a `TNX` prefix so they cannot collide with another WebRTC framework in your app. `TelnyxRTC` exports the usual names (`RTCIceServer`, `RTCPeerConnection` and so on) as type aliases, so code such as custom ICE servers in `TxServerConfiguration` keeps compiling with `import TelnyxRTC`. If your app had `import WebRTC` only for these types, replace it with `import TelnyxRTC`.
 
 ### Swift Package Manager
 

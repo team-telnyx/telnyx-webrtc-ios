@@ -7,7 +7,7 @@
 //
 
 import XCTest
-import WebRTC
+import TelnyxWebRTC
 @testable import TelnyxRTC
 
 class CallReportCollectorTests: XCTestCase {

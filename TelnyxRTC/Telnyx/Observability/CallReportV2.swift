@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 import Network
-import WebRTC
+import TelnyxWebRTC
 import AVFoundation
 #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
 import TelnyxSharedModule

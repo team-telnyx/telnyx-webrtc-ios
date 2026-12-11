@@ -7,7 +7,7 @@
 
 import XCTest
 import CallKit
-import WebRTC
+import TelnyxWebRTC
 @testable import TelnyxRTC
 
 /// A push-pending call (VoIP push, app killed, CallKit ringing) that ends before the user
