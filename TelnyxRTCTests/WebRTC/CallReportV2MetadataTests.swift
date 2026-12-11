@@ -948,7 +948,9 @@ final class CallReportV2MetadataTests: XCTestCase {
         XCTAssertNil(NativeV2RtpFacts.inputSettings(sampleRate: .nan, inputChannels: 0))
         XCTAssertEqual(NativeV2RtpFacts.inputSettings(sampleRate: 0, inputChannels: 2)?["channel_count"] as? Double, 2)
         // The Kotlin decode accepts the area payload with input_settings.
-        let audio: [String: Any] = ["changed": ["sending"], "sending": true, "input_settings": settings]
-        XCTAssertNotNil(NativeV2RtpFacts.mediaEvent(audio))
+        if #available(iOS 13.0, *) {
+            let audio: [String: Any] = ["changed": ["sending"], "sending": true, "input_settings": settings]
+            XCTAssertNotNil(NativeV2RtpFacts.mediaEvent(audio))
+        }
     }
 }
