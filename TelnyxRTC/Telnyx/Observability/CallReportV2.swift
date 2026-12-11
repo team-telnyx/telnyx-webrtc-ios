@@ -650,6 +650,12 @@ internal final class CallReportV2 {
         #endif
     }
     #if DEBUG
+    /// Test-only observation of each disconnect-park decision of the live owner.
+    internal func observeDisconnectParkForTesting(_ observer: @escaping (V2DisconnectParkPolicy.Decision) -> Void) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (owner as? NativeV2Owner)?.parkDecisionObserverForTesting = observer }
+        #endif
+    }
     /// Test-only ingress observation of the live owner: the queued count and the
     /// drop counter of its bounded queue.
     internal func ingressStateForTesting() -> (queued: Int, drops: Int64)? {
@@ -758,6 +764,28 @@ private final class V2TerminalFlushBackgroundHold {
         identifier = UIBackgroundTaskIdentifier.invalid
         lock.unlock()
         V2BackgroundTask.end(id)
+    }
+}
+
+/// When the disconnect flush may park the V2 sender. Records still pending (the
+/// terminal `call_ended` of a call that ended while offline) keep it unparked so its own
+/// retries deliver them once the network returns, up to a bound; records that just left
+/// the queue get one more transmit window before the park closes the transport.
+internal enum V2DisconnectParkPolicy {
+    enum Decision: Equatable { case park, wait, linger }
+    static let pollInterval: TimeInterval = 2
+    static let undeliveredMaxWait: TimeInterval = 300
+
+    static func decide(
+        pendingCount: Int,
+        sendsToServer: Bool,
+        sawUndelivered: Bool,
+        now: TimeInterval,
+        deadline: TimeInterval
+    ) -> Decision {
+        guard sendsToServer, now < deadline else { return .park }
+        if pendingCount > 0 { return .wait }
+        return sawUndelivered ? .linger : .park
     }
 }
 
@@ -2228,6 +2256,9 @@ private final class NativeV2Owner {
     /// Set by `suspendAfterTerminalFlush`, cleared by `configure` (a new connect): the
     /// deferred park only applies to the disconnect that requested it.
     private var pendingDisconnectSuspend = false
+    #if DEBUG
+    var parkDecisionObserverForTesting: ((V2DisconnectParkPolicy.Decision) -> Void)?
+    #endif
     /// Bounded window the disconnect flush waits before parking the sender.
     static let disconnectFlushGrace: TimeInterval = V2TerminalFlushBackgroundHold.transmitGrace
     private let pathMonitor = NWPathMonitor()
@@ -3233,15 +3264,39 @@ private final class NativeV2Owner {
             self.pendingDisconnectSuspend = true
             done()
         }
+        let deadline = ProcessInfo.processInfo.systemUptime + V2DisconnectParkPolicy.undeliveredMaxWait
         DispatchQueue.main.asyncAfter(deadline: .now() + NativeV2Owner.disconnectFlushGrace) { [weak self] in
             guard let self else { hold.release(); return }
-            self.enqueue { done in
-                if self.pendingDisconnectSuspend {
-                    self.runtime.suspendTelemetry { _ in
-                        hold.release()
-                        done()
+            self.parkWhenDelivered(hold: hold, deadline: deadline, sawUndelivered: false)
+        }
+    }
+    /// Parks the sender only once nothing is left undelivered. A terminal `call_ended`
+    /// queued while offline (the reconnect give-up) stays pending: the unparked sender
+    /// keeps its own retry policy and delivers it once the network returns (Android does
+    /// not park on the give-up at all). Past the bound it parks with the records still
+    /// pending; the next connect resumes the sender and flushes them. Never dropped.
+    private func parkWhenDelivered(hold: V2TerminalFlushBackgroundHold, deadline: TimeInterval, sawUndelivered: Bool) {
+        enqueue { done in
+            guard self.pendingDisconnectSuspend else { hold.release(); done(); return }
+            self.runtime.snapshot { snapshot, _ in
+                let decision = V2DisconnectParkPolicy.decide(
+                    pendingCount: Int(snapshot?.pendingCount ?? 0),
+                    sendsToServer: snapshot.map { $0.sendsToServer && !$0.disabledByServer } ?? false,
+                    sawUndelivered: sawUndelivered, now: ProcessInfo.processInfo.systemUptime, deadline: deadline)
+                #if DEBUG
+                self.parkDecisionObserverForTesting?(decision)
+                #endif
+                guard case .park = decision else {
+                    // The UIKit hold only covers the first bounded window.
+                    hold.release()
+                    done()
+                    let delay = decision == .linger ? NativeV2Owner.disconnectFlushGrace : V2DisconnectParkPolicy.pollInterval
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        self?.parkWhenDelivered(hold: hold, deadline: deadline, sawUndelivered: decision == .wait)
                     }
-                } else {
+                    return
+                }
+                self.runtime.suspendTelemetry { _ in
                     hold.release()
                     done()
                 }

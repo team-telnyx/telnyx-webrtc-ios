@@ -3294,8 +3294,16 @@ extension TxClient : SocketDelegate {
         cleanupPendingCallKitDecline(reason: "socket disconnected before decline_push login completed")
         connectionGeneration &+= 1
         self.socket = nil
-        self.sessionId = nil
-        self.hasAuthenticatedSession = false
+        if isCallsActive {
+            // A socket error or server close during a call keeps the resume identity, as a
+            // clean reconnect does (JS 2.28.2 / Android keep sessid across any socket loss):
+            // the recovery reconnect then logs in with sessid + attach_call and the server
+            // reattaches the call. A client disconnect() still clears it.
+            Logger.log.scoped(self).i(message: "TxClient:: SocketDelegate keeping session for call recovery")
+        } else {
+            self.sessionId = nil
+            self.hasAuthenticatedSession = false
+        }
         self.isReconnectingSession = false
         resetPushVariables()
         self.delegate?.onSocketDisconnected()

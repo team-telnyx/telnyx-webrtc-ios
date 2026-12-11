@@ -167,3 +167,66 @@ private final class RecordingDelegate: TxClientDelegate {
     func onPushCall(call: Call) {}
     func onRemoteCallEnded(callId: UUID, reason: CallTerminationReason?) {}
 }
+
+/// A call that ends while offline (the 60 s reconnect give-up, PROD net-loss-75) queues
+/// its terminal `call_ended` with no reachable transport. The disconnect flush must not
+/// park the sender while that record is undelivered, or nothing ever sends it.
+final class DisconnectParkPolicyTests: XCTestCase {
+    private func decide(
+        pending: Int,
+        sends: Bool = true,
+        saw: Bool = false,
+        now: TimeInterval = 10,
+        deadline: TimeInterval = 310
+    ) -> V2DisconnectParkPolicy.Decision {
+        V2DisconnectParkPolicy.decide(pendingCount: pending, sendsToServer: sends, sawUndelivered: saw,
+                                      now: now, deadline: deadline)
+    }
+
+    func testNothingPendingParksAfterTheFlushWindow() {
+        XCTAssertEqual(decide(pending: 0), .park)
+    }
+
+    func testUndeliveredTerminalRecordKeepsTheSenderRetrying() {
+        XCTAssertEqual(decide(pending: 1), .wait)
+    }
+
+    func testRecordThatJustLeftGetsOneMoreTransmitWindow() {
+        XCTAssertEqual(decide(pending: 0, saw: true), .linger)
+    }
+
+    func testBoundParksWithRecordsKeptForTheNextConnect() {
+        XCTAssertEqual(decide(pending: 3, now: 310), .park)
+    }
+
+    func testCaptureOnlyOrServerDisabledParksImmediately() {
+        XCTAssertEqual(decide(pending: 3, sends: false), .park)
+    }
+}
+
+/// Owner wiring: with records still pending on an unreachable telemetry transport, the
+/// disconnect flush keeps the sender unparked instead of parking after the grace window.
+final class DisconnectFlushUndeliveredTests: XCTestCase {
+    func testDisconnectFlushDoesNotParkWhileRecordsArePending() throws {
+        let report = CallReportV2()
+        var config = TxConfig(sipUser: "probe", password: "not-a-real-password")
+        config.enableCallReportsV2 = true
+        config.captureCallReportsV2Only = false
+        // Nothing listens here: the sender keeps the records pending, no network is used.
+        config.callReportsV2Endpoint = "ws://127.0.0.1:9"
+        report.configure(config, environment: "development")
+        guard report.ingressStateForTesting() != nil else {
+            throw XCTSkip("No live V2 owner in this build")
+        }
+        report.socketError(.websocketError)
+        let decided = expectation(description: "first park decision")
+        var decisions: [V2DisconnectParkPolicy.Decision] = []
+        report.observeDisconnectParkForTesting { decision in
+            decisions.append(decision)
+            if decisions.count == 1 { decided.fulfill() }
+        }
+        report.suspendAfterTerminalFlush()
+        wait(for: [decided], timeout: 10)
+        XCTAssertEqual(decisions.first, .wait)
+    }
+}

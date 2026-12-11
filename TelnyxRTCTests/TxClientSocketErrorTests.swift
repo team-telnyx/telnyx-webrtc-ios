@@ -226,6 +226,41 @@ final class TxClientRoutingIdentityTests: XCTestCase {
         XCTAssertNil(try loginParams()["sessid"])
     }
 
+    /// PROD C664B110 (inbound-net-loss-25): the airplane cut raised a transport error
+    /// (`.error`, then Starscream's `.cancelled`) during the call. The recovery reconnect
+    /// must still resume the server session, as after a clean reconnect.
+    func testSocketErrorDuringActiveCallKeepsSessionForRecoveryReconnect() throws {
+        try authenticate()
+        let callId = UUID()
+        client.onMessageReceived(message: """
+        {"jsonrpc":"2.0","voice_sdk_id":"server-routing-id","method":"telnyx_rtc.invite","params":{"callID":"\(callId.uuidString)","sdp":"v=0"}}
+        """)
+        let call = try XCTUnwrap(client.calls[callId])
+        call.updateCallState(callState: .ACTIVE)
+        defer { call.peer?.dispose() }
+        let erroredSocket = try XCTUnwrap(sockets.last)
+
+        client.onSocketError(error: NSError(domain: NSPOSIXErrorDomain, code: 57))
+        client.onSocketDisconnected(reconnect: false, region: nil)
+        client.reconnectClient()
+
+        XCTAssertFalse(sockets.last === erroredSocket, "recovery must open a new socket")
+        XCTAssertEqual(routingId(client.serverConfiguration), "server-routing-id")
+        let params = try loginParams()
+        XCTAssertEqual(params["sessid"] as? String, "server-session")
+        XCTAssertEqual((params["loginParams"] as? [String: Any])?["attach_call"] as? String, "true")
+    }
+
+    func testSocketCloseWithoutActiveCallStillDropsSession() throws {
+        try authenticate()
+        client.onSocketError(error: NSError(domain: NSPOSIXErrorDomain, code: 57))
+        client.onSocketDisconnected(reconnect: false, region: nil)
+        _ = client.serverConfigurationForConnection(client.serverConfiguration, reconnecting: true)
+        let params = try loginParams()
+        XCTAssertNil(params["sessid"])
+        XCTAssertNil((params["loginParams"] as? [String: Any])?["attach_call"])
+    }
+
     func testOldScheduledReconnectCannotReplaceNewPush() throws {
         try authenticate()
         client.onSocketDisconnected(reconnect: true, region: .auto)
