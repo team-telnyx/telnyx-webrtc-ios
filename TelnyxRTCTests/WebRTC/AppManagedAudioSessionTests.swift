@@ -21,11 +21,17 @@ final class AppManagedAudioSessionTests: XCTestCase {
     private var observers: [NSObjectProtocol] = []
     private var originalUseManualAudio = false
     private var originalIsAudioEnabled = false
+    private var originalCategory: AVAudioSession.Category = .soloAmbient
+    private var originalMode: AVAudioSession.Mode = .default
+    private var originalCategoryOptions: AVAudioSession.CategoryOptions = []
 
     override func setUp() {
         super.setUp()
         originalUseManualAudio = rtcAudioSession.useManualAudio
         originalIsAudioEnabled = rtcAudioSession.isAudioEnabled
+        originalCategory = audioSession.category
+        originalMode = audioSession.mode
+        originalCategoryOptions = audioSession.categoryOptions
         // Let audio-session work queued by earlier tests finish first.
         settle(0.5)
     }
@@ -35,6 +41,7 @@ final class AppManagedAudioSessionTests: XCTestCase {
         observers.removeAll()
         AudioSessionOwnership.restoreSDKAudioConfigurationIfNeeded()
         setRTCAudioState(useManualAudio: originalUseManualAudio, isAudioEnabled: originalIsAudioEnabled)
+        try? audioSession.setCategory(originalCategory, mode: originalMode, options: originalCategoryOptions)
         super.tearDown()
     }
 
@@ -120,7 +127,9 @@ final class AppManagedAudioSessionTests: XCTestCase {
         settle(0.5)
         setRTCAudioState(useManualAudio: true, isAudioEnabled: false)
 
+        let publicReset = expectation(forNotification: .telnyxAudioDeviceReset, object: nil)
         _ = waitForAudioReset(on: peer)
+        wait(for: [publicReset], timeout: 5.0)
 
         XCTAssertTrue(rtcAudioSession.isAudioEnabled, "SDK-managed recovery finishes with WebRTC audio enabled")
     }
@@ -180,6 +189,10 @@ final class AppManagedAudioSessionTests: XCTestCase {
     // MARK: - App-managed recovery
 
     func testAppManagedRecoveryLeavesSessionAlone() throws {
+        var publicResetPosted = false
+        observers.append(NotificationCenter.default.addObserver(forName: .telnyxAudioDeviceReset,
+                                                                object: nil,
+                                                                queue: .main) { _ in publicResetPosted = true })
         let peer = Peer(iceServers: InternalConfig.default.prodWebRTCIceServers, audioSessionManagement: .appManaged)
         defer { peer.dispose() }
         try seedAppCategory()
@@ -189,6 +202,7 @@ final class AppManagedAudioSessionTests: XCTestCase {
         settle(1.0)
 
         XCTAssertEqual(userInfo?["restoreSpeakerphone"] as? Bool, false, "Recovery must not re-route an app-owned session")
+        XCTAssertTrue(publicResetPosted, "Apps must be told the reset finished so they can reset their own buffers")
         XCTAssertTrue(rtcAudioSession.isAudioEnabled, "Recovery must not disable WebRTC audio")
         XCTAssertEqual(audioSession.category, .playback, "Recovery must not reconfigure the session")
     }

@@ -65,7 +65,9 @@ enum AudioSessionOwnership {
     /// Copies the application's current audio session settings into WebRTC's global
     /// configuration, so WebRTC's audio unit keeps them when it starts.
     ///
-    /// The sample rate and channel counts remain WebRTC's own preferences.
+    /// The category, mode, options and the session's current I/O buffer duration are copied
+    /// as they are, including system defaults the app never set. The sample rate and channel
+    /// counts remain WebRTC's own preferences.
     static func mirrorApplicationAudioConfiguration(from audioSession: AVAudioSession = .sharedInstance()) {
         lock.lock()
         defer { lock.unlock() }
@@ -80,9 +82,7 @@ enum AudioSessionOwnership {
         configuration.category = audioSession.category.rawValue
         configuration.mode = audioSession.mode.rawValue
         configuration.categoryOptions = audioSession.categoryOptions
-        if audioSession.ioBufferDuration > 0 {
-            configuration.ioBufferDuration = audioSession.ioBufferDuration
-        }
+        configuration.ioBufferDuration = audioSession.ioBufferDuration
         RTCAudioSessionConfiguration.setWebRTC(configuration)
         Logger.log.i(message: "[AUDIO_OWNERSHIP] Using the app-managed audio session configuration for WebRTC: category=\(configuration.category), mode=\(configuration.mode), options=\(configuration.categoryOptions.rawValue)")
     }

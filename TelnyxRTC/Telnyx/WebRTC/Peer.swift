@@ -959,14 +959,21 @@ extension Peer {
             } catch {
                 Logger.log.e(message: "[ACM_RESET] Peer:: Failed to reset RTCAudioSession buffers on attempt \(attempt): \(error.localizedDescription)")
             }
+
+            if isLastAttempt {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .telnyxAudioDeviceReset, object: nil)
+                }
+            }
         }
     }
 
     /// Closes out an audio-device reset when the application owns the audio session.
     ///
     /// No SDK-driven activation/deactivation cycle or route restoration happens in this
-    /// mode; the notification is only used to end the ACM-reset bookkeeping so audio
-    /// route-change monitoring in `TxClient` resumes.
+    /// mode. The internal notification ends the ACM-reset bookkeeping so audio route-change
+    /// monitoring in `TxClient` resumes, and `.telnyxAudioDeviceReset` lets the app reset
+    /// its own session's buffers.
     private func completeAppOwnedAudioReset() {
         DispatchQueue.main.async {
             Logger.log.i(message: "[ACM_RESET] Peer:: ACM reset completed without session changes (app-managed audio session)")
@@ -975,6 +982,7 @@ extension Peer {
                 object: nil,
                 userInfo: ["restoreSpeakerphone": false, "wasSpeakerActive": false]
             )
+            NotificationCenter.default.post(name: .telnyxAudioDeviceReset, object: nil)
         }
     }
 

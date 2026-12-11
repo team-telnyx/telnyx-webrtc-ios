@@ -14,6 +14,23 @@ import CallKit
 // MARK: - Notification Names
 public extension Notification.Name {
     static let telnyxWebSocketMessageReceived = Notification.Name("TelnyxWebSocketMessageReceived")
+
+    /// Posted on the main queue after the SDK finishes resetting a call's audio device.
+    ///
+    /// The SDK resets the audio device after a network change, an ICE reconnection, sustained
+    /// high round-trip time, or a call to `Call.resetAudioDevice()`, to clear audio that has
+    /// built up in buffers. In `TxConfig.AudioSessionManagementMode.sdkManaged` mode the reset
+    /// also reconfigures and re-activates the audio session. In `.appManaged` mode it does not,
+    /// so observe this notification if you want to reset your own session's buffers.
+    ///
+    /// ```swift
+    /// NotificationCenter.default.addObserver(forName: .telnyxAudioDeviceReset,
+    ///                                        object: nil,
+    ///                                        queue: .main) { _ in
+    ///     try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.01)
+    /// }
+    /// ```
+    static let telnyxAudioDeviceReset = Notification.Name("TelnyxAudioDeviceReset")
 }
 
 /// The `TelnyxRTC` client connects your application to the Telnyx backend,

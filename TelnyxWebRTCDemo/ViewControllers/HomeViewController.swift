@@ -130,6 +130,10 @@ class HomeViewController: UIViewController {
                                                selector: #selector(appWillEnterForeground),
                                                name: UIApplication.willEnterForegroundNotification,
                                                object: nil)
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(audioDeviceDidReset),
+                                               name: .telnyxAudioDeviceReset,
+                                               object: nil)
 
         setNeedsStatusBarAppearanceUpdate()
     }
@@ -140,6 +144,18 @@ class HomeViewController: UIViewController {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    /// With an app-owned audio session (TxConfig.audioSessionManagement = .appManaged) the SDK
+    /// does not reset the session's buffers after network recovery, so the app does it here.
+    @objc func audioDeviceDidReset() {
+        guard userDefaults.getAppOwnedAudioSession() else { return }
+        do {
+            try AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.01)
+            print("[CALLKIT_AUDIO] App-owned audio session buffers reset after audio device reset")
+        } catch {
+            print("[CALLKIT_AUDIO] Failed to reset app-owned audio session buffers: \(error)")
+        }
     }
 
     @objc func appWillEnterForeground() {

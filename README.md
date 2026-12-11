@@ -348,17 +348,38 @@ What the SDK does in each mode:
 | Call setup | Sets category `.playAndRecord`, mode `.voiceChat`, the SDK options and a 10 ms I/O buffer. Enables manual audio and disables WebRTC audio until activation. | Only enables manual audio (`RTCAudioSession.useManualAudio = true`), so WebRTC cannot start audio, and with it configure or activate the session, before your activation. Does not change `isAudioEnabled`. |
 | `enableAudioSession(audioSession:)` / `isAudioDeviceEnabled = true` | Applies the SDK configuration, activates the session and enables WebRTC audio. | Copies your session's category, mode, options and I/O buffer duration into WebRTC's audio configuration, tells WebRTC the session is active and enables WebRTC audio. **Required** to hear audio. |
 | `disableAudioSession(audioSession:)` / `isAudioDeviceEnabled = false` | Switches the category to `.playback`, deactivates the session and disables WebRTC audio. | Tells WebRTC the session was deactivated and disables WebRTC audio. Does not change or deactivate the session. |
-| Audio-device recovery (network change, ICE reconnect, high RTT, `Call.resetAudioDevice()`) | Mutes and unmutes the local track, then reconfigures and re-activates the session three times and turns the speaker back on if it was on. | Mutes and unmutes the local track only. |
+| Audio-device recovery (network change, ICE reconnect, high RTT, `Call.resetAudioDevice()`) | Mutes and unmutes the local track, then reconfigures and re-activates the session three times and turns the speaker back on if it was on. Posts `.telnyxAudioDeviceReset`. | Mutes and unmutes the local track only, then posts `.telnyxAudioDeviceReset` so you can reset your session's buffers. |
 | Signaling and ICE recovery | Unchanged. | Unchanged. |
-| Ringtone and ringback | When the call is created, switches the category to `.ambient` and activates the session. | Plays on the session as you configured it. |
+| Ringtone and ringback | When the call is created, switches the category to `.ambient` and activates the session. | Plays on the session as you configured it. See the note below. |
 | `setSpeaker()` / `setEarpiece()` | Override the output port when you call them. | Same. |
 
 WebRTC still requests its own preferred sample rate and channel counts when its audio unit
 starts, in both modes.
 
+In app-managed mode, keep these points in mind:
+
+* **Audio delay after network changes.** In SDK-managed mode, audio-device recovery also resets
+  the session's buffers to clear audio delay that builds up on poor networks. In app-managed
+  mode it does not. If you need that, observe `.telnyxAudioDeviceReset` and reset your own
+  session, for example by re-applying your preferred I/O buffer duration:
+
+  ```Swift
+  NotificationCenter.default.addObserver(forName: .telnyxAudioDeviceReset,
+                                         object: nil,
+                                         queue: .main) { _ in
+      try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.01)
+  }
+  ```
+
+* **Ringtone and ringback timing.** The SDK starts the `ringtone` when an incoming call is
+  created and the `ringBackTone` when an outgoing call's invite is sent. Both happen before
+  CallKit normally activates the session, so they only play if your session can already play
+  audio at that point. With CallKit, consider `CXProviderConfiguration.ringtoneSound` for the
+  incoming ringtone instead of `TxConfig.ringtone`.
+
 `AVAudioSession` and `RTCAudioSession` are shared by the whole process. Use the same mode for
 every `TxClient` in your app. The SDK logs an `[AUDIO_OWNERSHIP]` warning when calls with
-different modes overlap. When an SDK-managed call starts after an app-managed one, the SDK
+different modes overlap. Search your SDK logs for that tag if audio behaves differently from the mode you chose. When an SDK-managed call starts after an app-managed one, the SDK
 restores its own WebRTC audio configuration.
 
 ## Calls
