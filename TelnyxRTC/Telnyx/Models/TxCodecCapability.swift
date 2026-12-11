@@ -7,7 +7,7 @@
 //
 
 import Foundation
-import WebRTC
+import TelnyxWebRTC
 
 /// Represents an audio codec capability that can be used for preferred codec selection
 /// This mirrors the RTCRtpCodecCapability structure from WebRTC

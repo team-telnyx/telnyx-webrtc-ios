@@ -8,7 +8,7 @@
 
 import Foundation
 import AVFoundation
-import WebRTC
+import TelnyxWebRTC
 import CallKit
 
 // MARK: - Notification Names

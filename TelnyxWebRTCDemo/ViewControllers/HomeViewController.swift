@@ -3,7 +3,7 @@ import Reachability
 import SwiftUI
 import TelnyxRTC
 import UIKit
-import WebRTC
+import TelnyxWebRTC
 
 class HomeViewController: UIViewController {
     private var hostingController: UIHostingController<HomeView>?

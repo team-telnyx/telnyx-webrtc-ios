@@ -1,5 +1,5 @@
 import Foundation
-import WebRTC
+import TelnyxWebRTC
 
 // MARK: - ICE Restart
 extension Peer {

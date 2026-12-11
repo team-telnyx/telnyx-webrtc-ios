@@ -1,4 +1,4 @@
-import WebRTC
+import TelnyxWebRTC
 import Foundation
 
 /// The WebRTCStatsReporter class collects and reports WebRTC statistics and events

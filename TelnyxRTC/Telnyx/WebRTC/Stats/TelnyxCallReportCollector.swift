@@ -7,7 +7,7 @@
 //
 
 import Foundation
-import WebRTC
+import TelnyxWebRTC
 
 /// Configuration options for the call report collector
 public struct CallReportConfig {
