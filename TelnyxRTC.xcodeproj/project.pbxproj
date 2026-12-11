@@ -136,6 +136,7 @@
 		B309D22925F06C6900A2AADF /* Call.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D22825F06C6900A2AADF /* Call.swift */; };
 		B309D23125F06CA800A2AADF /* Peer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D23025F06CA800A2AADF /* Peer.swift */; };
 		23533597BABB2FFE87F8F420 /* TelnyxWebRTCTypeAliases.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FBF3A5F9CBE55FB24C9B838 /* TelnyxWebRTCTypeAliases.swift */; };
+		85DDEBAC7EA19137AA3BF95A /* AudioSessionOwnership.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2798FDFB58EB1B3274877FD1 /* AudioSessionOwnership.swift */; };
 		B309D23625F06D2100A2AADF /* TxCallInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D23525F06D2100A2AADF /* TxCallInfo.swift */; };
 		B309D23B25F06DC000A2AADF /* TxCallOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D23A25F06DC000A2AADF /* TxCallOptions.swift */; };
 		B309D24025F06EA600A2AADF /* InviteMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B309D23F25F06EA600A2AADF /* InviteMessage.swift */; };
@@ -157,6 +158,7 @@
 		B39121E72600F7B10051E076 /* VertoMessagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B39121E62600F7B10051E076 /* VertoMessagesTests.swift */; };
 		B39121ED2602F22F0051E076 /* SocketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B39121EC2602F22F0051E076 /* SocketTests.swift */; };
 		B391220C2604D9C50051E076 /* PeerConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B391220B2604D9C50051E076 /* PeerConnectionTests.swift */; };
+		C6A7F55060A5C3A345B13420 /* AppManagedAudioSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0372091223A86BB5F5095EBF /* AppManagedAudioSessionTests.swift */; };
 		B39122122604FBC00051E076 /* TestConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = B39122112604FBC00051E076 /* TestConstants.swift */; };
 		B3912220260502650051E076 /* CallTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B391221F260502650051E076 /* CallTests.swift */; };
 		B3912264260F6A050051E076 /* TelnyxRTCMulticallTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3912263260F6A050051E076 /* TelnyxRTCMulticallTests.swift */; };
@@ -351,6 +353,7 @@
 		B309D22825F06C6900A2AADF /* Call.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Call.swift; sourceTree = "<group>"; };
 		B309D23025F06CA800A2AADF /* Peer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Peer.swift; sourceTree = "<group>"; };
 		7FBF3A5F9CBE55FB24C9B838 /* TelnyxWebRTCTypeAliases.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelnyxWebRTCTypeAliases.swift; sourceTree = "<group>"; };
+		2798FDFB58EB1B3274877FD1 /* AudioSessionOwnership.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionOwnership.swift; sourceTree = "<group>"; };
 		B309D23525F06D2100A2AADF /* TxCallInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TxCallInfo.swift; sourceTree = "<group>"; };
 		B309D23A25F06DC000A2AADF /* TxCallOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TxCallOptions.swift; sourceTree = "<group>"; };
 		B309D23F25F06EA600A2AADF /* InviteMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteMessage.swift; sourceTree = "<group>"; };
@@ -377,6 +380,7 @@
 		B39121E62600F7B10051E076 /* VertoMessagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VertoMessagesTests.swift; sourceTree = "<group>"; };
 		B39121EC2602F22F0051E076 /* SocketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocketTests.swift; sourceTree = "<group>"; };
 		B391220B2604D9C50051E076 /* PeerConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerConnectionTests.swift; sourceTree = "<group>"; };
+		0372091223A86BB5F5095EBF /* AppManagedAudioSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppManagedAudioSessionTests.swift; sourceTree = "<group>"; };
 		B39122112604FBC00051E076 /* TestConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestConstants.swift; sourceTree = "<group>"; };
 		B391221F260502650051E076 /* CallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallTests.swift; sourceTree = "<group>"; };
 		B3912263260F6A050051E076 /* TelnyxRTCMulticallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelnyxRTCMulticallTests.swift; sourceTree = "<group>"; };
@@ -672,6 +676,7 @@
 				B309D23025F06CA800A2AADF /* Peer.swift */,
 				B7DA9FEE6464493BA99C53B5930AA3CB /* Peer+IceRestart.swift */,
 				7FBF3A5F9CBE55FB24C9B838 /* TelnyxWebRTCTypeAliases.swift */,
+				2798FDFB58EB1B3274877FD1 /* AudioSessionOwnership.swift */,
 			);
 			path = WebRTC;
 			sourceTree = "<group>";
@@ -830,6 +835,7 @@
 			isa = PBXGroup;
 			children = (
 				B391220B2604D9C50051E076 /* PeerConnectionTests.swift */,
+				0372091223A86BB5F5095EBF /* AppManagedAudioSessionTests.swift */,
 				B391221F260502650051E076 /* CallTests.swift */,
 				AA00BEEF2F8E000100000002 /* CallInboundAnswerStatsReporterTests.swift */,
 				AA00FF002F3E000100000001 /* CallReportCollectorTests.swift */,
@@ -1150,6 +1156,7 @@
 				996C67C22CFEA5870056E508 /* RTCSdpSemantics+Extension.swift in Sources */,
 				B309D23125F06CA800A2AADF /* Peer.swift in Sources */,
 				23533597BABB2FFE87F8F420 /* TelnyxWebRTCTypeAliases.swift in Sources */,
+				85DDEBAC7EA19137AA3BF95A /* AudioSessionOwnership.swift in Sources */,
 				EAA0358E635D404F9594CDA38CD57A76 /* Peer+IceRestart.swift in Sources */,
 				996C67CA2CFEA6740056E508 /* RTCIceTransportPolicy+Extension.swift in Sources */,
 				9905E4772EA81D41000AC89D /* CandidateMessage.swift in Sources */,
@@ -1220,6 +1227,7 @@
 				B368BED425EDDBC90032AE52 /* TelnyxRTCTests.swift in Sources */,
 				B366D3FB26150D1100156FE1 /* StringExtension.swift in Sources */,
 				B391220C2604D9C50051E076 /* PeerConnectionTests.swift in Sources */,
+				C6A7F55060A5C3A345B13420 /* AppManagedAudioSessionTests.swift in Sources */,
 				AA0001002F3E000100000001 /* CallReportCollectorTests.swift in Sources */,
 				AA0006812F3E000100000004 /* TelnyxCallTimingRecorderTests.swift in Sources */,
 				A28400022F84000000000001 /* TurnServerConfigurationTests.swift in Sources */,
