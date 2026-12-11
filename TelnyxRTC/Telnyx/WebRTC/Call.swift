@@ -343,6 +343,7 @@ public class Call: ScopedSDKLogSource {
     var onInboundRtpSample: ((Call, Int) -> Void)?
     
     /// Flag to track if we're currently performing ICE restart
+    internal var iceRestartDiagnosticAttempt: IceRestartDiagnosticAttempt?
     internal var isIceRestarting: Bool = false
     
     /// Flag to track if we need to reset audio after ICE restart
@@ -1421,6 +1422,12 @@ extension Call {
 
     func setCallReportMediaVerificationSamplingEnabled(_ enabled: Bool) {
         callReportCollector?.setMediaVerificationSamplingEnabled(enabled)
+    }
+
+    func recordCellularRadioObservation(_ context: [String: Any]) {
+        callReportCollector?.addLogEntry(
+            level: "info", message: "Cellular radio observed", context: context
+        )
     }
 
     /// Sets up Peer callbacks that log signaling, ICE gathering, and ICE connection

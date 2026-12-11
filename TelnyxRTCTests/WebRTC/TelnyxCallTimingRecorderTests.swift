@@ -9,6 +9,52 @@ import XCTest
 import WebRTC
 @testable import TelnyxRTC
 
+final class IceRestartDiagnosticsTests: XCTestCase {
+    func testComparesCompleteUfragsWithoutSerializingSecrets() throws {
+        let attempt = IceRestartDiagnosticAttempt(localSDP: "a=ice-ufrag:abc+old/=\r\n", remoteSDP: "a=ice-ufrag:remote")
+        let context = attempt.context(phase: "remoteSDPApplied", localSDP: "a=ice-ufrag:abc+new/=\r\na=ice-pwd:secret", remoteSDP: "a=ice-ufrag:remote")
+        XCTAssertEqual(context["localUfragChanged"] as? Bool, true)
+        XCTAssertEqual(context["remoteUfragChanged"] as? Bool, false)
+        let json = String(data: try JSONSerialization.data(withJSONObject: context), encoding: .utf8)!
+        XCTAssertFalse(json.contains("abc+"))
+        XCTAssertFalse(json.contains("secret"))
+    }
+
+    func testMissingUfragsAreUnknownNotChanges() {
+        let attempt = IceRestartDiagnosticAttempt(localSDP: nil, remoteSDP: "a=ice-ufrag:old")
+        let context = attempt.context(phase: "remoteSDPApplied", localSDP: "a=ice-ufrag:new", remoteSDP: nil)
+        XCTAssertNil(context["localUfragChanged"])
+        XCTAssertNil(context["remoteUfragChanged"])
+        XCTAssertEqual(context["remoteUfragAvailable"] as? Bool, false)
+    }
+
+    func testMultipleMediaUfragsAreComparedIndependentOfOrdering() {
+        let attempt = IceRestartDiagnosticAttempt(localSDP: "a=ice-ufrag:audio\na=ice-ufrag:video", remoteSDP: nil)
+        let same = attempt.context(phase: "test", localSDP: "a=ice-ufrag:video\na=ice-ufrag:audio", remoteSDP: nil)
+        let changed = attempt.context(phase: "test", localSDP: "a=ice-ufrag:audio\na=ice-ufrag:video2", remoteSDP: nil)
+        XCTAssertEqual(same["localUfragChanged"] as? Bool, false)
+        XCTAssertEqual(changed["localUfragChanged"] as? Bool, true)
+    }
+
+    func testAttemptIdentityIsIsolatedAndStableAcrossPhases() {
+        let first = IceRestartDiagnosticAttempt(localSDP: nil, remoteSDP: nil)
+        let second = IceRestartDiagnosticAttempt(localSDP: nil, remoteSDP: nil)
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertEqual(first.context(phase: "beforeRestart", localSDP: nil, remoteSDP: nil)["restartAttemptId"] as? String, first.id)
+        XCTAssertEqual(first.context(phase: "remoteSDPApplied", localSDP: nil, remoteSDP: nil)["restartAttemptId"] as? String, first.id)
+    }
+
+    func testCountersAreAllowlistedFiniteAndJSONSafe() throws {
+        let sample = IceRestartDiagnosticAttempt.safeSample(type: "inbound-rtp", values: ["packetsReceived": NSNumber(value: 12), "jitter": NSNumber(value: Double.nan), "ip": "private" as NSString, "credential": "secret" as NSString])!
+        XCTAssertEqual(sample["packetsReceived"] as? Int, 12)
+        XCTAssertNil(sample["jitter"])
+        XCTAssertNil(sample["ip"])
+        XCTAssertNil(sample["credential"])
+        XCTAssertNoThrow(try JSONSerialization.data(withJSONObject: sample))
+        XCTAssertNil(IceRestartDiagnosticAttempt.safeSample(type: "local-candidate", values: [:]))
+    }
+}
+
 /// Row pattern the portal uses to parse `[CallTimings]` lines, anchored to the full row.
 private let callTimingsRowPattern = try! NSRegularExpression(
     pattern: #"^\[CallTimings\]\[(outbound|inbound)\]\[(trickle|standard)\]\s{2}(.+?)\s{2,}([\d.]+ms|-)\s{2,}([\d.]+ms)$"#
@@ -358,6 +404,120 @@ class CallTimingsReportTests: XCTestCase {
         (call.callReportCollector?.getLogs() ?? [])
             .map(\.message)
             .filter { $0.hasPrefix("[CallTimings]") }
+    }
+
+    func testClientCellularRadioObservationReachesCallReport() {
+        let client = TxClient()
+        let call = makeInboundCall(callReportLogLevel: "info")
+        client.calls[call.callInfo!.callId] = call
+        let context: [String: Any] = [
+            "kind": "radioTechnologyChanged", "previousRadioTechnology": "NR", "radioTechnology": "NRNSA"
+        ]
+        let forwarded = expectation(description: "radio observation forwarded on main")
+        client.networkMonitor.cellularRadioMonitor.onObservation?(context)
+        DispatchQueue.main.async { forwarded.fulfill() }
+        wait(for: [forwarded], timeout: 1)
+        XCTAssertTrue(call.callReportCollector?.getLogs().contains {
+            $0.message == "Cellular radio observed"
+        } ?? false)
+    }
+
+    private func radioRecoveryFixture(state: CallState = .ACTIVE) -> (TxClient, Call) {
+        let client = TxClient()
+        client.networkMonitor.onNetworkStateChange = nil
+        client.networkMonitor.stopMonitoring()
+        drainRadioEvents()
+        let call = makeInboundCall()
+        client.calls[call.callInfo!.callId] = call
+        call.updateCallState(callState: state)
+        client.networkMonitor.cellularRadioMonitor.start()
+        client.networkMonitor.cellularRadioMonitor.updatePath(isCellular: true)
+        return (client, call)
+    }
+
+    private func drainRadioEvents() {
+        let drained = expectation(description: "radio events handled on main")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
+    }
+
+    /// A radio-technology change goes through the signaling health monitor rather
+    /// than reconnecting directly. With no socket the probe cannot be sent, so the
+    /// monitor falls back to reconnect/reattach.
+    func testRadioTechnologyChangeWithoutSignalingReattachesThroughHealthMonitor() {
+        let (client, call) = radioRecoveryFixture()
+        client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": "radioTechnologyChanged"])
+        // The reattach hops from the main queue to the health monitor's queue and
+        // back, so poll the run loop briefly instead of using a fixed delay. An
+        // NSPredicate expectation only re-evaluates about once per second, which is
+        // too coarse for slower CI runners.
+        let deadline = Date().addingTimeInterval(10)
+        while call.callState != .RECONNECTING(reason: .networkSwitch) && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(call.callState, .RECONNECTING(reason: .networkSwitch))
+    }
+
+    func testDataSubscriptionChangeRecoversHeldCall() {
+        let (client, call) = radioRecoveryFixture(state: .HELD)
+        client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": "dataServiceChanged"])
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .RECONNECTING(reason: .networkSwitch))
+    }
+
+    func testBaselineAndUnavailableDoNotReconnect() {
+        let (client, call) = radioRecoveryFixture()
+        for kind in ["baseline", "unavailable"] {
+            client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": kind])
+        }
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .ACTIVE)
+    }
+
+    func testQueuedRadioChangeIsDiscardedAfterLeavingCellularAndReturning() {
+        let (client, call) = radioRecoveryFixture()
+        let radio = client.networkMonitor.cellularRadioMonitor
+        radio.onObservation?(["kind": "radioTechnologyChanged"])
+        radio.updatePath(isCellular: false)
+        radio.updatePath(isCellular: true)
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .ACTIVE)
+    }
+
+    func testQueuedRadioChangeIsDiscardedAfterMonitoringRestart() {
+        let (client, call) = radioRecoveryFixture()
+        let radio = client.networkMonitor.cellularRadioMonitor
+        radio.onObservation?(["kind": "radioTechnologyChanged"])
+        radio.stop()
+        radio.start()
+        radio.updatePath(isCellular: true)
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .ACTIVE)
+    }
+
+    func testRadioChangeDoesNotReconnectRingingCall() {
+        let (client, call) = radioRecoveryFixture(state: .RINGING)
+        client.networkMonitor.cellularRadioMonitor.onObservation?(["kind": "radioTechnologyChanged"])
+        drainRadioEvents()
+        XCTAssertEqual(call.callState, .RINGING)
+    }
+
+    func testAdditionalRadioChangesDoNotRestartInProgressRecovery() {
+        let (client, call) = radioRecoveryFixture()
+        let radio = client.networkMonitor.cellularRadioMonitor
+        radio.onObservation?(["kind": "dataServiceChanged"])
+        radio.onObservation?(["kind": "radioTechnologyChanged"])
+        radio.onObservation?(["kind": "dataServiceChanged"])
+        drainRadioEvents()
+        // Let any recovery queued on the health monitor run before counting.
+        let settled = expectation(description: "health monitor settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+        let reconnectEntries = call.callReportCollector?.getLogs().filter {
+            $0.message == "Call state changed" && String(describing: $0.context).lowercased().contains("reconnecting")
+        } ?? []
+        XCTAssertEqual(call.callState, .RECONNECTING(reason: .networkSwitch))
+        XCTAssertEqual(reconnectEntries.count, 1)
     }
 
     func testInboundCallAddsCallTimingsBlockWhenActiveAndDtlsConnected() {

@@ -15,7 +15,7 @@ Enable Telnyx real-time communication services on iOS.
 
 1. Clone the repository and open `TelnyxRTC.xcodeproj` directly.
 2. Select the `TelnyxWebRTCDemo` scheme. Xcode resolves all demo dependencies through SPM; do not run `pod install` for the demo.
-3. Build and run. The demo consumes the released `telnyx-webrtc-ios` package at **4.2.4**, not the local SDK framework target. Firebase Core/Analytics **11.15.0** and Reachability **5.2.1** are also exact-version SPM dependencies. The demo's iOS 15.6 minimum is unchanged.
+3. Build and run. The demo builds the SDK from this checkout: it references the repository's own `Package.swift` as a local package, so SDK changes are picked up without publishing or pushing them. Firebase Core/Analytics **11.15.0** and Reachability **5.2.1** are also exact-version SPM dependencies. The demo's iOS 15.6 minimum is unchanged.
 
 ```sh
 xcodebuild -resolvePackageDependencies -project TelnyxRTC.xcodeproj -scheme TelnyxWebRTCDemo
@@ -23,7 +23,7 @@ xcodebuild -project TelnyxRTC.xcodeproj -scheme TelnyxWebRTCDemo \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-Keep the demo scheme's implicit dependencies disabled to avoid selecting the same-named local SDK framework. SPM builds its own declared dependencies.
+Keep the demo scheme's implicit dependencies disabled to avoid selecting the same-named local SDK framework target; the demo must get `TelnyxRTC` from the local package. SPM builds its own declared dependencies. To check a published release in the demo instead, temporarily replace the local package with the remote `https://github.com/team-telnyx/telnyx-webrtc-ios.git` package at that version, and don't commit the swap.
 
 ### Optional demo configuration
 

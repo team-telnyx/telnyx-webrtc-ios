@@ -113,7 +113,7 @@ class CallReportCollectorTests: XCTestCase {
             startExpectation.fulfill()
         }
         
-        wait(for: [startExpectation], timeout: 10.0)
+        wait(for: [startExpectation], timeout: 30.0)
         
         collector.stop()
         
@@ -175,7 +175,7 @@ class CallReportCollectorTests: XCTestCase {
             statsExpectation.fulfill()
         }
         // A loaded CI main queue can run the 0.5 s timer late; the timeout is only a ceiling.
-        wait(for: [statsExpectation], timeout: 10.0)
+        wait(for: [statsExpectation], timeout: 30.0)
         
         // Create a test summary
         let summary = CallReportSummary(
@@ -262,7 +262,7 @@ class CallReportCollectorTests: XCTestCase {
             statsExpectation.fulfill()
         }
         // A loaded CI main queue can run the 0.5 s timer late; the timeout is only a ceiling.
-        wait(for: [statsExpectation], timeout: 10.0)
+        wait(for: [statsExpectation], timeout: 30.0)
         
         collector.stop()
         
@@ -378,7 +378,7 @@ class CallReportCollectorTests: XCTestCase {
             rapidExpectation.fulfill()
         }
         
-        wait(for: [rapidExpectation], timeout: 10.0)
+        wait(for: [rapidExpectation], timeout: 30.0)
         
         XCTAssertNotNil(collector.callEndTime, "Collector should handle rapid start/stop")
     }

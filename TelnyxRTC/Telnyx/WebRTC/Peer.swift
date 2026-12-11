@@ -1082,10 +1082,15 @@ extension Peer : RTCPeerConnectionDelegate {
         // Log ICE gathering state changes during ICE restart
         if self.isIceRestarting {
             Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: ICE gathering state during restart: \(newState.telnyx_to_string())")
-            // If ICE gathering is complete during ICE restart, trigger completion
-            if newState == .complete, let completion = self.iceRestartCompletion {
-                self.iceRestartCompletion = nil
-                self.createFinalOfferWithCandidates(completion: completion)
+            // If ICE gathering is complete during ICE restart, trigger completion.
+            // Claimed on the main queue, like the candidate-wait timer, so only
+            // one of them produces the restart offer.
+            if newState == .complete {
+                DispatchQueue.main.async {
+                    guard let completion = self.iceRestartCompletion else { return }
+                    self.iceRestartCompletion = nil
+                    self.createFinalOfferWithCandidates(completion: completion)
+                }
             }
         }
     }

@@ -52,6 +52,9 @@ internal final class SignalingHealthMonitor {
         case probing
         case iceRestarting
         case verifyingMedia
+        /// Signaling answered a probe after a cellular radio change; inbound RTP
+        /// is watched briefly and ICE restarts only if media actually stalled.
+        case watchingMedia
         case reattaching
     }
 
@@ -60,6 +63,7 @@ internal final class SignalingHealthMonitor {
         /// ICE restart that follows a healthy probe raises its 36004 warning.
         case mediaRecovery(trigger: String)
         case healthCheck
+        case radioChange
     }
 
     private let iceRestartTimeout: TimeInterval
@@ -70,6 +74,8 @@ internal final class SignalingHealthMonitor {
     private let signalingHealthCheckInterval: TimeInterval
     private let postIceRestartMediaTimeout: TimeInterval
     private let peerDisconnectedRecoveryDelay: TimeInterval
+    private let radioChangeMediaWatchWindow: TimeInterval
+    private let radioChangeMediaStallThreshold: TimeInterval
     private let isSignalingAvailable: () -> Bool
     private let sendSignalingProbe: () -> String?
     private let startIceRestart: (Call) -> Void
@@ -83,9 +89,17 @@ internal final class SignalingHealthMonitor {
     private var signalingProbeTimeoutWorkItem: DispatchWorkItem?
     private var signalingHealthCheckTimer: DispatchSourceTimer?
     private var mediaVerificationTimeoutWorkItem: DispatchWorkItem?
+    private var mediaWatchTimeoutWorkItem: DispatchWorkItem?
     private var peerDisconnectedRecoveryWorkItem: DispatchWorkItem?
     private var pendingSignalingProbeId: String?
     private var pendingSignalingProbePurpose: SignalingProbePurpose?
+    /// A real peer/ICE failure that arrived while a signaling probe was pending.
+    /// Starting recovery then would race the probe, so the failure is held and
+    /// becomes an ICE restart once the probe proves signaling healthy; if the
+    /// probe times out, reattach covers it. Mirrors the JS SDK's pending media
+    /// recovery.
+    private weak var pendingMediaRecoveryCall: Call?
+    private var pendingMediaRecoveryTrigger: String?
     private var lastInboundSignalingActivity = Date()
     private var lastConfirmedOutboundActivity = Date()
     private weak var monitoredActiveCall: Call?
@@ -104,6 +118,8 @@ internal final class SignalingHealthMonitor {
         signalingHealthCheckInterval: TimeInterval = 3,
         postIceRestartMediaTimeout: TimeInterval = 5,
         peerDisconnectedRecoveryDelay: TimeInterval = 3,
+        radioChangeMediaWatchWindow: TimeInterval = 10,
+        radioChangeMediaStallThreshold: TimeInterval = 2,
         isSignalingAvailable: @escaping () -> Bool,
         sendSignalingProbe: @escaping () -> String?,
         startIceRestart: @escaping (Call) -> Void,
@@ -119,6 +135,8 @@ internal final class SignalingHealthMonitor {
         self.signalingHealthCheckInterval = signalingHealthCheckInterval
         self.postIceRestartMediaTimeout = postIceRestartMediaTimeout
         self.peerDisconnectedRecoveryDelay = peerDisconnectedRecoveryDelay
+        self.radioChangeMediaWatchWindow = radioChangeMediaWatchWindow
+        self.radioChangeMediaStallThreshold = radioChangeMediaStallThreshold
         self.isSignalingAvailable = isSignalingAvailable
         self.sendSignalingProbe = sendSignalingProbe
         self.startIceRestart = startIceRestart
@@ -138,9 +156,36 @@ internal final class SignalingHealthMonitor {
             guard let self = self, self.recoveryMode != .reattaching else { return }
             Logger.log.i(message: "[CALL-RECOVERY] Network path changed; using required reconnect/reattach flow")
             self.cancelRecoveryTimeouts()
+            self.clearPendingMediaRecovery()
+            self.recoveringCall?.setCallReportMediaVerificationSamplingEnabled(false)
             self.recoveringCall = nil
             self.shouldEvaluateRelayFallback = false
             self.recoveryMode = .reattaching
+        }
+    }
+
+    /// A cellular radio-technology change (e.g. LTE <-> 5G) is a low-confidence
+    /// hint: the IP address, socket and media path often survive it. Signaling is
+    /// probed first (no answer -> reattach). If it answers, inbound RTP is watched
+    /// for a short window and ICE restarts only if media actually stalled.
+    ///
+    /// Like browser online/offline events in the JS SDK, this may accelerate a
+    /// probe but never starts recovery on its own.
+    func cellularRadioTechnologyDidChange(for call: Call) {
+        executeOnQueue { [weak self] in
+            guard let self = self else { return }
+            guard call.callState == .ACTIVE || call.callState == .HELD else {
+                Logger.log.i(message: "[CALL-RECOVERY] Ignoring cellular radio change; call is \(call.callState.value)")
+                return
+            }
+            guard self.recoveryMode == .idle else {
+                Logger.log.i(message: "[CALL-RECOVERY] Ignoring cellular radio change; recovery is already in progress")
+                return
+            }
+            Logger.log.i(message: "[CALL-RECOVERY] Cellular radio changed; probing signaling")
+            self.recoveringCall = call
+            self.shouldEvaluateRelayFallback = false
+            self.startSignalingProbe(for: call, purpose: .radioChange)
         }
     }
 
@@ -162,6 +207,7 @@ internal final class SignalingHealthMonitor {
                 self.startPeerDisconnectedRecoveryDelay(for: call)
             case .connected:
                 self.cancelPeerDisconnectedRecovery()
+                self.clearDeferredDisconnectionRecovery(for: call)
             default:
                 break
             }
@@ -184,6 +230,18 @@ internal final class SignalingHealthMonitor {
             Logger.log.i(message: "[CALL-RECOVERY] Signaling health probe succeeded")
             self.cancelSignalingProbeTimeout()
             self.recoveryMode = .idle
+            if let call = self.pendingMediaRecoveryCall, call.callState == .ACTIVE {
+                let trigger = self.pendingMediaRecoveryTrigger ?? "media failure"
+                self.clearPendingMediaRecovery()
+                Logger.log.w(message: "[CALL-RECOVERY] Signaling healthy; starting ICE restart for \(trigger) received during the probe")
+                self.cancelPeerDisconnectedRecovery()
+                self.recoveringCall = call
+                self.shouldEvaluateRelayFallback = true
+                // JS `_resolveProbe` -> `_triggerIceRestart(pending.reason)`: 36004.
+                self.startIceRestartRecovery(for: call, trigger: trigger)
+                return
+            }
+            self.clearPendingMediaRecovery()
             switch purpose {
             case .mediaRecovery(let trigger):
                 guard let call = self.recoveringCall else { return }
@@ -192,6 +250,9 @@ internal final class SignalingHealthMonitor {
                 self.startIceRestartRecovery(for: call, trigger: trigger)
             case .healthCheck:
                 self.recoveringCall = nil
+            case .radioChange:
+                guard let call = self.recoveringCall else { return }
+                self.startRadioChangeMediaWatch(for: call)
             }
         }
     }
@@ -263,10 +324,23 @@ internal final class SignalingHealthMonitor {
             Logger.log.i(message: "[CALL-RECOVERY] Ignoring \(trigger); call is \(call.callState.value)")
             return
         }
-        guard recoveryMode == .idle else {
+        if recoveryMode == .probing {
+            Logger.log.w(message: "[CALL-RECOVERY] \(trigger) while a signaling probe is pending; recovering once it resolves")
+            // A later disconnection must not replace a held failure: reconnecting
+            // undoes only a disconnection.
+            if pendingMediaRecoveryCall !== call || trigger != Self.peerDisconnectedTrigger {
+                pendingMediaRecoveryCall = call
+                pendingMediaRecoveryTrigger = trigger
+            }
+            return
+        }
+        guard canStartRecovery else {
             Logger.log.i(message: "[CALL-RECOVERY] Ignoring \(trigger); recovery is already in progress")
             return
         }
+        // A real peer/ICE failure while watching media after a radio change
+        // escalates now instead of waiting for the watch window to end.
+        cancelMediaWatchTimeout()
 
         recoveringCall = call
         shouldEvaluateRelayFallback = true
@@ -283,6 +357,63 @@ internal final class SignalingHealthMonitor {
             Logger.log.w(message: "[CALL-RECOVERY] \(trigger) with stale signaling; probing before ICE restart")
             startSignalingProbe(for: call, purpose: .mediaRecovery(trigger: trigger))
         }
+    }
+
+    /// Watching media after a radio change is not recovery in progress: a real
+    /// failure must still be able to start recovery.
+    private var canStartRecovery: Bool {
+        recoveryMode == .idle || recoveryMode == .watchingMedia
+    }
+
+    private func startRadioChangeMediaWatch(for call: Call) {
+        guard call.callState == .ACTIVE, monitoredActiveCall === call else {
+            Logger.log.i(message: "[CALL-RECOVERY] Signaling healthy after cellular radio change; no active media to watch")
+            finishRecovery()
+            return
+        }
+        Logger.log.i(message: "[CALL-RECOVERY] Signaling healthy after cellular radio change; watching inbound RTP for \(radioChangeMediaWatchWindow)s")
+        recoveryMode = .watchingMedia
+        // Require samples taken after the change; the pre-change count says nothing.
+        lastInboundRtpPacketCount = nil
+        lastInboundRtpProgressAt = nil
+        call.setCallReportMediaVerificationSamplingEnabled(true)
+        startMediaWatchTimeout(for: call)
+    }
+
+    private func evaluateRadioChangeMediaStall(for call: Call, now: Date) {
+        guard recoveryMode == .watchingMedia,
+              recoveringCall === call,
+              let lastProgress = lastInboundRtpProgressAt else { return }
+        let stalledFor = now.timeIntervalSince(lastProgress)
+        guard stalledFor >= radioChangeMediaStallThreshold else { return }
+        Logger.log.w(message: "[CALL-RECOVERY] Inbound RTP stalled for \(String(format: "%.1f", stalledFor))s after cellular radio change; starting ICE restart")
+        cancelMediaWatchTimeout()
+        // The probe just proved signaling healthy, so restart ICE directly.
+        shouldEvaluateRelayFallback = true
+        // Closest JS path: `onNoRtp('inbound')` with healthy signaling (36004).
+        emit(call, .mediaRecoveryRequired(reason: "No RTP inbound while media should be active"))
+        startIceRestartRecovery(for: call)
+    }
+
+    private func startMediaWatchTimeout(for call: Call) {
+        cancelMediaWatchTimeout()
+        let workItem = DispatchWorkItem { [weak self, weak call] in
+            guard let self = self,
+                  let call = call,
+                  self.recoveryMode == .watchingMedia,
+                  self.recoveringCall === call else { return }
+            // Also reached when no RTP samples arrived (call reports disabled):
+            // without evidence of a stall, do nothing.
+            Logger.log.i(message: "[CALL-RECOVERY] No inbound RTP stall within \(self.radioChangeMediaWatchWindow)s of cellular radio change; no recovery needed")
+            self.finishRecovery()
+        }
+        mediaWatchTimeoutWorkItem = workItem
+        queue.asyncAfter(deadline: .now() + radioChangeMediaWatchWindow, execute: workItem)
+    }
+
+    private func cancelMediaWatchTimeout() {
+        mediaWatchTimeoutWorkItem?.cancel()
+        mediaWatchTimeoutWorkItem = nil
     }
 
     private func hasRecentSignalingActivity() -> Bool {
@@ -345,15 +476,17 @@ internal final class SignalingHealthMonitor {
     }
 
     private func startPeerDisconnectedRecoveryDelay(for call: Call) {
-        guard recoveryMode == .idle else { return }
+        // Armed while a probe is pending too: when it fires, requestRecovery
+        // holds the failure until the probe resolves.
+        guard canStartRecovery || recoveryMode == .probing else { return }
         cancelPeerDisconnectedRecovery()
         let workItem = DispatchWorkItem { [weak self, weak call] in
             guard let self = self,
                   let call = call,
-                  self.recoveryMode == .idle,
+                  self.canStartRecovery || self.recoveryMode == .probing,
                   call.callState == .ACTIVE else { return }
             Logger.log.w(message: "[CALL-RECOVERY] Peer remained disconnected for \(self.peerDisconnectedRecoveryDelay)s; starting recovery")
-            self.requestRecovery(for: call, trigger: "peer_connection_disconnected")
+            self.requestRecovery(for: call, trigger: Self.peerDisconnectedTrigger)
         }
         peerDisconnectedRecoveryWorkItem = workItem
         queue.asyncAfter(deadline: .now() + peerDisconnectedRecoveryDelay, execute: workItem)
@@ -392,7 +525,10 @@ internal final class SignalingHealthMonitor {
             return
         }
 
-        guard packetsReceived > previousPacketCount else { return }
+        guard packetsReceived > previousPacketCount else {
+            evaluateRadioChangeMediaStall(for: call, now: now)
+            return
+        }
 
         lastInboundRtpProgressAt = now
         if recoveryMode == .verifyingMedia,
@@ -489,6 +625,8 @@ internal final class SignalingHealthMonitor {
         }
         recoveringCall?.setCallReportMediaVerificationSamplingEnabled(false)
         cancelRecoveryTimeouts()
+        // Reattach replaces the media path, superseding any held failure.
+        clearPendingMediaRecovery()
         recoveryMode = .reattaching
         guard shouldEvaluateRelayFallback, let call = recoveringCall else {
             requestReattach(false)
@@ -507,9 +645,28 @@ internal final class SignalingHealthMonitor {
         }
     }
 
+    private func clearPendingMediaRecovery() {
+        pendingMediaRecoveryCall = nil
+        pendingMediaRecoveryTrigger = nil
+    }
+
+    private static let peerDisconnectedTrigger = "peer_connection_disconnected"
+
+    /// The disconnection fallback can fire while a probe is pending, which holds
+    /// it as a pending recovery. If the peer then reconnects, that recovery is
+    /// moot: restarting ICE would only disrupt a healed call. A held peer/ICE
+    /// failure is kept.
+    private func clearDeferredDisconnectionRecovery(for call: Call) {
+        guard pendingMediaRecoveryCall === call,
+              pendingMediaRecoveryTrigger == Self.peerDisconnectedTrigger else { return }
+        Logger.log.i(message: "[CALL-RECOVERY] Peer reconnected before the signaling probe resolved; dropping deferred disconnection recovery")
+        clearPendingMediaRecovery()
+    }
+
     private func finishRecovery() {
         recoveringCall?.setCallReportMediaVerificationSamplingEnabled(false)
         cancelRecoveryTimeouts()
+        clearPendingMediaRecovery()
         recoveringCall = nil
         shouldEvaluateRelayFallback = false
         recoveryMode = .idle
@@ -521,6 +678,7 @@ internal final class SignalingHealthMonitor {
         cancelIceRestartTimeout()
         cancelSignalingProbeTimeout()
         cancelMediaVerificationTimeout()
+        cancelMediaWatchTimeout()
     }
 
     private func cancelIceRestartTimeout() {

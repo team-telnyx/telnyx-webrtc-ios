@@ -985,6 +985,40 @@ public class TxClient: ScopedSDKLogSource {
         // Start monitoring audio route changes
         setupAudioRouteChangeMonitoring()
 
+        networkMonitor.cellularRadioMonitor.onObservation = { [weak self] context in
+            Logger.log.i(message: "[CELLULAR-RADIO] \(context)")
+            guard let self = self else { return }
+            let radioGeneration = self.networkMonitor.cellularRadioMonitor.recoveryGeneration
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                for call in self.calls.values {
+                    call.recordCellularRadioObservation(context)
+                }
+                guard self.networkMonitor.cellularRadioMonitor.canRecover(generation: radioGeneration) else { return }
+                switch context["kind"] as? String {
+                case "dataServiceChanged":
+                    // Switching the data line (dual SIM) changes the IP address, so the
+                    // socket cannot survive it: reconnect/reattach like a path change.
+                    guard self.calls.values.contains(where: { $0.callState == .ACTIVE || $0.callState == .HELD }),
+                          !self.calls.values.contains(where: {
+                              if case .RECONNECTING = $0.callState { return true }
+                              return false
+                          }) else { return }
+                    self.signalingHealthMonitor.networkPathDidChange()
+                    self.reconnectClient()
+                case "radioTechnologyChanged":
+                    // Often keeps the IP address and media path (e.g. LTE <-> 5G NSA).
+                    // The health monitor probes signaling and restarts ICE or
+                    // reattaches only on evidence that the call is broken.
+                    guard let call = self.calls.values.first(where: { $0.callState == .ACTIVE })
+                            ?? self.calls.values.first(where: { $0.callState == .HELD }) else { return }
+                    self.signalingHealthMonitor.cellularRadioTechnologyDidChange(for: call)
+                default:
+                    return
+                }
+            }
+        }
+
         // Set up a closure to handle network state changes
         networkMonitor.onNetworkStateChange = { [weak self] state in
             guard let self = self else { return }
