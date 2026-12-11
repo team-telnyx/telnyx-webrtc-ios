@@ -886,6 +886,14 @@ internal final class CallReportV2Call {
         if #available(iOS 13.0, *) { (native as? NativeV2Call)?.start(peer) }
         #endif
     }
+    /// The SDK is about to close this call's peer for a recovery reattach (JS
+    /// `noteHangup` before the connection closes): the peer states and the final
+    /// statistics are read now, while the peer is still open, and sampling stops.
+    func peerClosing(_ peer: RTCPeerConnection?) {
+        #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
+        if #available(iOS 13.0, *) { (native as? NativeV2Call)?.peerClosing(peer) }
+        #endif
+    }
     /// JS `icegatheringstatechange`: the owning peer began gathering, starting the
     /// `ice_candidate.since_gathering_started_ms` anchor.
     func gathering(_ state: RTCIceGatheringState) {
@@ -3225,6 +3233,26 @@ internal enum NativeV2HangupInitiator {
     }
 }
 
+/// JS `call.ts` final stats: `_buildEnded`'s `finalUsed` and the snapshot a stats
+/// report reduces to. A final read is used only when it carries stats and at least
+/// the RTP packets of the newest tick (a tick after it can be newer); otherwise the
+/// totals come from the last tick.
+internal enum NativeV2FinalStats {
+    /// JS `packets`: RTP packets received plus sent so far (which snapshot is newer).
+    static func packets(_ numbers: [String: Double]) -> Double {
+        (numbers["in.packetsReceived"] ?? 0) + (numbers["out.packetsSent"] ?? 0)
+    }
+    static func isUsable(final: [String: Double]?, lastTickPackets: Double?) -> Bool {
+        guard let final = final else { return false }
+        return packets(final) >= (lastTickPackets ?? 0)
+    }
+    /// The report's rows keyed by stats id, each with its `type` (the shape every
+    /// NativeV2MediaSnapshot reader takes).
+    static func rows(_ report: RTCStatisticsReport) -> [String: [String: Any]] {
+        report.statistics.mapValues { $0.values.mapValues { $0 as Any }.merging(["type": $0.type], uniquingKeysWith: { _, new in new }) }
+    }
+}
+
 /// JS `readPeerStates`: the owning peer's signaling, ICE gathering, ICE connection
 /// and connection states as W3C strings, read from the live peer. A missing peer
 /// yields nil, never an invented state.
@@ -3453,6 +3481,16 @@ private final class NativeV2Call {
     // queue; candidate counts and the state clock by the owner queue.
     private var peerConnections = 0.0
     private var statsFailures = 0.0
+    /// JS `packets(lastTick)`: the newest tick's RTP packets, which a final read must
+    /// reach to be used (sample queue).
+    private var lastTickPackets: Double?
+    /// The peer read before the SDK closed it for a recovery reattach (JS `noteHangup`):
+    /// its states and whether its final stats were used (sample queue).
+    private var closingPeerStates: [String: String]?
+    private var closingFinalUsed = false
+    /// Set when the SDK announced the peer's close (no stats read afterwards). A flag,
+    /// not a peer state read: those are blocking calls onto the signaling thread.
+    private var peerClosed = false
     private var localCandidates = 0.0
     private var remoteCandidates = 0.0
     private var lastStateAt: Double?
@@ -3803,9 +3841,17 @@ private final class NativeV2Call {
             timer.setEventHandler { [weak self] in
                 guard let self = self else { return }
                 guard self.owner.isCollecting else { self.timer?.cancel(); self.timer = nil; return }
-                guard let peer = self.latestPeer, !self.sampling, !self.finished else { return }
+                // JS `_tick`: a closed connection is never sampled (its stats no longer carry
+                // the RTP streams, so a read would reset the call's totals to zero).
+                guard !self.sampling, !self.finished, !self.peerClosed, let peer = self.latestPeer else { return }
                 self.sampling = true
-                peer.statistics { report in self.sampleQueue.async { self.sampling = false; if !self.finished { self.sample(report) } } }
+                peer.statistics { report in
+                    self.sampleQueue.async {
+                        self.sampling = false
+                        // A tick that lands after the final read is older than it.
+                        if !self.finished && !self.closingFinalUsed { self.sample(report) }
+                    }
+                }
             }
             self.timer = timer
             timer.resume()
@@ -3821,8 +3867,8 @@ private final class NativeV2Call {
         let now = ProcessInfo.processInfo.systemUptime
         let interval = max(1, (now - lastSampleAt) * 1000)
         lastSampleAt = now
-        let rows = report.statistics.mapValues { $0.values.mapValues { $0 as Any }.merging(["type": $0.type], uniquingKeysWith: { _, new in new }) }
-        let numbers = NativeV2MediaSnapshot.numbers(rows).mapValues { KotlinDouble(double: $0) }
+        let rows = NativeV2FinalStats.rows(report)
+        let numbers = noteTick(NativeV2MediaSnapshot.numbers(rows), final: final).mapValues { KotlinDouble(double: $0) }
         // JS extra.first_packet_sent_ms: the first stats sample with outbound packets.
         if (numbers["out.packetsSent"]?.doubleValue ?? 0) > 0 { markTimingExtra("first_packet_sent_ms") }
         let timestamp = NativeV2Owner.timestamp()
@@ -3952,9 +3998,9 @@ private final class NativeV2Call {
             let finish: (RTCStatisticsReport?) -> Void = { report in
                 self.sampleQueue.async {
                     guard !completed else { return }; completed = true
-                    // JS `final_stats`: whether the final stats read produced a usable report.
-                    let finalUsed = report.map { !$0.statistics.isEmpty } ?? false
-                    if let report = report { self.sample(report, final: true) }
+                    // JS `final_stats`: whether a final stats read was used for the totals
+                    // (or the one read before a recovery close was).
+                    let finalUsed = self.useFinal(report) || self.closingFinalUsed
                     // Sample-queue counters are frozen here, before the owner hop.
                     let peerConnections = self.peerConnections
                     let statsFailures = self.statsFailures
@@ -4039,8 +4085,44 @@ private final class NativeV2Call {
                     DispatchQueue.main.async(execute: completion)
                 }
             }
-            if let peer = peer { peer.statistics { finish($0) } } else { finish(nil) }
+            // JS `_startFinalStats`: a closed connection is not read.
+            if let peer = peer, !self.peerClosed { peer.statistics { finish($0) } } else { finish(nil) }
             self.sampleQueue.asyncAfter(deadline: .now() + 0.5) { finish(nil) }
+        }
+    }
+    /// Records a tick's RTP packets (JS `packets(lastTick)`); a final read does not move it.
+    private func noteTick(_ numbers: [String: Double], final: Bool) -> [String: Double] {
+        if !final { lastTickPackets = NativeV2FinalStats.packets(numbers) }
+        return numbers
+    }
+    /// JS `finalUsed`: feeds a final stats report into the totals only when it carries
+    /// stats and at least the newest tick's RTP packets. Runs on the sample queue.
+    private func useFinal(_ report: RTCStatisticsReport?) -> Bool {
+        guard let report = report, !report.statistics.isEmpty,
+              NativeV2FinalStats.isUsable(final: NativeV2MediaSnapshot.numbers(NativeV2FinalStats.rows(report)),
+                                          lastTickPackets: lastTickPackets)
+        else { return false }
+        sample(report, final: true)
+        return true
+    }
+    /// The SDK closes this segment's peer for a recovery reattach (JS `noteHangup` then
+    /// `_startFinalStats`): its states and final stats are read now, while it is open.
+    /// libwebrtc's close waits for a pending stats request, so the read still sees the
+    /// RTP streams. Ticks stop; the segment end later reports these values.
+    func peerClosing(_ peer: RTCPeerConnection?) {
+        guard let peer = peer else { return }
+        let states = NativeV2PeerStates.read(peer)
+        sampleQueue.async {
+            guard !self.finished else { return }
+            self.peerClosed = true
+            self.closingPeerStates = states
+            self.timer?.cancel(); self.timer = nil
+        }
+        peer.statistics { report in
+            self.sampleQueue.async {
+                guard !self.finished, !self.closingFinalUsed else { return }
+                self.closingFinalUsed = self.useFinal(report)
+            }
         }
     }
     /// The call_ended `extra` (JS `call_ended.extra`): hangup initiator, SIP call id, BYE
@@ -4074,8 +4156,26 @@ private final class NativeV2Call {
     func endAsRecoveredSegment(owner: NativeV2Owner, endedAt: Double, timestamp: String,
                                done: @escaping () -> Void, continuation: @escaping () -> Void) {
         guard !finished else { done(); continuation(); return }
-        finished = true
-        timer?.cancel(); timer = nil
+        // JS `_buildEnded` for the replaced connection: the same extra as any call_ended,
+        // from the sample queue's counters and the peer as it was before its close. The
+        // owner operation stays open (until `done`) across the hop, as across the
+        // runtime callbacks, so the owner-queue counters are not touched concurrently.
+        sampleQueue.async {
+            self.finished = true
+            self.timer?.cancel(); self.timer = nil
+            var extra = self.endedExtra(exhausted: false, initiator: NativeV2RecoveryGiveUp.attachRecoveryInitiator,
+                                        remoteBye: false, local: false, reason: nil,
+                                        hangupPeer: self.closingPeerStates,
+                                        peerConnections: self.peerConnections, statsFailures: self.statsFailures,
+                                        finalUsed: self.closingFinalUsed)
+            extra["final_stats_source"] = self.closingFinalUsed ? "before_peer_disposal" : "last_observed_snapshot"
+            self.emitRecoveredSegmentEnd(owner: owner, endedAt: endedAt, timestamp: timestamp, extra: extra,
+                                         done: done, continuation: continuation)
+        }
+    }
+    private func emitRecoveredSegmentEnd(owner: NativeV2Owner, endedAt: Double, timestamp: String,
+                                         extra segmentExtra: [String: Any],
+                                         done: @escaping () -> Void, continuation: @escaping () -> Void) {
         let emitSegmentEnd: (TelnyxSharedModule.V2StatsFields?) -> Void = { totals in
             let now = endedAt
             let zero = CallTotals(in_packets: 0, in_bytes: 0, in_lost: 0, in_discarded: 0,
@@ -4090,9 +4190,7 @@ private final class NativeV2Call {
                 duration_ms: (now - self.startTime) * 1000,
                 talk_ms: self.answeredAt.map { KotlinDouble(double: (now - $0) * 1000) },
                 metrics_samples: self.samples, totals: zero,
-                extra: NativeV2RawCallOptions.kotlinOptions([
-                    "hangup_initiator": NativeV2RecoveryGiveUp.attachRecoveryInitiator,
-                    "final_stats_source": "last_observed_snapshot"]))
+                extra: NativeV2RawCallOptions.kotlinOptions(segmentExtra))
             let event = NativeV2CallEnded.event(payload, totals: totals)
             let complete = { done(); continuation() }
             if !self.timingComplete {

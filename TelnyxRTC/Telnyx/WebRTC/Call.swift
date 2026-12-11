@@ -976,6 +976,8 @@ public class Call: ScopedSDKLogSource {
     }
     
     internal func endForAttachCall() {
+        // The V2 report reads the peer's states and final stats before the close.
+        self.callReportV2Call?.peerClosing(self.peer?.connection)
         self.statsReporter?.dispose()
         self.peer?.dispose()
     }

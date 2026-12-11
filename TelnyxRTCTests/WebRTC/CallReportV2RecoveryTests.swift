@@ -5,6 +5,7 @@
 //  Copyright © 2026 Telnyx LLC. All rights reserved.
 //
 
+import WebRTC
 import XCTest
 @testable import TelnyxRTC
 
@@ -133,6 +134,63 @@ final class CallReportV2RecoveryTests: XCTestCase {
         XCTAssertTrue(events
             .filter { ["call_started", "call_state", "call_ended"].contains(($0["name"] as? String) ?? "") }
             .allSatisfy { callId(of: $0) == "recovered-call" })
+    }
+
+    /// JS `finalUsed`: a final read counts only with at least the newest tick's RTP
+    /// packets (a closed peer's stats lack the RTP streams, which zeroed iOS prod
+    /// a8b5f41b's attach-recovery totals).
+    func testFinalStatsRulesFollowJS() {
+        XCTAssertFalse(NativeV2FinalStats.isUsable(final: nil, lastTickPackets: 10))
+        XCTAssertTrue(NativeV2FinalStats.isUsable(final: [:], lastTickPackets: nil),
+                      "JS `final != null`: a read without RTP rows still counts before any tick")
+        let stale = ["in.packetsReceived": 4.0, "out.packetsSent": 5.0]
+        XCTAssertEqual(NativeV2FinalStats.packets(stale), 9)
+        XCTAssertFalse(NativeV2FinalStats.isUsable(final: stale, lastTickPackets: 10),
+                       "a final read behind the last tick is not used")
+        XCTAssertTrue(NativeV2FinalStats.isUsable(final: stale, lastTickPackets: 9))
+        XCTAssertTrue(NativeV2FinalStats.isUsable(final: ["tr.bytesSent": 1], lastTickPackets: nil))
+        XCTAssertFalse(NativeV2FinalStats.isUsable(final: ["tr.bytesSent": 1], lastTickPackets: 3),
+                       "a closed peer's transport-only stats never replace the RTP totals")
+    }
+
+    /// JS 07b6e4b3 seq 788: the attach-recovery segment's call_ended carries the same
+    /// extra as any call_ended (final_stats, ice_restarts, candidate counts, the peer
+    /// states read before the close, peer_connections, stats_failures).
+    @available(iOS 13.0, *)
+    func testAttachRecoverySegmentCarriesTheJSEndedExtra() {
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
+        let report = makeCaptureOnlyReport()
+        let factory = RTCPeerConnectionFactory()
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        guard let peer = factory.peerConnection(with: RTCConfiguration(), constraints: constraints, delegate: nil) else {
+            return XCTFail("no peer connection")
+        }
+        let original = report.begin(id: "segment-extra", outbound: true, reattach: false, trickleIce: true,
+                                    forceRelay: false, iceServerCount: 1)
+        original.start(peer: peer)
+        original.state(.ACTIVE)
+        original.state(.DROPPED(reason: .networkLost))
+        _ = waitForFrames(report)
+        // Call.endForAttachCall: the report reads the peer, then the SDK closes it.
+        original.peerClosing(peer)
+        peer.close()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+        let reattached = report.begin(id: "segment-extra", outbound: true, reattach: true, trickleIce: true,
+                                      forceRelay: false, iceServerCount: 1)
+        reattached.state(.ACTIVE)
+        let extra = endedPayload(waitForFrames(report))["extra"] as? [String: Any] ?? [:]
+        XCTAssertEqual(extra["hangup_initiator"] as? String, "sdk:attach-recovery")
+        for key in ["final_stats", "ice_restarts", "local_candidates", "remote_candidates",
+                    "peer_connections", "stats_failures", "peer",
+        ] {
+            XCTAssertNotNil(extra[key], "attach-recovery call_ended.extra.\(key) is missing")
+        }
+        XCTAssertEqual((extra["peer_connections"] as? NSNumber)?.doubleValue, 1)
+        let peerStates = extra["peer"] as? [String: Any] ?? [:]
+        XCTAssertNotEqual(peerStates["signaling_state"] as? String, "closed",
+                          "the peer states are the ones read before the close")
     }
 
     @available(iOS 13.0, *)

@@ -258,6 +258,13 @@ final class CallReportV2MediaPermissionTests: XCTestCase {
 
         call.newCall(callerName: "Probe", callerNumber: "+100",
                      destinationNumber: "+199", clientState: nil)
+        // The terminal chain hops sample queue → final stats read → owner queue, and the
+        // call's DONE is delivered only after it observed call_ended. Draining before that
+        // hop landed returned a capture without the call_ended (as in RemoteByeTests).
+        let deadline = Date().addingTimeInterval(10)
+        while delegate.doneEvents.isEmpty && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
         let events = waitForFrames(report)
 
         let records = permissionEvents(in: events)
