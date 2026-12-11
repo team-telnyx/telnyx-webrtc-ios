@@ -236,9 +236,27 @@ extension AppDelegate : CXProviderDelegate {
         }
     }
     
+    /// Demonstrates `TxConfig.audioSessionManagement = .appManaged`: the app sets the audio
+    /// session category before CallKit activates the session. CallKit activates and
+    /// deactivates the session itself, so the app does not call `setActive`.
+    private func configureAppOwnedAudioSessionIfNeeded() {
+        guard userDefaults.getAppOwnedAudioSession() else { return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(
+                .playAndRecord,
+                mode: .voiceChat,
+                options: [.allowBluetooth, .allowBluetoothA2DP]
+            )
+            print("[CALLKIT_AUDIO] App-owned audio session configured")
+        } catch {
+            print("[CALLKIT_AUDIO] Failed to configure the app-owned audio session: \(error)")
+        }
+    }
+
     // MARK: - CXProviderDelegate -
     func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
         print("AppDelegate:: START call action: callKitUUID [\(String(describing: self.callKitUUID))] action [\(action.callUUID)]")
+        configureAppOwnedAudioSessionIfNeeded()
 
         let diagnosisManager = PreCallDiagnosticManager.shared
         let diagnosisCall = diagnosisManager.diagnosisCall(for: action.callUUID)
@@ -294,6 +312,7 @@ extension AppDelegate : CXProviderDelegate {
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         print("AppDelegate:: ANSWER call action: callKitUUID [\(String(describing: self.callKitUUID))] action [\(action.callUUID)]")
+        configureAppOwnedAudioSessionIfNeeded()
         print("📞 [ID-MAP] CXAnswerCallAction -> actionUUID: \(action.callUUID) | callKitUUID: \(self.callKitUUID?.uuidString ?? "nil") | match: \(action.callUUID == self.callKitUUID)")
 
         // Track incoming call answer in call history
@@ -395,12 +414,17 @@ extension AppDelegate : CXProviderDelegate {
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         print("provider:didActivateAudioSession:")
         audioLifecycleGeneration += 1
+        // In app-managed mode (TxConfig.audioSessionManagement = .appManaged) the category was
+        // set in the start/answer action and CallKit has activated the session. The SDK only
+        // forwards the activation to WebRTC, which is what starts call audio.
         self.telnyxClient?.enableAudioSession(audioSession: audioSession)
     }
     
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         print("provider:didDeactivateAudioSession:")
         audioLifecycleGeneration += 1
+        // CallKit has already deactivated the session. In app-managed mode the SDK only
+        // forwards the deactivation to WebRTC and leaves the category as the app set it.
         self.telnyxClient?.disableAudioSession(audioSession: audioSession)
     }
     
@@ -501,7 +525,9 @@ extension AppDelegate : CXProviderDelegate {
                                     // Send WebRTC Stats Via Socket
                                     sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                     // Use Trickle ICE
-                                    useTrickleIce: useTrickleIce)
+                                    useTrickleIce: useTrickleIce,
+                                    // Audio session management: sdkManaged (default) or appManaged
+                                    audioSessionManagement: userDefaults.getAppOwnedAudioSession() ? .appManaged : .sdkManaged)
 
             do {
                 try telnyxClient?.processVoIPNotification(txConfig: txConfig, serverConfiguration: serverConfig,pushMetaData: pushMetaData)
@@ -539,7 +565,9 @@ extension AppDelegate : CXProviderDelegate {
                                     // Send WebRTC Stats Via Socket
                                     sendWebRTCStatsViaSocket: sendWebRTCStatsViaSocket,
                                     // Use Trickle ICE
-                                    useTrickleIce: useTrickleIce)
+                                    useTrickleIce: useTrickleIce,
+                                    // Audio session management: sdkManaged (default) or appManaged
+                                    audioSessionManagement: userDefaults.getAppOwnedAudioSession() ? .appManaged : .sdkManaged)
 
             do {
                 try telnyxClient?.processVoIPNotification(txConfig: txConfig, serverConfiguration: serverConfig,pushMetaData: pushMetaData)

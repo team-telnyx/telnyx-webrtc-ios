@@ -12,9 +12,27 @@ public enum PushEnvironment: String {
     case production = "production"
     case debug = "debug"
 }
+
 /// This structure is intended to used for Telnyx SDK configurations.
 public struct TxConfig {
 
+    /// Defines who owns and configures the shared iOS audio session (`AVAudioSession`) used by calls.
+    ///
+    /// - `sdkManaged` (default): the SDK configures the audio session when a peer connection
+    ///   is created (category, mode, options and I/O buffer) and reconfigures and re-activates
+    ///   it during audio-device recovery. Forward CallKit activation and deactivation through
+    ///   `TxClient.enableAudioSession(audioSession:)` and `TxClient.disableAudioSession(audioSession:)`.
+    /// - `appManaged`: the application owns the audio session. The SDK never sets its category,
+    ///   mode, options or I/O buffer, never activates or deactivates it, and never disables
+    ///   WebRTC audio on its own, at call setup or during recovery. WebRTC audio starts only
+    ///   when the app forwards its activation with `TxClient.enableAudioSession(audioSession:)`
+    ///   or `TxClient.isAudioDeviceEnabled = true`. See `TxConfig.audioSessionManagement`.
+    public enum AudioSessionManagementMode: String {
+        /// The SDK configures and activates the shared audio session (default behaviour).
+        case sdkManaged
+        /// The application owns the shared audio session.
+        case appManaged
+    }
 
     /// Default timeout value for reconnection attempts in seconds.
     /// After this period, if a call hasn't successfully reconnected, it will be terminated.
@@ -112,6 +130,40 @@ public struct TxConfig {
     /// - Important: Default is `false` to preserve existing single-device behaviour.
     public internal(set) var pushWhenActive: Bool = false
 
+    /// Selects who owns and configures the shared iOS audio session used by calls.
+    ///
+    /// Defaults to `TxConfig.AudioSessionManagementMode.sdkManaged`, which keeps the existing
+    /// behaviour: the SDK configures the audio session when a peer connection is created and
+    /// reconfigures and re-activates it during audio recovery.
+    ///
+    /// Set `TxConfig.AudioSessionManagementMode.appManaged` when the application configures
+    /// and activates `AVAudioSession` itself, for example when it owns its CallKit provider and
+    /// audio routing. In that mode:
+    ///
+    /// - At call setup the SDK only sets `RTCAudioSession.useManualAudio` to `true`, so WebRTC
+    ///   cannot start its audio unit (which would configure and activate the session) before
+    ///   the app is ready. It does not change `RTCAudioSession.isAudioEnabled`.
+    /// - The app must forward its activation with `TxClient.enableAudioSession(audioSession:)`
+    ///   or `TxClient.isAudioDeviceEnabled = true` once the session is configured and active,
+    ///   typically from `provider(_:didActivate:)`. That copies the session's category, mode,
+    ///   options and I/O buffer duration into WebRTC's audio configuration and starts WebRTC
+    ///   audio. WebRTC still requests its own preferred sample rate and channel counts.
+    /// - Forward deactivation with `TxClient.disableAudioSession(audioSession:)` or
+    ///   `TxClient.isAudioDeviceEnabled = false`. The SDK does not deactivate the session.
+    /// - Audio-device recovery still mutes and unmutes the local track, but does not
+    ///   reconfigure, re-activate or re-route the session. Signaling and ICE recovery are
+    ///   unchanged.
+    /// - Ringtone and ringback files play on the session as the app configured it.
+    /// - `TxClient.setSpeaker()` and `TxClient.setEarpiece()` still override the output port
+    ///   when the app calls them.
+    ///
+    /// - Important: `AVAudioSession` and `RTCAudioSession` are shared by the whole process.
+    ///   Choose the mode in the `TxConfig` passed to `TxClient.connect(txConfig:serverConfiguration:)`
+    ///   or `TxClient.processVoIPNotification(txConfig:serverConfiguration:pushMetaData:)` before
+    ///   any call is created, and use the same mode for every `TxClient` in the app. The SDK
+    ///   logs a warning when calls with different modes overlap.
+    public internal(set) var audioSessionManagement: AudioSessionManagementMode = .sdkManaged
+
     // MARK: - Initializers
 
     /// Constructor for the Telnyx SDK configuration using SIP credentials.
@@ -137,6 +189,7 @@ public struct TxConfig {
     ///   - enableMissedCallNotifications: (Optional) Enables native iOS missed call push notifications by tagging the user agent as `iOS-mpn-<version>`. Default is false.
     ///   - callReportMaxLogEntries: (Optional) Maximum number of log entries to buffer per call. Default is 1000.
     ///   - pushWhenActive: (Optional) Opt-in flag for push-when-active multi-device flows. When true, the SDK includes the configured VoIP push token in the `telnyx_rtc.answer` payload as `answered_device_token` and signals `push_when_active = "true"` during login. Default is false.
+    ///   - audioSessionManagement: (Optional) Selects who owns the shared audio session. Use `TxConfig.AudioSessionManagementMode.appManaged` when the application configures and activates `AVAudioSession` itself. Default is `.sdkManaged`.
     public init(sipUser: String, password: String,
                 pushDeviceToken: String? = nil,
                 ringtone: String? = nil,
@@ -156,7 +209,8 @@ public struct TxConfig {
                 callReportInterval: TimeInterval = 5.0,
                 callReportLogLevel: String = "debug",
                 callReportMaxLogEntries: Int = 1000,
-                pushWhenActive: Bool = false
+                pushWhenActive: Bool = false,
+                audioSessionManagement: TxConfig.AudioSessionManagementMode = .sdkManaged
     ) {
         self.sipUser = sipUser
         self.password = password
@@ -182,6 +236,7 @@ public struct TxConfig {
         self.callReportLogLevel = callReportLogLevel
         self.callReportMaxLogEntries = callReportMaxLogEntries
         self.pushWhenActive = pushWhenActive
+        self.audioSessionManagement = audioSessionManagement
         Logger.log.verboseLevel = logLevel
         Logger.log.customLogger = customLogger ?? TxDefaultLogger()
     }
@@ -208,6 +263,7 @@ public struct TxConfig {
     ///   - enableMissedCallNotifications: (Optional) Enables native iOS missed call push notifications by tagging the user agent as `iOS-mpn-<version>`. Default is false.
     ///   - callReportMaxLogEntries: (Optional) Maximum number of log entries to buffer per call. Default is 1000.
     ///   - pushWhenActive: (Optional) Opt-in flag for push-when-active multi-device flows. When true, the SDK includes the configured VoIP push token in the `telnyx_rtc.answer` payload as `answered_device_token` and signals `push_when_active = "true"` during login. Default is false.
+    ///   - audioSessionManagement: (Optional) Selects who owns the shared audio session. Use `TxConfig.AudioSessionManagementMode.appManaged` when the application configures and activates `AVAudioSession` itself. Default is `.sdkManaged`.
     public init(token: String,
                 pushDeviceToken: String? = nil,
                 ringtone: String? = nil,
@@ -227,7 +283,8 @@ public struct TxConfig {
                 callReportInterval: TimeInterval = 5.0,
                 callReportLogLevel: String = "debug",
                 callReportMaxLogEntries: Int = 1000,
-                pushWhenActive: Bool = false
+                pushWhenActive: Bool = false,
+                audioSessionManagement: TxConfig.AudioSessionManagementMode = .sdkManaged
     ) {
         self.token = token
         if let pushToken = pushDeviceToken {
@@ -251,6 +308,7 @@ public struct TxConfig {
         self.callReportLogLevel = callReportLogLevel
         self.callReportMaxLogEntries = callReportMaxLogEntries
         self.pushWhenActive = pushWhenActive
+        self.audioSessionManagement = audioSessionManagement
         Logger.log.verboseLevel = logLevel
         Logger.log.customLogger = customLogger ?? TxDefaultLogger()
     }

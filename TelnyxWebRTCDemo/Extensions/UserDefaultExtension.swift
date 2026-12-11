@@ -23,6 +23,7 @@ enum UserDefaultsKey: String {
     case customServerHost = "CUSTOM_SERVER_HOST"
     case customServerPort = "CUSTOM_SERVER_PORT"
     case enableMissedCallNotifications = "ENABLE_MISSED_CALL_NOTIFICATIONS"
+    case appOwnedAudioSession = "APP_OWNED_AUDIO_SESSION"
     case aiAssistantTargetId = "AI_ASSISTANT_TARGET_ID"
 }
 
@@ -171,6 +172,19 @@ extension UserDefaults {
             return true
         }
         return bool(forKey: UserDefaultsKey.enableMissedCallNotifications.rawValue)
+    }
+
+    // MARK: - App-Owned Audio Session
+    func saveAppOwnedAudioSession(_ enabled: Bool) {
+        set(enabled, forKey: UserDefaultsKey.appOwnedAudioSession.rawValue)
+    }
+
+    func getAppOwnedAudioSession() -> Bool {
+        // Default to false so the demo keeps the SDK-managed audio session behaviour.
+        if object(forKey: UserDefaultsKey.appOwnedAudioSession.rawValue) == nil {
+            return false
+        }
+        return bool(forKey: UserDefaultsKey.appOwnedAudioSession.rawValue)
     }
 
     // MARK: - AI Assistant Target ID

@@ -104,6 +104,12 @@ class Peer : NSObject, WebRTCEventHandler {
     /// Only used for backward compatibility - new code should use callId
     internal var callLegID: String?
 
+    /// `true` when the application owns the shared audio session (`TxConfig` was created
+    /// with `TxConfig.AudioSessionManagementMode.appManaged`). In that case the SDK never
+    /// configures, activates or deactivates the session on its own: neither at peer
+    /// setup nor during audio-device recovery. Fixed for the lifetime of the peer.
+    internal let usesAppOwnedAudioSession: Bool
+
     //Data channel
     private var localDataChannel: RTCDataChannel?
     private var remoteDataChannel: RTCDataChannel?
@@ -205,11 +211,16 @@ class Peer : NSObject, WebRTCEventHandler {
         fatalError("Peer:init is unavailable")
     }
 
+    deinit {
+        AudioSessionOwnership.unregister(self)
+    }
+
     required init(iceServers: [RTCIceServer],
                   isAttach: Bool = false,
                   forceRelayCandidate: Bool = false,
                   useTrickleIce: Bool = false,
                   isAnswering: Bool = false,
+                  audioSessionManagement: TxConfig.AudioSessionManagementMode = .sdkManaged,
                   timingRecorder: TelnyxCallTimingRecorder? = nil) {
         self.configuredIceServers = iceServers
         self.isAnswering = isAnswering
@@ -234,14 +245,30 @@ class Peer : NSObject, WebRTCEventHandler {
         self.connection = Peer.factory.peerConnection(with: config, constraints: constraints, delegate: nil)
         self.timingRecorder = timingRecorder
         timingRecorder?.record(.peerCreated)
+        self.usesAppOwnedAudioSession = (audioSessionManagement == .appManaged)
 
         super.init()
         self.useTrickleIce = useTrickleIce
         Logger.log.i(message: "[TRICKLE-ICE] Peer:: Initialized with useTrickleIce = \(useTrickleIce), isAnswering = \(isAnswering)")
+        AudioSessionOwnership.register(self, mode: audioSessionManagement)
+        if (self.usesAppOwnedAudioSession) {
+            // The application owns the audio session. Keep WebRTC from starting its audio
+            // unit (which would configure and activate the session) before the app forwards
+            // its activation. This must happen before the audio track is created.
+            AudioSessionOwnership.requireForwardedActivation()
+        } else {
+            AudioSessionOwnership.restoreSDKAudioConfigurationIfNeeded()
+        }
         self.createMediaSenders()
         self.timingRecorder?.record(.mediaDevicesAcquired)
         if (!isAttach) {
-            self.configureAudioSession()
+            // In app-managed mode the application owns the audio session: the SDK does
+            // not apply its category, mode, options or I/O buffer, and does not disable audio.
+            if (self.usesAppOwnedAudioSession) {
+                Logger.log.i(message: "Peer:: Skipping AVAudioSession configuration (app-managed audio session)")
+            } else {
+                self.configureAudioSession()
+            }
         }
         //listen RTCPeer connection events
         self.connection?.delegate = self
@@ -295,6 +322,14 @@ class Peer : NSObject, WebRTCEventHandler {
             guard let self = self else {
                 return
             }
+
+            // SDK-managed peers only. Guarded here too so a direct call can never
+            // rewrite an app-owned session.
+            if (self.usesAppOwnedAudioSession) {
+                Logger.log.i(message: "Peer:: Skipping AVAudioSession configuration (app-managed audio session)")
+                return
+            }
+
             self.rtcAudioSession.lockForConfiguration()
             do {
                 Logger.log.i(message: "Peer:: Configuring AVAudioSession")
@@ -633,6 +668,7 @@ class Peer : NSObject, WebRTCEventHandler {
         self.isDisposed = true
         self.negotiationTimer?.invalidate()
         self.negotiationTimer = nil
+        AudioSessionOwnership.unregister(self)
 
         self.connection?.close()
         self.delegate = nil
@@ -795,7 +831,13 @@ extension Peer {
             }
             Logger.log.i(message: "[ACM_RESET] Peer:: AudioDeviceModule reset sequence completed - original states restored")
 
-            // After completing mute/unmute sequence, reset RTCAudioSession buffers
+            // After completing mute/unmute sequence, reset RTCAudioSession buffers.
+            // In app-managed mode the application owns the audio session: the SDK must
+            // not reconfigure or activate it, so only the media-level reset above runs.
+            if (self.usesAppOwnedAudioSession) {
+                self.completeAppOwnedAudioReset()
+                return
+            }
             resetAVAudioSessionBuffers(preserveSpeakerState: preserveSpeakerState, wasSpeakerActive: wasSpeakerActive)
             return
         }
@@ -833,9 +875,9 @@ extension Peer {
     }
     
     /// Performs a single RTCAudioSession reset attempt
-    /// 
+    ///
     /// - Parameter attempt: The current attempt number (1-3)
-    /// - Parameter preserveSpeakerState: Whether to preserve the current speakerphone state during reset
+    /// - Parameter preserveSpeakerState: Whether the speakerphone state was preserved before the reset
     /// - Parameter wasSpeakerActive: Whether the speaker was active before the reset
     /// - Parameter isLastAttempt: Whether this is the final attempt (used for speaker restoration)
     private func performSingleAudioSessionReset(attempt: Int, preserveSpeakerState: Bool = true, wasSpeakerActive: Bool = false, isLastAttempt: Bool = false) {
@@ -917,9 +959,33 @@ extension Peer {
             } catch {
                 Logger.log.e(message: "[ACM_RESET] Peer:: Failed to reset RTCAudioSession buffers on attempt \(attempt): \(error.localizedDescription)")
             }
+
+            if isLastAttempt {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .telnyxAudioDeviceReset, object: nil)
+                }
+            }
         }
     }
-    
+
+    /// Closes out an audio-device reset when the application owns the audio session.
+    ///
+    /// No SDK-driven activation/deactivation cycle or route restoration happens in this
+    /// mode. The internal notification ends the ACM-reset bookkeeping so audio route-change
+    /// monitoring in `TxClient` resumes, and `.telnyxAudioDeviceReset` lets the app reset
+    /// its own session's buffers.
+    private func completeAppOwnedAudioReset() {
+        DispatchQueue.main.async {
+            Logger.log.i(message: "[ACM_RESET] Peer:: ACM reset completed without session changes (app-managed audio session)")
+            NotificationCenter.default.post(
+                name: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
+                object: nil,
+                userInfo: ["restoreSpeakerphone": false, "wasSpeakerActive": false]
+            )
+            NotificationCenter.default.post(name: .telnyxAudioDeviceReset, object: nil)
+        }
+    }
+
 }
 // MARK: -RTCPeerConnectionDelegate
 /**

@@ -14,6 +14,23 @@ import CallKit
 // MARK: - Notification Names
 public extension Notification.Name {
     static let telnyxWebSocketMessageReceived = Notification.Name("TelnyxWebSocketMessageReceived")
+
+    /// Posted on the main queue after the SDK finishes resetting a call's audio device.
+    ///
+    /// The SDK resets the audio device after a network change, an ICE reconnection, sustained
+    /// high round-trip time, or a call to `Call.resetAudioDevice()`, to clear audio that has
+    /// built up in buffers. In `TxConfig.AudioSessionManagementMode.sdkManaged` mode the reset
+    /// also reconfigures and re-activates the audio session. In `.appManaged` mode it does not,
+    /// so observe this notification if you want to reset your own session's buffers.
+    ///
+    /// ```swift
+    /// NotificationCenter.default.addObserver(forName: .telnyxAudioDeviceReset,
+    ///                                        object: nil,
+    ///                                        queue: .main) { _ in
+    ///     try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.01)
+    /// }
+    /// ```
+    static let telnyxAudioDeviceReset = Notification.Name("TelnyxAudioDeviceReset")
 }
 
 /// The `TelnyxRTC` client connects your application to the Telnyx backend,
@@ -308,6 +325,12 @@ public class TxClient {
     /// - Set to `true` in `provider(_:didActivate:)` to enable audio
     /// - Set to `false` in `provider(_:didDeactivate:)` to disable audio
     ///
+    /// This helper is app-invoked and forwards activation state to WebRTC's audio unit in
+    /// both audio session management modes; it never configures the audio session itself.
+    /// With `TxConfig.AudioSessionManagementMode.appManaged`, setting it to `true` behaves
+    /// like `enableAudioSession(audioSession:)` and setting it to `false` behaves like
+    /// `disableAudioSession(audioSession:)`.
+    ///
     /// Example usage with CallKit:
     /// ```swift
     /// extension CallKitProvider: CXProviderDelegate {
@@ -325,6 +348,14 @@ public class TxClient {
             return RTCAudioSession.sharedInstance().isAudioEnabled
         }
         set {
+            if (self.audioSessionManagement == .appManaged) {
+                if newValue {
+                    forwardAppManagedAudioActivation(AVAudioSession.sharedInstance())
+                } else {
+                    forwardAppManagedAudioDeactivation(AVAudioSession.sharedInstance())
+                }
+                return
+            }
             if newValue {
                 RTCAudioSession.sharedInstance().audioSessionDidActivate(AVAudioSession.sharedInstance())
             } else {
@@ -333,6 +364,14 @@ public class TxClient {
             RTCAudioSession.sharedInstance().isAudioEnabled = newValue
         }
     }
+
+    /// The audio session ownership mode in effect for this client, derived from the
+    /// configuration used to connect (or from the stored push configuration).
+    /// Defaults to `TxConfig.AudioSessionManagementMode.sdkManaged` while no
+    /// configuration has been provided.
+    internal var audioSessionManagement: TxConfig.AudioSessionManagementMode {
+        self.txConfig?.audioSessionManagement ?? self.storedTxConfig?.audioSessionManagement ?? .sdkManaged
+    }
     
     /// Enables and configures the audio session for a call.
     /// This method sets up the appropriate audio configuration and activates the session.
@@ -340,6 +379,13 @@ public class TxClient {
     /// - Parameter audioSession: The AVAudioSession instance to configure
     /// - Important: This method MUST be called from the CXProviderDelegate's `provider(_:didActivate:)` callback
     ///             to properly handle audio routing when using CallKit integration.
+    /// - Note: When the client is configured with `TxConfig.AudioSessionManagementMode.appManaged`,
+    ///         this method does not configure or activate the session. It copies the app's
+    ///         current category, mode, options and I/O buffer duration into WebRTC's audio
+    ///         configuration, tells WebRTC the session is active and enables its audio unit.
+    ///         In that mode WebRTC audio does not start until this method (or
+    ///         `isAudioDeviceEnabled = true`) is called, so call it once your session is
+    ///         configured and active.
     ///
     /// Example usage:
     /// ```swift
@@ -351,7 +397,12 @@ public class TxClient {
     public func enableAudioSession(audioSession: AVAudioSession) {
         let rtcAudioSession = RTCAudioSession.sharedInstance()
         let wasAudioEnabled = rtcAudioSession.isAudioEnabled
+        if (self.audioSessionManagement == .appManaged) {
+            forwardAppManagedAudioActivation(audioSession)
+            return
+        }
         Logger.log.i(message: "TxClient:: enabling CallKit audio session; currentlyEnabled=\(rtcAudioSession.isAudioEnabled)")
+        AudioSessionOwnership.restoreSDKAudioConfigurationIfNeeded()
         setupCorrectAudioConfiguration()
         let activationSucceeded = setAudioSessionActive(true)
         if activationSucceeded && !wasAudioEnabled {
@@ -359,13 +410,16 @@ public class TxClient {
         }
         Logger.log.i(message: "TxClient:: CallKit audio session enable completed; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
     }
-    
+
     /// Disables and resets the audio session.
     /// This method cleans up the audio configuration and deactivates the session.
     ///
     /// - Parameter audioSession: The AVAudioSession instance to reset
     /// - Important: This method MUST be called from the CXProviderDelegate's `provider(_:didDeactivate:)` callback
     ///             to properly clean up audio resources when using CallKit integration.
+    /// - Note: When the client is configured with `TxConfig.AudioSessionManagementMode.appManaged`,
+    ///         this method only tells WebRTC the session was deactivated and disables its audio
+    ///         unit. It does not change the session's category or deactivate it.
     ///
     /// Example usage:
     /// ```swift
@@ -377,6 +431,10 @@ public class TxClient {
     public func disableAudioSession(audioSession: AVAudioSession) {
         let rtcAudioSession = RTCAudioSession.sharedInstance()
         let wasAudioEnabled = rtcAudioSession.isAudioEnabled
+        if (self.audioSessionManagement == .appManaged) {
+            forwardAppManagedAudioDeactivation(audioSession)
+            return
+        }
         Logger.log.i(message: "TxClient:: disabling CallKit audio session; currentlyEnabled=\(rtcAudioSession.isAudioEnabled)")
         if wasAudioEnabled {
             rtcAudioSession.audioSessionDidDeactivate(audioSession)
@@ -1788,7 +1846,8 @@ extension TxClient {
                         callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                         callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                         pushWhenActive: self.txConfig?.pushWhenActive ?? false,
-                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken)
+                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken,
+                        audioSessionManagement: self.txConfig?.audioSessionManagement ?? .sdkManaged)
         call.newCall(callerName: callerName,
                      callerNumber: callerNumber,
                      destinationNumber: destinationNumber,
@@ -1906,7 +1965,8 @@ extension TxClient {
                         callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                         callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                         pushWhenActive: self.txConfig?.pushWhenActive ?? false,
-                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken)
+                        pushDeviceToken: self.txConfig?.pushNotificationConfig?.pushDeviceToken,
+                        audioSessionManagement: self.txConfig?.audioSessionManagement ?? .sdkManaged)
         // Constructing an inbound call can emit NEW synchronously.
         guard connectionGeneration == incomingGeneration else {
             call.delegate = nil
@@ -2073,7 +2133,8 @@ extension TxClient {
                                                callReportLogLevel: self.txConfig?.callReportLogLevel ?? "debug",
                                                callReportMaxLogEntries: self.txConfig?.callReportMaxLogEntries ?? 1000,
                                                pushWhenActive: self.storedTxConfig?.pushWhenActive ?? false,
-                                               pushDeviceToken: self.storedTxConfig?.pushNotificationConfig?.pushDeviceToken)
+                                               pushDeviceToken: self.storedTxConfig?.pushNotificationConfig?.pushDeviceToken,
+                                               audioSessionManagement: self.storedTxConfig?.audioSessionManagement ?? .sdkManaged)
                     self.currentCallId = callUUID
                 } else {
                     Logger.log.e(message: "TxClient:: processVoIPNotification - Invalid call_id or socket. Cannot create call object.")
@@ -2833,6 +2894,37 @@ extension TxClient {
         }
         
         rtcAudioSession.unlockForConfiguration()
+    }
+
+    /// Forwards an app-owned audio session activation to WebRTC without configuring or
+    /// activating the session.
+    ///
+    /// WebRTC's audio unit applies `RTCAudioSessionConfiguration.webRTC()` when it starts,
+    /// so the app's current settings are copied there first. WebRTC is then told the
+    /// session is active before its audio unit is enabled.
+    internal func forwardAppManagedAudioActivation(_ audioSession: AVAudioSession) {
+        let rtcAudioSession = RTCAudioSession.sharedInstance()
+        let wasAudioEnabled = rtcAudioSession.isAudioEnabled
+        Logger.log.i(message: "TxClient:: forwarding audio activation (app-managed audio session); currentlyEnabled=\(wasAudioEnabled)")
+        AudioSessionOwnership.mirrorApplicationAudioConfiguration(from: audioSession)
+        if !wasAudioEnabled {
+            rtcAudioSession.audioSessionDidActivate(audioSession)
+        }
+        rtcAudioSession.isAudioEnabled = true
+        Logger.log.i(message: "TxClient:: audio activation forwarded; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
+    }
+
+    /// Forwards an app-owned audio session deactivation to WebRTC without changing the
+    /// session's category or deactivating it.
+    internal func forwardAppManagedAudioDeactivation(_ audioSession: AVAudioSession) {
+        let rtcAudioSession = RTCAudioSession.sharedInstance()
+        let wasAudioEnabled = rtcAudioSession.isAudioEnabled
+        Logger.log.i(message: "TxClient:: forwarding audio deactivation (app-managed audio session); currentlyEnabled=\(wasAudioEnabled)")
+        if wasAudioEnabled {
+            rtcAudioSession.audioSessionDidDeactivate(audioSession)
+        }
+        rtcAudioSession.isAudioEnabled = false
+        Logger.log.i(message: "TxClient:: audio deactivation forwarded; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
     }
 
     @discardableResult
