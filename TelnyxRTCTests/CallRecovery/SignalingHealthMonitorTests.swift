@@ -343,10 +343,6 @@ private final class NoopCallDelegate: CallProtocol {
 /// WebRTC instead of force unwrapping `Peer.connection`.
 final class PeerCandidateForceUnwrapTests: XCTestCase {
     func testIceCandidateCallbackHandlesClearedConnectionWithoutCrashing() {
-        if let source = peerSourceContents(), source.contains("connection!") {
-            return XCTFail("Peer.peerConnection(_:didGenerate:) must not force unwrap the stored connection")
-        }
-
         let peer = Peer(iceServers: [], useTrickleIce: true)
         guard let connection = peer.connection else {
             return XCTFail("Expected a peer connection")
@@ -388,25 +384,154 @@ final class PeerCandidateForceUnwrapTests: XCTestCase {
         )
     }
 
-    /// Reads the production source when the test runner can see the checkout.
-    /// If the source is unavailable, the runtime assertions below still exercise
-    /// the missing-connection path.
-    private func peerSourceContents() -> String? {
+    /// Force unwraps turn an unexpected nil into a process crash. Scan every
+    /// production source file so a future `value!` is caught here instead of in
+    /// the field, not only the Peer call site covered above. Comments and
+    /// string literals are blanked first so their contents cannot match.
+    func testProductionSourcesContainNoForceUnwraps() throws {
+        let sources = try productionSources()
+        XCTAssertFalse(sources.isEmpty, "Expected to scan production Swift sources")
+
+        let regex = try forceUnwrapExpression()
+        var offenders: [String] = []
+
+        for source in sources {
+            let code = strippingCommentsAndStrings(from: source.contents)
+            let fullRange = NSRange(code.startIndex..<code.endIndex, in: code)
+            regex.enumerateMatches(in: code, range: fullRange) { result, _, _ in
+                guard let result = result,
+                      let matchRange = Range(result.range, in: code) else {
+                    return
+                }
+                let line = code[..<matchRange.lowerBound].filter { $0 == "\n" }.count + 1
+                let lines = source.contents.split(
+                    separator: "\n",
+                    omittingEmptySubsequences: false
+                )
+                let text = line <= lines.count
+                    ? String(lines[line - 1]).trimmingCharacters(in: .whitespaces)
+                    : ""
+                offenders.append("\(source.path):\(line): \(text)")
+            }
+        }
+
+        XCTAssertTrue(
+            offenders.isEmpty,
+            "Force unwraps must not be used in production sources:\n"
+                + offenders.joined(separator: "\n")
+        )
+    }
+
+    /// Guards the scanner itself so an over-eager stripping step cannot make
+    /// `testProductionSourcesContainNoForceUnwraps` pass without scanning.
+    func testForceUnwrapScannerDetectsOnlyPostfixUnwrap() throws {
+        let sample = """
+        let unwrapped = optionalValue!
+        let compared = value != nil
+        let negated = !value
+        let text = "not a force unwrap!"
+        // a comment with value!
+        """
+        let code = strippingCommentsAndStrings(from: sample)
+        let regex = try forceUnwrapExpression()
+        let matches = regex.numberOfMatches(
+            in: code,
+            range: NSRange(code.startIndex..<code.endIndex, in: code)
+        )
+        XCTAssertEqual(matches, 1)
+    }
+
+    private func forceUnwrapExpression() throws -> NSRegularExpression {
+        return try NSRegularExpression(pattern: "(?<=[A-Za-z0-9_)\\]}\"])!(?!=)")
+    }
+
+    private struct SourceFile {
+        let path: String
+        let contents: String
+    }
+
+    private enum SourceScanError: Error {
+        case unreadableDirectory(String)
+    }
+
+    private func productionSources() throws -> [SourceFile] {
+        let fileManager = FileManager.default
+        let repositoryRoot = try XCTUnwrap(
+            findRepositoryRoot(fileManager: fileManager),
+            "Unable to locate the repository root"
+        )
+        let sourceRoot = repositoryRoot.appendingPathComponent("TelnyxRTC")
+        guard let enumerator = fileManager.enumerator(
+            at: sourceRoot,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            throw SourceScanError.unreadableDirectory(sourceRoot.path)
+        }
+
+        var sources: [SourceFile] = []
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            let contents = try String(contentsOf: fileURL, encoding: .utf8)
+            let relativePath = fileURL.path.replacingOccurrences(
+                of: repositoryRoot.path + "/",
+                with: ""
+            )
+            sources.append(SourceFile(path: relativePath, contents: contents))
+        }
+        return sources
+    }
+
+    private func findRepositoryRoot(fileManager: FileManager) -> URL? {
         let testFileRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        var repositoryRoots = [testFileRoot, URL(fileURLWithPath: FileManager.default.currentDirectoryPath)]
+        var candidates = [
+            testFileRoot,
+            URL(fileURLWithPath: fileManager.currentDirectoryPath),
+        ]
         if let workspace = ProcessInfo.processInfo.environment["GITHUB_WORKSPACE"] {
-            repositoryRoots.append(URL(fileURLWithPath: workspace))
+            candidates.append(URL(fileURLWithPath: workspace))
         }
 
-        for root in repositoryRoots {
-            let peerURL = root.appendingPathComponent("TelnyxRTC/Telnyx/WebRTC/Peer.swift")
-            if let contents = try? String(contentsOf: peerURL, encoding: .utf8) {
-                return contents
+        for candidate in candidates {
+            var isDirectory: ObjCBool = false
+            let sourceRoot = candidate.appendingPathComponent("TelnyxRTC")
+            let exists = fileManager.fileExists(
+                atPath: sourceRoot.path,
+                isDirectory: &isDirectory
+            )
+            if exists && isDirectory.boolValue {
+                return candidate
             }
         }
         return nil
+    }
+
+    /// Blanks comments and string literals while keeping newlines, so regex
+    /// matches still report the original line numbers.
+    private func strippingCommentsAndStrings(from source: String) -> String {
+        let pattern = "\"\"\"[\\s\\S]*?\"\"\""
+            + "|\"(?:\\\\.|[^\"\\\\\\n])*\""
+            + "|/\\*[\\s\\S]*?\\*/"
+            + "|//[^\\n]*"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return source
+        }
+
+        var characters = Array(source)
+        let fullRange = NSRange(source.startIndex..<source.endIndex, in: source)
+        regex.enumerateMatches(in: source, range: fullRange) { result, _, _ in
+            guard let result = result,
+                  let matchRange = Range(result.range, in: source) else {
+                return
+            }
+            let start = source.distance(from: source.startIndex, to: matchRange.lowerBound)
+            let end = source.distance(from: source.startIndex, to: matchRange.upperBound)
+            for position in start..<end where characters[position] != "\n" {
+                characters[position] = " "
+            }
+        }
+        return String(characters)
     }
 }
