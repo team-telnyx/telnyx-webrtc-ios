@@ -1815,21 +1815,68 @@ enum NativeV2RtpFacts {
         }
         return extra
     }
+    /// The OS microphone mode the voice-processing input runs in (`AVCaptureDevice`
+    /// `activeMicrophoneMode`, iOS 15+): the mode in use for the current route, which
+    /// already accounts for the Control Center choice and Automatic mode.
+    enum MicrophoneMode { case standard, wideSpectrum, voiceIsolation }
+    static func activeMicrophoneMode() -> MicrophoneMode? {
+        guard #available(iOS 15.0, *) else { return nil }
+        switch AVCaptureDevice.activeMicrophoneMode {
+        case .standard: return .standard
+        case .wideSpectrum: return .wideSpectrum
+        case .voiceIsolation: return .voiceIsolation
+        @unknown default: return nil
+        }
+    }
+    /// JS `getSettings()` echoCancellation / autoGainControl / noiseSuppression for the
+    /// iOS capture path. libwebrtc on iOS turns its software EC/AGC/NS off and uses the
+    /// VoiceProcessingIO unit instead (media/engine/webrtc_voice_engine.cc "Use built-in
+    /// instead"); `Peer.factory` builds the default ADM, which never bypasses voice
+    /// processing (`Peer.voiceProcessingBypassed`). So:
+    /// - echo_cancellation: VPIO cancels echo in every microphone mode, Wide Spectrum
+    ///   included (Apple WWDC21 10047).
+    /// - noise_suppression: read from the active microphone mode; Wide Spectrum leaves
+    ///   ambient noise unfiltered, Standard and Voice Isolation filter it.
+    /// - auto_gain_control: libwebrtc's VoiceProcessingAudioUnit::Init reads
+    ///   kAUVoiceIOProperty_VoiceProcessingEnableAGC and enables it when off. Reported
+    ///   for Standard / Voice Isolation only; what Wide Spectrum's minimal processing
+    ///   does with it is undocumented, so it stays absent there.
+    /// An unreadable mode (iOS < 15, unknown case) leaves NS/AGC absent rather than assumed.
+    static func voiceProcessingSettings(bypassed: Bool, mode: MicrophoneMode?) -> [String: Any] {
+        guard !bypassed else { return [:] }
+        var settings: [String: Any] = ["echo_cancellation": true]
+        switch mode {
+        case .standard?, .voiceIsolation?:
+            settings["noise_suppression"] = true
+            settings["auto_gain_control"] = true
+        case .wideSpectrum?:
+            settings["noise_suppression"] = false
+        case nil:
+            break
+        }
+        return settings
+    }
     /// call_audio_changed `input_settings` as applied (JS `track.getSettings()`): the
     /// session's measured hardware sample rate, input channel count and input latency
-    /// (JS `latency`, in ms). The stock iOS ADM (VoiceProcessingIO) exposes no read of its
-    /// echo cancellation / AGC / noise suppression, so those stay absent rather than
-    /// assumed. Nil without a live input.
+    /// (JS `latency`, in ms), plus the voice-processing facts above. Nil without a live input.
     static func inputSettings(session: AVAudioSession) -> [String: Any]? {
         inputSettings(sampleRate: session.sampleRate, inputChannels: session.inputNumberOfChannels,
-                      inputLatency: session.inputLatency)
+                      inputLatency: session.inputLatency,
+                      voiceProcessing: voiceProcessingSettings(bypassed: Peer.voiceProcessingBypassed,
+                                                               mode: activeMicrophoneMode()))
     }
-    static func inputSettings(sampleRate: Double, inputChannels: Int, inputLatency: TimeInterval = .nan) -> [String: Any]? {
+    static func inputSettings(sampleRate: Double,
+                              inputChannels: Int,
+                              inputLatency: TimeInterval = .nan,
+                              voiceProcessing: [String: Any] = [:]) -> [String: Any]? {
         var settings: [String: Any] = [:]
         if sampleRate.isFinite, sampleRate > 0 { settings["sample_rate"] = sampleRate }
         if inputChannels > 0 { settings["channel_count"] = Double(inputChannels) }
         if inputLatency.isFinite, inputLatency > 0 { settings["latency_ms"] = inputLatency * 1000 }
-        return settings.isEmpty ? nil : settings
+        // Processing facts describe a measured input; without one there is nothing to describe.
+        guard !settings.isEmpty else { return nil }
+        settings.merge(voiceProcessing) { current, _ in current }
+        return settings
     }
     /// call_audio_changed typed `muted`/`direction` and extra requested_direction, the local
     /// track's ready state and the remote track (JS `_audioArea`; iOS has no HTML playback

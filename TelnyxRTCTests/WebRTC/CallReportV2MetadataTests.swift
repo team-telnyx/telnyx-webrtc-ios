@@ -979,7 +979,7 @@ final class CallReportV2MetadataTests: XCTestCase {
         let settings = try XCTUnwrap(NativeV2RtpFacts.inputSettings(sampleRate: 48000, inputChannels: 1))
         XCTAssertEqual(settings["sample_rate"] as? Double, 48000)
         XCTAssertEqual(settings["channel_count"] as? Double, 1)
-        XCTAssertNil(settings["echo_cancellation"], "VPIO processing is not readable: never assumed")
+        XCTAssertNil(settings["echo_cancellation"], "no voice-processing facts passed: none invented")
         XCTAssertNil(NativeV2RtpFacts.inputSettings(sampleRate: 0, inputChannels: 0))
         XCTAssertNil(NativeV2RtpFacts.inputSettings(sampleRate: .nan, inputChannels: 0))
         XCTAssertEqual(NativeV2RtpFacts.inputSettings(sampleRate: 0, inputChannels: 2)?["channel_count"] as? Double, 2)
@@ -996,6 +996,46 @@ final class CallReportV2MetadataTests: XCTestCase {
             XCTAssertTrue(event.contains("sample_rate=48000"), event)
             XCTAssertTrue(event.contains("channel_count=1"), event)
             XCTAssertTrue(event.contains("echo_cancellation=null"), event)
+        }
+    }
+
+    /// OVN-IOS-10 (FIX-FRIDAY input_settings EC/NS/AGC): VPIO facts by microphone mode,
+    /// never without a measured input, and nothing when voice processing is bypassed.
+    func testInputSettingsVoiceProcessingFacts() throws {
+        let standard = NativeV2RtpFacts.voiceProcessingSettings(bypassed: false, mode: .standard)
+        XCTAssertEqual(standard["echo_cancellation"] as? Bool, true)
+        XCTAssertEqual(standard["noise_suppression"] as? Bool, true)
+        XCTAssertEqual(standard["auto_gain_control"] as? Bool, true)
+        let isolation = NativeV2RtpFacts.voiceProcessingSettings(bypassed: false, mode: .voiceIsolation)
+        XCTAssertEqual(isolation["noise_suppression"] as? Bool, true)
+        XCTAssertEqual(isolation["auto_gain_control"] as? Bool, true)
+        let wide = NativeV2RtpFacts.voiceProcessingSettings(bypassed: false, mode: .wideSpectrum)
+        XCTAssertEqual(wide["echo_cancellation"] as? Bool, true, "Wide Spectrum keeps echo cancellation")
+        XCTAssertEqual(wide["noise_suppression"] as? Bool, false, "Wide Spectrum leaves noise unfiltered")
+        XCTAssertNil(wide["auto_gain_control"], "undocumented under Wide Spectrum: absent")
+        let unknown = NativeV2RtpFacts.voiceProcessingSettings(bypassed: false, mode: nil)
+        XCTAssertEqual(unknown["echo_cancellation"] as? Bool, true)
+        XCTAssertNil(unknown["noise_suppression"])
+        XCTAssertNil(unknown["auto_gain_control"])
+        XCTAssertTrue(NativeV2RtpFacts.voiceProcessingSettings(bypassed: true, mode: .standard).isEmpty)
+        XCTAssertFalse(Peer.voiceProcessingBypassed, "the shared factory uses the default VPIO ADM")
+
+        // No measured input: no processing facts either.
+        XCTAssertNil(NativeV2RtpFacts.inputSettings(sampleRate: 0, inputChannels: 0, voiceProcessing: standard))
+        let measured = NativeV2RtpFacts.inputSettings(sampleRate: 48000, inputChannels: 1, voiceProcessing: standard)
+        let settings = try XCTUnwrap(measured)
+        XCTAssertEqual(settings["sample_rate"] as? Double, 48000)
+        XCTAssertEqual(settings["echo_cancellation"] as? Bool, true)
+        // JSON keeps them booleans and the Kotlin decode fills the typed fields.
+        let data = try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys])
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(json.contains("\"auto_gain_control\":true"), json)
+        if #available(iOS 13.0, *) {
+            let audio: [String: Any] = ["changed": ["sending"], "sending": true, "input_settings": settings]
+            let event = String(describing: try XCTUnwrap(NativeV2RtpFacts.mediaEvent(audio)))
+            XCTAssertTrue(event.contains("echo_cancellation=true"), event)
+            XCTAssertTrue(event.contains("noise_suppression=true"), event)
+            XCTAssertTrue(event.contains("auto_gain_control=true"), event)
         }
     }
 

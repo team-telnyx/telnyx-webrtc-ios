@@ -204,6 +204,10 @@ class Peer : NSObject, WebRTCEventHandler, ScopedSDKLogSource {
         let videoDecoderFactory = RTCDefaultVideoDecoderFactory()
         return RTCPeerConnectionFactory(encoderFactory: videoEncoderFactory, decoderFactory: videoDecoderFactory)
     }()
+    /// `factory` uses the default iOS ADM, built with bypass_voice_processing = false
+    /// (the M150 framework has no bypass initializer), so capture always runs through
+    /// VoiceProcessingIO. Call report input_settings derive EC/NS/AGC from this.
+    internal static let voiceProcessingBypassed = false
 
 
     @available(*, unavailable)
