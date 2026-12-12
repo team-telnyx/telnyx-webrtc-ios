@@ -29,6 +29,7 @@ enum CallTimingMilestone {
     case remoteSdpSet
     case iceGatheringComplete
     case iceConnected
+    case firstRemoteTrack
     case dtlsConnected
     case callAnsweredByRemote
     case callActive
@@ -96,6 +97,8 @@ final class TelnyxCallTimingRecorder {
 
     /// Receives the `[CallTimings]` lines, once.
     var onCallTimingsReady: (([String]) -> Void)?
+    /// Typed platform facts for the shared V2 owner; independent of the V1 text block.
+    var onMilestone: ((CallTimingMilestone, Double) -> Void)?
 
     private let direction: Direction
     private let mode: String
@@ -124,8 +127,11 @@ final class TelnyxCallTimingRecorder {
     func record(_ milestone: CallTimingMilestone) {
         lock.lock()
         var lines: [String]?
+        var elapsed: Double?
         if milestones[milestone] == nil {
-            milestones[milestone] = now()
+            let observedAt = now()
+            milestones[milestone] = observedAt
+            elapsed = max(0, observedAt - startTime) * 1000
             if !didEmit && milestones[.callActive] != nil && milestones[.dtlsConnected] != nil {
                 didEmit = true
                 lines = buildCallTimingsLines()
@@ -133,6 +139,7 @@ final class TelnyxCallTimingRecorder {
         }
         lock.unlock()
 
+        if let elapsed = elapsed { onMilestone?(milestone, elapsed) }
         if let lines = lines {
             onCallTimingsReady?(lines)
         }

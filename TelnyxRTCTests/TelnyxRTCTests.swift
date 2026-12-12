@@ -104,10 +104,9 @@ class TelnyxRTCTests: XCTestCase {
     func testLoginErrorInvalidCredentials() throws {
         let user = "invalid-user"
         let password = "invalid-password"
-        let params = try assertLoginRejection(
-            config: TxConfig(sipUser: user, password: password),
-            message: "Login Incorrect"
-        )
+        var config = TxConfig(sipUser: user, password: password)
+        config.enableCallReportsV2 = false
+        let params = try assertLoginRejection(config: config, message: "Login Incorrect")
 
         XCTAssertEqual(params["login"] as? String, user)
         XCTAssertEqual(params["passwd"] as? String, password)
@@ -115,10 +114,9 @@ class TelnyxRTCTests: XCTestCase {
 
     func testLoginErrorInvalidToken() throws {
         let token = "invalid-token"
-        let params = try assertLoginRejection(
-            config: TxConfig(token: token),
-            message: "JWT token authentication failed"
-        )
+        var config = TxConfig(token: token)
+        config.enableCallReportsV2 = false
+        let params = try assertLoginRejection(config: config, message: "JWT token authentication failed")
 
         XCTAssertEqual(params["login_token"] as? String, token)
     }
@@ -192,9 +190,10 @@ class TelnyxRTCTests: XCTestCase {
         let telnyxClient = TxClient()
         let delegate = TestDelegate(expectation: errorExpectation)
 
-        let txConfig = TxConfig(sipUser: TestConstants.sipUser,
+        var txConfig = TxConfig(sipUser: TestConstants.sipUser,
                                 password: TestConstants.sipPassword,reconnectClient: true)
-        
+        txConfig.enableCallReportsV2 = false
+
         telnyxClient.delegate = delegate
         try! telnyxClient.connect(txConfig: txConfig)
         telnyxClient.onSocketError(error:TestError(reason: "Socket Error"))
@@ -236,9 +235,10 @@ class TelnyxRTCTests: XCTestCase {
         let delegate = TestDelegate(expectation: expectation)
         telnyxClient.delegate = delegate
         
-        let txConfig = TxConfig(sipUser: TestConstants.sipUser,
+        var txConfig = TxConfig(sipUser: TestConstants.sipUser,
                                 password: TestConstants.sipPassword)
-        
+        txConfig.enableCallReportsV2 = false
+
         // Login with credentials
         try! telnyxClient.connect(txConfig: txConfig)
         
@@ -270,8 +270,9 @@ class TelnyxRTCTests: XCTestCase {
         telnyxClient.delegate = delegate
         
         let token = TestConstants.token
-        let txConfig = TxConfig(token: token)
-        
+        var txConfig = TxConfig(token: token)
+        txConfig.enableCallReportsV2 = false
+
         // Login with token
         try! telnyxClient.connect(txConfig: txConfig)
         
@@ -530,7 +531,9 @@ final class PushTokenCleanupTests: XCTestCase {
     }
 
     private func sipConfig(token: String, environment: PushEnvironment = .debug) -> TxConfig {
-        TxConfig(sipUser: "alice", password: "password", pushDeviceToken: token, pushEnvironment: environment)
+        var config = TxConfig(sipUser: "alice", password: "password", pushDeviceToken: token, pushEnvironment: environment)
+        config.enableCallReportsV2 = false
+        return config
     }
 
     private func registration(

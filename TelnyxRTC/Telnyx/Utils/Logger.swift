@@ -162,3 +162,35 @@ class Logger {
         return Logger.TAG + buildTimeStamp() + getLogGlyph(level: level, direction: direction) + " " + message + "\n"
     }
 }
+
+
+/// Per-call decoration only: no subscriber is installed on the process-global logger.
+/// The existing application logger receives exactly the original call first.
+internal protocol ScopedSDKLogSource: AnyObject {
+    func recordSDKLog(level: LogLevel, message: String)
+}
+
+internal struct ScopedSDKLogger {
+    private let original: Logger
+    private weak var source: ScopedSDKLogSource?
+    init(original: Logger, source: ScopedSDKLogSource?) { self.original = original; self.source = source }
+    private func capture(_ level: LogLevel, _ message: String) {
+        // V2 capture is controlled by its own enable/capture-only policy. Legacy
+        // console filtering still applies to the untouched original logger call.
+        source?.recordSDKLog(level: level, message: message)
+    }
+    func i(message: String) { original.i(message: message); capture(.info, message) }
+    func e(message: String) { original.e(message: message); capture(.error, message) }
+    func w(message: String) { original.w(message: message); capture(.warning, message) }
+    func s(message: String) { original.s(message: message); capture(.success, message) }
+    func verto(message: String, direction: VertoDirection) {
+        original.verto(message: message, direction: direction); capture(.verto, message)
+    }
+    func stats(message: String) { original.stats(message: message); capture(.stats, message) }
+}
+
+internal extension Logger {
+    func scoped(_ source: ScopedSDKLogSource?) -> ScopedSDKLogger {
+        ScopedSDKLogger(original: self, source: source)
+    }
+}

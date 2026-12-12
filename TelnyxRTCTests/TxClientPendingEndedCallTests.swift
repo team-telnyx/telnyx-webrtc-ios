@@ -173,8 +173,10 @@ final class TxClientPendingEndedCallTests: XCTestCase {
         hangup(callId: endedCallId, connected: false)
 
         let newerPushCallId = UUID()
+        var pushConfig = TxConfig(sipUser: "test-user", password: "test-password")
+        pushConfig.enableCallReportsV2 = false
         try client.processVoIPNotification(
-            txConfig: TxConfig(sipUser: "test-user", password: "test-password"),
+            txConfig: pushConfig,
             serverConfiguration: TxServerConfiguration(),
             pushMetaData: [
                 "voice_sdk_id": "newer-push-sdk-id",

@@ -48,6 +48,9 @@ public struct TxServerConfiguration {
         
         self.region = region
         self.pushMetaData = pushMetaData
+        // Always store the environment passed by the app: rebuilds that carry an
+        // already-resolved signalingServer URL must not fall back to `.production`.
+        self.environment = environment
         // Get rtc_id  to setup TxPushServerConfig
         let rtc_id = (pushMetaData?["voice_sdk_id"] as? String)
 
@@ -88,7 +91,6 @@ public struct TxServerConfiguration {
             } else {
                 self.signalingServer = URL(string: "wss://\(regionPrefix)\(baseURL.host ?? "")")!
             }
-            self.environment = environment
         }
 
         if region != .auto {
@@ -102,6 +104,49 @@ public struct TxServerConfiguration {
             self.webRTCIceServers = (environment == .development)
                 ? InternalConfig.default.devWebRTCIceServers
                 : InternalConfig.default.prodWebRTCIceServers
+        }
+    }
+
+    // MARK: - Call Report V2 environment resolution
+
+    /// Exact host names treated as Telnyx development signaling servers: the bare
+    /// development host plus one region-prefixed host per available `Region`.
+    private static let developmentSignalingHosts: Set<String> = {
+        var hosts: Set<String> = ["rtcdev.telnyx.com"]
+        for region in Region.allCases where region != .auto {
+            hosts.insert("\(region.rawValue).rtcdev.telnyx.com")
+        }
+        return hosts
+    }()
+
+    /// Resolves the environment reported to Call Report V2 telemetry.
+    /// - Parameters:
+    ///   - environment: The environment explicitly configured by the app.
+    ///   - signalingServer: The resolved signaling server URL, if any.
+    /// - Returns: `development` when the configured environment is `.development` or
+    ///   the signaling host is exactly `rtcdev.telnyx.com`, optionally prefixed with a
+    ///   region as `<region>.rtcdev.telnyx.com`; `production` otherwise.
+    static func callReportV2Environment(environment: WebRTCEnvironment,
+                                               signalingServer: URL?) -> WebRTCEnvironment {
+        if environment == .development {
+            return .development
+        }
+        guard let host = signalingServer?.host?.lowercased(), !host.isEmpty,
+              developmentSignalingHosts.contains(host) else {
+            return .production
+        }
+        return .development
+    }
+
+    /// The environment name reported to Call Report V2 telemetry for this
+    /// configuration: `"development"` or `"production"`.
+    var callReportV2EnvironmentName: String {
+        switch TxServerConfiguration.callReportV2Environment(environment: environment,
+                                                             signalingServer: signalingServer) {
+        case .development:
+            return "development"
+        case .production:
+            return "production"
         }
     }
 }

@@ -144,7 +144,11 @@ extension AppDelegate: PKPushRegistryDelegate {
             let userDefaults = UserDefaults.standard
             let deviceToken = credentials.token.reduce("", {$0 + String(format: "%02X", $1) })
             userDefaults.savePushToken(deviceToken)
-            print("Device push token: \(deviceToken)")
+            // Token values are never logged or reported in telemetry.
+            telnyxClient?.reportPushRegistration(state: "token_available",
+                                                 provider: "apns",
+                                                 observationSource: "os_callback",
+                                                 at: Date())
         }
     }
 
@@ -154,6 +158,11 @@ extension AppDelegate: PKPushRegistryDelegate {
             // Delete incoming token in user defaults
             let userDefaults = UserDefaults.init()
             userDefaults.deletePushToken()
+            telnyxClient?.reportPushRegistration(state: "token_unavailable",
+                                                 provider: "apns",
+                                                 reason: "integration_observed_token_invalidated",
+                                                 observationSource: "os_callback",
+                                                 at: Date())
         }
     }
 
@@ -171,17 +180,32 @@ extension AppDelegate: PKPushRegistryDelegate {
      This delegate method is available on iOS 11 and above. Call the completion handler once the
      */
     func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType, completion: @escaping () -> Void) {
-        print("pushRegistry:didReceiveIncomingPushWithPayload:forType:completion new: \(payload.dictionaryPayload)")
+        // The raw payload is never printed or stored; only its metadata is consumed below.
+        print("pushRegistry:didReceiveIncomingPushWithPayload:forType:completion")
+        let handlerStartedAt = ProcessInfo.processInfo.systemUptime
         if (payload.type == .voIP) {
             self.handleVoIPPushNotification(payload: payload)
         }
 
         if let version = Float(UIDevice.current.systemVersion), version >= 13.0 {
             completion()
+            // Reported only after the real completion invocation; it says nothing
+            // about delivery or call success.
+            telnyxClient?.reportPushkitHandlerCompleted(outcome: "completed",
+                                                        durationMs: max(0, ProcessInfo.processInfo.systemUptime - handlerStartedAt) * 1000,
+                                                        at: Date())
         }
     }
 
     func handleVoIPPushNotification(payload: PKPushPayload) {
+        // The observed message kind keeps the SDK from guessing: the incoming_call
+        // receipt records its push_id for correlation, the cleanup delivery reports
+        // its own kind so its observations can carry extra.incoming_push_id.
+        let messageKind = PushCallUUIDResolver.pushMessageKind(forPayload: payload.dictionaryPayload)
+        if let metadata = payload.dictionaryPayload["metadata"] as? [String: Any],
+           let callId = metadata["call_id"] as? String, let uuid = UUID(uuidString: callId) {
+            telnyxClient?.reportVoIPPushReceived(callId: uuid, messageKind: messageKind)
+        }
         // Check if this notification should dismiss an existing CallKit call.
         if let aps = payload.dictionaryPayload["aps"] as? [String: Any],
            let alert = aps["alert"] as? String,
@@ -214,6 +238,11 @@ extension AppDelegate: PKPushRegistryDelegate {
     ///   - callEndedReason: The CallKit reason to use when ending the stale call
     func handleMissedCallNotification(callUUID: UUID, pushMetaData: [String: Any], callEndedReason: CXCallEndedReason) {
         print("AppDelegate:: handleMissedCallNotification for call: \(callUUID)")
+
+        // Let the SDK terminalize the call it is still tracking for this push
+        // (exactly one call_ended with answered=false); the CallKit reporting below
+        // is unchanged.
+        telnyxClient?.reportPushCallEnded(callId: callUUID, reason: callEndedReason)
 
         guard let provider = callKitProvider else {
             print("AppDelegate:: CallKit provider not available for missed call handling")

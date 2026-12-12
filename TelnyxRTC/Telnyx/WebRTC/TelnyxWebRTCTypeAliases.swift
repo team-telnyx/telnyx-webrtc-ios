@@ -34,3 +34,11 @@ public typealias RTCStatistics = TNXRTCStatistics
 public typealias RTCStatisticsReport = TNXRTCStatisticsReport
 public typealias RTCVideoCapturer = TNXRTCVideoCapturer
 public typealias RTCVideoTrack = TNXRTCVideoTrack
+
+// Internal only: unified-plan RTP types used by Call Report V2 and the
+// first-remote-track timing. Not part of the public API.
+typealias RTCRtpCapabilities = TNXRTCRtpCapabilities
+typealias RTCRtpCodecParameters = TNXRTCRtpCodecParameters
+typealias RTCRtpParameters = TNXRTCRtpParameters
+typealias RTCRtpReceiver = TNXRTCRtpReceiver
+typealias RTCRtpTransceiver = TNXRTCRtpTransceiver

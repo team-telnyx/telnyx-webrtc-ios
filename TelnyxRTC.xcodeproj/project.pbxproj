@@ -9,10 +9,11 @@
 /* Begin PBXBuildFile section */
 		0868F4960D5975B4921CD230 /* Starscream in Frameworks */ = {isa = PBXBuildFile; productRef = 9A81CEDB45F0CFA46BD870FC /* Starscream */; };
 		08CEDE167BCA6C1F60734463 /* FirebaseAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = 37382ACCA72D9155D769DFAC /* FirebaseAnalytics */; };
-		15ACF14EC5C5545AF38EB617 /* telnyx-webrtc-ios in Frameworks */ = {isa = PBXBuildFile; productRef = 7D5143F758F1245A2597A150 /* telnyx-webrtc-ios */; };
+		15ACF14EC5C5545AF38EB617 /* telnyx-webrtc-ios in Frameworks */ = {isa = PBXBuildFile; productRef = AA0F10DE0000000000000005 /* telnyx-webrtc-ios */; };
 		3B0F56CB2C7F15830011A48A /* StatsMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B0F56CA2C7F15830011A48A /* StatsMessage.swift */; };
 		3B1B4D132E2532B800A5DD2D /* RegionIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B1B4D102E2532B800A5DD2D /* RegionIntegrationTests.swift */; };
 		3B1B4D142E2532B800A5DD2D /* RegionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B1B4D112E2532B800A5DD2D /* RegionTests.swift */; };
+		F0C0FFEE00000000000000B1 /* TxServerConfigurationEnvironmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C0FFEE00000000000000A1 /* TxServerConfigurationEnvironmentTests.swift */; };
 		3B1B4D3F2E2E563C00A5DD2D /* Config.xcconfig in Resources */ = {isa = PBXBuildFile; fileRef = 3B1B4D3E2E2E563C00A5DD2D /* Config.xcconfig */; };
 		3B1B4D402E2E563C00A5DD2D /* Config.xcconfig in Resources */ = {isa = PBXBuildFile; fileRef = 3B1B4D3E2E2E563C00A5DD2D /* Config.xcconfig */; };
 		3B1BE6F72AA9A467000B7962 /* TxPushIPConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B1BE6F62AA9A467000B7962 /* TxPushIPConfig.swift */; };
@@ -122,6 +123,22 @@
 		A28400022F84000000000001 /* TurnServerConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A28400012F84000000000001 /* TurnServerConfigurationTests.swift */; };
 		A90CFF259BCF4C793FC49E0C /* Reachability in Frameworks */ = {isa = PBXBuildFile; productRef = F3BD7015BF4AC82B57E64F3B /* Reachability */; };
 		AA0001002F3E000100000001 /* CallReportCollectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00FF002F3E000100000001 /* CallReportCollectorTests.swift */; };
+		AA0001002F3E0001000000C1 /* CallReportV2MetadataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0001000000C0 /* CallReportV2MetadataTests.swift */; };
+		AA0001002F3E0002000000C1 /* CallReportV2CallOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0002000000C0 /* CallReportV2CallOptionsTests.swift */; };
+		AA0001002F3E0003000000C1 /* CallReportV2SessionTimingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0003000000C0 /* CallReportV2SessionTimingsTests.swift */; };
+		AA0001002F3E0004000000C1 /* CallReportV2TerminationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */; };
+		AA0033002F3E0004000000C1 /* CallReportV2SessionFactsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004000000C0 /* CallReportV2SessionFactsTests.swift */; };
+		AA0033002F3E0004000100C1 /* CallReportV2MediaPermissionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004000100C0 /* CallReportV2MediaPermissionTests.swift */; };
+		AA0033002F3E0004000200C1 /* CallReportV2RecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004000200C0 /* CallReportV2RecoveryTests.swift */; };
+		AA0033002F3E0004000300C1 /* CallReportV2RemoteByeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004000300C0 /* CallReportV2RemoteByeTests.swift */; };
+		AA0033002F3E0004000400C1 /* PushDeclineCallEndedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004000400C0 /* PushDeclineCallEndedTests.swift */; };
+		AA0001002F3E0005000000C1 /* CallReportV2ErrorEventsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */; };
+		AA0001002F3E0006000000C1 /* CallReportV2IngressOverflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0006000000C0 /* CallReportV2IngressOverflowTests.swift */; };
+		AA0001002F3E0007000000C1 /* CallReportV2CallTimingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0007000000C0 /* CallReportV2CallTimingsTests.swift */; };
+		AA0118010000000000000001 /* PushPendingCallEndedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0118010000000000000000 /* PushPendingCallEndedTests.swift */; };
+		AA0119010000000000000001 /* IncomingPushIdStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */; };
+		F2CA11010000000000000001 /* CallReportV2.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2CA11020000000000000001 /* CallReportV2.swift */; };
+		F2CA11030000000000000001 /* IncomingPushIdStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2CA11040000000000000001 /* IncomingPushIdStore.swift */; };
 		AA0001022F3E000100000001 /* TelnyxCallReportCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001012F3E000100000001 /* TelnyxCallReportCollector.swift */; };
 		AA0001042F3E000100000001 /* CallReportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001032F3E000100000001 /* CallReportModels.swift */; };
 		AA0001062F3E000100000001 /* TelnyxLogCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001052F3E000100000001 /* TelnyxLogCollector.swift */; };
@@ -231,6 +248,7 @@
 		3B0F56CA2C7F15830011A48A /* StatsMessage.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = StatsMessage.swift; sourceTree = "<group>"; };
 		3B1B4D102E2532B800A5DD2D /* RegionIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionIntegrationTests.swift; sourceTree = "<group>"; };
 		3B1B4D112E2532B800A5DD2D /* RegionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionTests.swift; sourceTree = "<group>"; };
+		F0C0FFEE00000000000000A1 /* TxServerConfigurationEnvironmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TxServerConfigurationEnvironmentTests.swift; sourceTree = "<group>"; };
 		3B1B4D3E2E2E563C00A5DD2D /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
 		3B1BE6F62AA9A467000B7962 /* TxPushIPConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TxPushIPConfig.swift; sourceTree = "<group>"; };
 		3B1F43EE2AE0B01E00A610BA /* Params.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Params.swift; sourceTree = "<group>"; };
@@ -344,6 +362,22 @@
 		AA0006812F3E000100000003 /* TelnyxCallTimingRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelnyxCallTimingRecorderTests.swift; sourceTree = "<group>"; };
 		AA00BEEF2F8E000100000002 /* CallInboundAnswerStatsReporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallInboundAnswerStatsReporterTests.swift; sourceTree = "<group>"; };
 		AA00FF002F3E000100000001 /* CallReportCollectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportCollectorTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0001000000C0 /* CallReportV2MetadataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2MetadataTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0002000000C0 /* CallReportV2CallOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2CallOptionsTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0003000000C0 /* CallReportV2SessionTimingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2SessionTimingsTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2TerminationTests.swift; sourceTree = "<group>"; };
+		AA0033002F3E0004000000C0 /* CallReportV2SessionFactsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2SessionFactsTests.swift; sourceTree = "<group>"; };
+		AA0033002F3E0004000100C0 /* CallReportV2MediaPermissionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2MediaPermissionTests.swift; sourceTree = "<group>"; };
+		AA0033002F3E0004000200C0 /* CallReportV2RecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2RecoveryTests.swift; sourceTree = "<group>"; };
+		AA0033002F3E0004000300C0 /* CallReportV2RemoteByeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2RemoteByeTests.swift; sourceTree = "<group>"; };
+		AA0033002F3E0004000400C0 /* PushDeclineCallEndedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushDeclineCallEndedTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2ErrorEventsTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0006000000C0 /* CallReportV2IngressOverflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2IngressOverflowTests.swift; sourceTree = "<group>"; };
+		AA0001002F3E0007000000C0 /* CallReportV2CallTimingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2CallTimingsTests.swift; sourceTree = "<group>"; };
+		AA0118010000000000000000 /* PushPendingCallEndedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushPendingCallEndedTests.swift; sourceTree = "<group>"; };
+		AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncomingPushIdStoreTests.swift; sourceTree = "<group>"; };
+		F2CA11020000000000000001 /* CallReportV2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Observability/CallReportV2.swift; sourceTree = "<group>"; };
+		F2CA11040000000000000001 /* IncomingPushIdStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Observability/IncomingPushIdStore.swift; sourceTree = "<group>"; };
 		B309D1D525F020B300A2AADF /* Message.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Message.swift; sourceTree = "<group>"; };
 		B309D1DA25F020D400A2AADF /* Method.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Method.swift; sourceTree = "<group>"; };
 		B309D1E325F0240200A2AADF /* TxConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TxConfig.swift; sourceTree = "<group>"; };
@@ -729,6 +763,7 @@
 				D10100000000000000000006 /* CallRecovery */,
 				3B1B4D102E2532B800A5DD2D /* RegionIntegrationTests.swift */,
 				3B1B4D112E2532B800A5DD2D /* RegionTests.swift */,
+				F0C0FFEE00000000000000A1 /* TxServerConfigurationEnvironmentTests.swift */,
 				C14000142F52000000000001 /* PushCallUUIDResolverTests.swift */,
 				F1A5B00D0100000000000A01 /* MOSCalculatorTests.swift */,
 				B366D3F926150D0300156FE1 /* Helpers */,
@@ -786,6 +821,8 @@
 				B309D1D425F020A300A2AADF /* Verto */,
 				B3AF248925EE7C0D0062EDA9 /* Services */,
 				020E964F3C1F4B612F677321 /* Security */,
+				F2CA11020000000000000001 /* CallReportV2.swift */,
+				F2CA11040000000000000001 /* IncomingPushIdStore.swift */,
 				B368BEE025EDDC7D0032AE52 /* TxClient.swift */,
 				B3AF247F25EE7B1F0062EDA9 /* TxClientDelegate.swift */,
 				B3AF248325EE7B6A0062EDA9 /* InternalConfig.swift */,
@@ -833,6 +870,20 @@
 				B391221F260502650051E076 /* CallTests.swift */,
 				AA00BEEF2F8E000100000002 /* CallInboundAnswerStatsReporterTests.swift */,
 				AA00FF002F3E000100000001 /* CallReportCollectorTests.swift */,
+				AA0001002F3E0001000000C0 /* CallReportV2MetadataTests.swift */,
+				AA0001002F3E0002000000C0 /* CallReportV2CallOptionsTests.swift */,
+				AA0001002F3E0003000000C0 /* CallReportV2SessionTimingsTests.swift */,
+				AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */,
+				AA0033002F3E0004000000C0 /* CallReportV2SessionFactsTests.swift */,
+				AA0033002F3E0004000100C0 /* CallReportV2MediaPermissionTests.swift */,
+				AA0033002F3E0004000200C0 /* CallReportV2RecoveryTests.swift */,
+				AA0033002F3E0004000300C0 /* CallReportV2RemoteByeTests.swift */,
+				AA0033002F3E0004000400C0 /* PushDeclineCallEndedTests.swift */,
+				AA0001002F3E0005000000C0 /* CallReportV2ErrorEventsTests.swift */,
+				AA0001002F3E0006000000C0 /* CallReportV2IngressOverflowTests.swift */,
+				AA0001002F3E0007000000C0 /* CallReportV2CallTimingsTests.swift */,
+				AA0118010000000000000000 /* PushPendingCallEndedTests.swift */,
+				AA0119010000000000000000 /* IncomingPushIdStoreTests.swift */,
 				AA0006812F3E000100000003 /* TelnyxCallTimingRecorderTests.swift */,
 				36D59B37D5C89B9A69EEC3F5 /* CallReportCollectorSSLTests.swift */,
 			);
@@ -955,6 +1006,7 @@
 			packageProductDependencies = (
 				9A81CEDB45F0CFA46BD870FC /* Starscream */,
 				50F1DD89B7257240D9BEE44B /* TelnyxWebRTC */,
+				AA0F10DE0000000000000001 /* TelnyxSharedModule */,
 			);
 			productName = WebRTCSDK;
 			productReference = B368BEC025EDDB610032AE52 /* TelnyxRTC.framework */;
@@ -996,7 +1048,7 @@
 			);
 			name = TelnyxWebRTCDemo;
 			packageProductDependencies = (
-				7D5143F758F1245A2597A150 /* telnyx-webrtc-ios */,
+				AA0F10DE0000000000000005 /* telnyx-webrtc-ios */,
 				C99FAA67F1B933B6CD2237FD /* FirebaseCore */,
 				37382ACCA72D9155D769DFAC /* FirebaseAnalytics */,
 				F3BD7015BF4AC82B57E64F3B /* Reachability */,
@@ -1040,7 +1092,7 @@
 			);
 			mainGroup = B368BEB625EDDB610032AE52;
 			packageReferences = (
-				8A910A0B70683A95409468E1 /* XCLocalSwiftPackageReference "." */,
+				AA0F10DE0000000000000004 /* XCLocalSwiftPackageReference "telnyx-webrtc-ios" */,
 				F298DFE6672D0F208BE55F99 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
 				AC96B0B621F15AFE8E4E4680 /* XCRemoteSwiftPackageReference "Reachability.swift" */,
 				1322F878AD99DCC76EC337BE /* XCRemoteSwiftPackageReference "Starscream" */,
@@ -1119,6 +1171,8 @@
 			files = (
 				AA0001022F3E000100000001 /* TelnyxCallReportCollector.swift in Sources */,
 				AA0006812F3E000100000002 /* TelnyxCallTimingRecorder.swift in Sources */,
+				F2CA11010000000000000001 /* CallReportV2.swift in Sources */,
+				F2CA11030000000000000001 /* IncomingPushIdStore.swift in Sources */,
 				AA0001042F3E000100000001 /* CallReportModels.swift in Sources */,
 				AA0001062F3E000100000001 /* TelnyxLogCollector.swift in Sources */,
 				3B0F56CB2C7F15830011A48A /* StatsMessage.swift in Sources */,
@@ -1204,6 +1258,7 @@
 			files = (
 				3B1B4D132E2532B800A5DD2D /* RegionIntegrationTests.swift in Sources */,
 				3B1B4D142E2532B800A5DD2D /* RegionTests.swift in Sources */,
+				F0C0FFEE00000000000000B1 /* TxServerConfigurationEnvironmentTests.swift in Sources */,
 				F1A5B00C0100000000000A01 /* MOSCalculatorTests.swift in Sources */,
 				B39121E72600F7B10051E076 /* VertoMessagesTests.swift in Sources */,
 				EE86693A62374741B26131B1 /* PushWhenActiveTests.swift in Sources */,
@@ -1222,6 +1277,20 @@
 				B391220C2604D9C50051E076 /* PeerConnectionTests.swift in Sources */,
 				AA0001002F3E000100000001 /* CallReportCollectorTests.swift in Sources */,
 				AA0006812F3E000100000004 /* TelnyxCallTimingRecorderTests.swift in Sources */,
+				AA0001002F3E0001000000C1 /* CallReportV2MetadataTests.swift in Sources */,
+				AA0001002F3E0002000000C1 /* CallReportV2CallOptionsTests.swift in Sources */,
+				AA0001002F3E0003000000C1 /* CallReportV2SessionTimingsTests.swift in Sources */,
+				AA0001002F3E0004000000C1 /* CallReportV2TerminationTests.swift in Sources */,
+				AA0033002F3E0004000000C1 /* CallReportV2SessionFactsTests.swift in Sources */,
+				AA0033002F3E0004000100C1 /* CallReportV2MediaPermissionTests.swift in Sources */,
+				AA0033002F3E0004000200C1 /* CallReportV2RecoveryTests.swift in Sources */,
+				AA0033002F3E0004000300C1 /* CallReportV2RemoteByeTests.swift in Sources */,
+				AA0033002F3E0004000400C1 /* PushDeclineCallEndedTests.swift in Sources */,
+				AA0001002F3E0005000000C1 /* CallReportV2ErrorEventsTests.swift in Sources */,
+				AA0001002F3E0006000000C1 /* CallReportV2IngressOverflowTests.swift in Sources */,
+				AA0001002F3E0007000000C1 /* CallReportV2CallTimingsTests.swift in Sources */,
+				AA0118010000000000000001 /* PushPendingCallEndedTests.swift in Sources */,
+				AA0119010000000000000001 /* IncomingPushIdStoreTests.swift in Sources */,
 				A28400022F84000000000001 /* TurnServerConfigurationTests.swift in Sources */,
 				B3912264260F6A050051E076 /* TelnyxRTCMulticallTests.swift in Sources */,
 				B3912220260502650051E076 /* CallTests.swift in Sources */,
@@ -1526,6 +1595,7 @@
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SKIP_INSTALL = YES;
 				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "TELNYX_CALL_REPORT_V2 $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
@@ -1560,6 +1630,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
 				SKIP_INSTALL = YES;
 				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "TELNYX_CALL_REPORT_V2 $(inherited)";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
 				VALIDATE_WORKSPACE = YES;
@@ -1708,13 +1779,6 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-		8A910A0B70683A95409468E1 /* XCLocalSwiftPackageReference "." */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = .;
-		};
-/* End XCLocalSwiftPackageReference section */
-
 /* Begin XCRemoteSwiftPackageReference section */
 		1322F878AD99DCC76EC337BE /* XCRemoteSwiftPackageReference "Starscream" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -1750,20 +1814,32 @@
 		};
 /* End XCRemoteSwiftPackageReference section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		AA0F10DE0000000000000004 /* XCLocalSwiftPackageReference "telnyx-webrtc-ios" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ".";
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		37382ACCA72D9155D769DFAC /* FirebaseAnalytics */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = F298DFE6672D0F208BE55F99 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseAnalytics;
 		};
+		AA0F10DE0000000000000001 /* TelnyxSharedModule */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0F10DE0000000000000004 /* XCLocalSwiftPackageReference "telnyx-webrtc-ios" */;
+			productName = TelnyxSharedModule;
+		};
 		50F1DD89B7257240D9BEE44B /* TelnyxWebRTC */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 5A0247BF0037893522CC16F2 /* XCRemoteSwiftPackageReference "ios-webrtc-library" */;
 			productName = TelnyxWebRTC;
 		};
-		7D5143F758F1245A2597A150 /* telnyx-webrtc-ios */ = {
+		AA0F10DE0000000000000005 /* telnyx-webrtc-ios */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 8A910A0B70683A95409468E1 /* XCLocalSwiftPackageReference "." */;
+			package = AA0F10DE0000000000000004 /* XCLocalSwiftPackageReference "telnyx-webrtc-ios" */;
 			productName = "telnyx-webrtc-ios";
 		};
 		9A81CEDB45F0CFA46BD870FC /* Starscream */ = {

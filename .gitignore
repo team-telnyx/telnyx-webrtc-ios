@@ -71,3 +71,7 @@ push-notification-tool/key.pem
 # claude
 .claude/
 TelnyxRTC.xcodeproj/project.pbxproj.bak
+
+# Local-only shared V2 development artifacts
+LocalArtifacts/
+.build-t063/

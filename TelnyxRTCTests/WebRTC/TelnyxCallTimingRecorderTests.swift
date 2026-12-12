@@ -227,11 +227,22 @@ class TelnyxCallTimingRecorderTests: XCTestCase {
 class PeerCallTimingTests: XCTestCase {
 
     private var peer: Peer?
+    private var currentTime: TimeInterval = 100
 
     override func tearDown() {
         peer?.connection?.close()
         peer = nil
         super.tearDown()
+    }
+
+    private func makeRecorder(direction: TelnyxCallTimingRecorder.Direction = .outbound) -> TelnyxCallTimingRecorder {
+        TelnyxCallTimingRecorder(direction: direction, useTrickleIce: true) { [unowned self] in
+            self.currentTime
+        }
+    }
+
+    private func advance(ms: Double) {
+        currentTime += ms / 1000
     }
 
     private func makePeer(_ recorder: TelnyxCallTimingRecorder) throws -> (Peer, RTCPeerConnection) {
@@ -268,6 +279,79 @@ class PeerCallTimingTests: XCTestCase {
         peer.peerConnection(connection, didChange: RTCPeerConnectionState.connected)
 
         XCTAssertTrue(stepLabels(recorder.callTimingsLines()).contains("Secure media channel established (DTLS)"))
+    }
+
+    /// The peer connection reaches connected only once ICE is connected, so the ICE
+    /// milestone is recorded here as well when the dedicated ICE-state callback has not
+    /// delivered it earlier (first-wins keeps the real ICE time).
+    func testPeerConnectedAlsoAnchorsIceConnectedBeforeDtls() throws {
+        let recorder = makeRecorder()
+        var milestones: [CallTimingMilestone] = []
+        recorder.onMilestone = { milestone, _ in milestones.append(milestone) }
+        let (peer, connection) = try makePeer(recorder)
+
+        peer.peerConnection(connection, didChange: RTCPeerConnectionState.connected)
+
+        XCTAssertEqual(Array(milestones.suffix(2)), [.iceConnected, .dtlsConnected])
+        XCTAssertEqual(milestones.filter { $0 == .iceConnected }.count, 1)
+        XCTAssertEqual(stepLabels(recorder.callTimingsLines()).filter { ["ICE connection established", "Secure media channel established (DTLS)"].contains($0) },
+                       ["ICE connection established", "Secure media channel established (DTLS)"])
+    }
+
+    /// An earlier ICE-state callback keeps its own (earlier) time; the connected-state
+    /// fallback never overwrites it and never fires twice.
+    func testIceStateCallbackKeepsItsEarlierTimeOverTheConnectedFallback() throws {
+        let recorder = makeRecorder()
+        var events: [(CallTimingMilestone, Double)] = []
+        recorder.onMilestone = { events.append(($0, $1)) }
+        let (peer, connection) = try makePeer(recorder)
+
+        advance(ms: 10)
+        peer.peerConnection(connection, didChange: RTCIceConnectionState.connected)
+        advance(ms: 10)
+        peer.peerConnection(connection, didChange: RTCPeerConnectionState.connected)
+
+        let ice = events.filter { $0.0 == .iceConnected }
+        XCTAssertEqual(ice.count, 1)
+        XCTAssertEqual(try XCTUnwrap(ice.first).1, 10, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(events.first { $0.0 == .dtlsConnected }).1, 20, accuracy: 0.001)
+    }
+
+    /// The first remote audio receiver anchors `first_remote_track_ms`; a video
+    /// receiver never does.
+    func testFirstRemoteAudioReceiverAnchorsTheRemoteTrackMilestone() throws {
+        let fixtureReceivers = try makeRemoteReceiversAfterApplyingRemoteOffer()
+        defer { fixtureReceivers.connection.close() }
+
+        let recorder = makeRecorder(direction: .inbound)
+        var events: [CallTimingMilestone] = []
+        recorder.onMilestone = { event, _ in events.append(event) }
+        let peer = Peer(iceServers: InternalConfig.default.prodWebRTCIceServers, timingRecorder: recorder)
+        self.peer = peer
+        let connection = try XCTUnwrap(peer.connection)
+
+        peer.peerConnection(connection, didAdd: try XCTUnwrap(fixtureReceivers.receivers.first { $0.track?.kind == "video" }), streams: [])
+        XCTAssertFalse(events.contains(.firstRemoteTrack), "a video receiver is not a remote audio track")
+
+        advance(ms: 10)
+        peer.peerConnection(connection, didAdd: try XCTUnwrap(fixtureReceivers.receivers.first { $0.track?.kind == "audio" }), streams: [])
+        XCTAssertEqual(events.filter { $0 == .firstRemoteTrack }.count, 1)
+    }
+
+    /// Applies the fixture remote offer to a recorder-less peer connection so the test
+    /// can borrow its real audio/video `RTCRtpReceiver` objects for direct delegate calls.
+    private func makeRemoteReceiversAfterApplyingRemoteOffer() throws -> (connection: RTCPeerConnection, receivers: [RTCRtpReceiver]) {
+        let fixture = Peer(iceServers: InternalConfig.default.prodWebRTCIceServers)
+        let connection = try XCTUnwrap(fixture.connection)
+        let applied = expectation(description: "remote offer applied")
+        connection.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: TestConstants.REMOTE_SDP),
+                                       completionHandler: { error in
+            XCTAssertNil(error)
+            applied.fulfill()
+        })
+        wait(for: [applied], timeout: 10)
+        let receivers = Array(connection.receivers)
+        return (connection, receivers)
     }
 
     /// The stats reporter owns these callbacks; timing must work without replacing them.

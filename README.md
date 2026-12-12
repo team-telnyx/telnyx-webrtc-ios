@@ -1257,3 +1257,40 @@ Questions? Comments? Building something rad? <a href="https://joinslack.telnyx.c
 ## License
 
 [`MIT Licence`](https://github.com/team-telnyx/telnyx-webrtc-ios/blob/main/LICENSE) © [Telnyx](https://github.com/team-telnyx)
+
+
+### Call Report V2
+
+The SDK consumes the published `TelnyxSharedModule` 0.2.10 release (Swift Package
+Manager) for Call Report V2. V1 call reports stay independent and the existing
+iOS 12 deployment target is unchanged. V2 runs on iOS 13+ only and is enabled by
+default alongside V1 call reports: set `TxConfig.enableCallReportsV2 = false` to
+opt out. The shared runtime is
+requested with the protobuf wire format explicitly. `TELNYX_KMP_LOCAL=1` opts a
+development checkout into a locally built `LocalArtifacts` XCFramework instead of
+the published release.
+
+```swift
+var config = TxConfig(sipUser: "your-user", password: "your-password")
+config.enableCallReportsV2 = false // Optional opt-out; V2 is on by default.
+// Development-only local capture; false permits the real telemetry sender.
+config.captureCallReportsV2Only = true
+try client.connect(txConfig: config)
+```
+
+Record actual APNs receipt at the app's PushKit callback, before SDK processing:
+
+```swift
+client.reportVoIPPushReceived(callId: callUUID)
+try client.processVoIPNotification(txConfig: config,
+    serverConfiguration: serverConfig, pushMetaData: metadata)
+```
+
+Only pass the UUID, not the raw push payload, to the receipt hook. Receipt is buffered
+until matching metadata selects the account; this hook does not prove APNs delivery
+when invoked by a test. Initialize the client before calling it. The demo invokes it
+from its real PushKit path. Existing CallKit Answer/End and audio-session integration
+methods produce their own native facts; applications must not synthesize those from call state.
+
+See [implementation, event parity and acceptance boundaries](docs-markdown/call-reports/call-report-v2-ios-android-mirror-2026-11-09.md)
+and [local build/probe instructions](scripts/call-report-v2/README.md).

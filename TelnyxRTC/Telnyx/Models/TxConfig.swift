@@ -20,6 +20,15 @@ public struct TxConfig {
     /// After this period, if a call hasn't successfully reconnected, it will be terminated.
     public static let DEFAULT_TIMEOUT = 60.0
 
+    /// Call Report V2 telemetry. Enabled by default alongside V1 call
+    /// reports; set `false` to opt out of the V2 call report collection and upload
+    /// through the shared module.
+    public var enableCallReportsV2: Bool = true
+    /// Capture sanitized frames locally without opening a telemetry socket.
+    public var captureCallReportsV2Only: Bool = false
+    /// Internal local acceptance seam; the shared factory accepts only loopback ws/wss URLs.
+    internal var callReportsV2Endpoint: String?
+
     // MARK: - Properties
     public internal(set) var sipUser: String?
     public internal(set) var password: String?

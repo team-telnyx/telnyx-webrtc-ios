@@ -21,7 +21,11 @@ protocol PeerDelegate: AnyObject {
 /// - Managing ICE candidates and negotiation
 /// - Controlling media state (mute/unmute)
 /// - Monitoring connection state changes
-class Peer : NSObject, WebRTCEventHandler {
+class Peer : NSObject, WebRTCEventHandler, ScopedSDKLogSource {
+    private weak var callReportV2Call: CallReportV2Call?
+    func recordSDKLog(level: LogLevel, message: String) {
+        callReportV2Call?.recordLog(level: level, message: message)
+    }
 
     /// Queue for handling audio operations to ensure thread safety
     private let audioQueue = DispatchQueue(label: "audio")
@@ -72,7 +76,7 @@ class Peer : NSObject, WebRTCEventHandler {
         let cleanedSDP = filteredLines.joined(separator: "\r\n")
 
         let candidatesRemoved = lines.count - filteredLines.count
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Removed \(candidatesRemoved) candidate lines from SDP")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Removed \(candidatesRemoved) candidate lines from SDP")
 
         return cleanedSDP
     }
@@ -154,11 +158,13 @@ class Peer : NSObject, WebRTCEventHandler {
     /// This includes failures outside the ICE transport itself, such as DTLS.
     var onPeerConnectionStateChange: ((RTCPeerConnectionState) -> Void)?
 
-    // Call-report logging closures (separate from WebRTCStatsReporter callbacks)
+    // Call-report logging closures (separate from WebRTC stats callbacks). Each pair
+    // callback also carries the peer connection's other state, so the V2 peer event can
+    // report the connection and ICE states together like the JS peer area.
     var onSignalingStateChangeForLog: ((RTCSignalingState) -> Void)?
     var onIceGatheringStateChangeForLog: ((RTCIceGatheringState) -> Void)?
-    var onIceConnectionStateChangeForLog: ((RTCIceConnectionState) -> Void)?
-    var onPeerConnectionStateChangeForLog: ((RTCPeerConnectionState) -> Void)?
+    var onIceConnectionStateChangeForLog: ((RTCIceConnectionState, RTCPeerConnectionState) -> Void)?
+    var onPeerConnectionStateChangeForLog: ((RTCPeerConnectionState, RTCIceConnectionState) -> Void)?
     var onNegotiationNeededForLog: (() -> Void)?
     var onIceCandidateForLog: ((RTCIceCandidate) -> Void)?
     var onIceCandidateErrorForLog: ((RTCIceCandidateErrorEvent) -> Void)?
@@ -198,6 +204,10 @@ class Peer : NSObject, WebRTCEventHandler {
         let videoDecoderFactory = RTCDefaultVideoDecoderFactory()
         return RTCPeerConnectionFactory(encoderFactory: videoEncoderFactory, decoderFactory: videoDecoderFactory)
     }()
+    /// `factory` uses the default iOS ADM, built with bypass_voice_processing = false
+    /// (the M150 framework has no bypass initializer), so capture always runs through
+    /// VoiceProcessingIO. Call report input_settings derive EC/NS/AGC from this.
+    internal static let voiceProcessingBypassed = false
 
 
     @available(*, unavailable)
@@ -210,7 +220,9 @@ class Peer : NSObject, WebRTCEventHandler {
                   forceRelayCandidate: Bool = false,
                   useTrickleIce: Bool = false,
                   isAnswering: Bool = false,
-                  timingRecorder: TelnyxCallTimingRecorder? = nil) {
+                  timingRecorder: TelnyxCallTimingRecorder? = nil,
+                  callReportV2Call: CallReportV2Call? = nil) {
+        self.callReportV2Call = callReportV2Call
         self.configuredIceServers = iceServers
         self.isAnswering = isAnswering
 
@@ -237,7 +249,7 @@ class Peer : NSObject, WebRTCEventHandler {
 
         super.init()
         self.useTrickleIce = useTrickleIce
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Initialized with useTrickleIce = \(useTrickleIce), isAnswering = \(isAnswering)")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Initialized with useTrickleIce = \(useTrickleIce), isAnswering = \(isAnswering)")
         self.createMediaSenders()
         self.timingRecorder?.record(.mediaDevicesAcquired)
         if (!isAttach) {
@@ -297,7 +309,7 @@ class Peer : NSObject, WebRTCEventHandler {
             }
             self.rtcAudioSession.lockForConfiguration()
             do {
-                Logger.log.i(message: "Peer:: Configuring AVAudioSession")
+                Logger.log.scoped(self).i(message: "Peer:: Configuring AVAudioSession")
                 self.rtcAudioSession.useManualAudio = true
                 self.rtcAudioSession.isAudioEnabled = false
                 try rtcAudioSession.setCategory(AVAudioSession.Category.playAndRecord,
@@ -306,9 +318,9 @@ class Peer : NSObject, WebRTCEventHandler {
 
                 try rtcAudioSession.setPreferredIOBufferDuration(0.01) // 10 ms
 
-                Logger.log.i(message: "Peer:: AVAudioSession configured successfully")
+                Logger.log.scoped(self).i(message: "Peer:: AVAudioSession configured successfully")
             } catch let error {
-                Logger.log.e(message: "Peer:: Error changing AVAudioSession category: \(error.localizedDescription)")
+                Logger.log.scoped(self).e(message: "Peer:: Error changing AVAudioSession category: \(error.localizedDescription)")
             }
             self.rtcAudioSession.unlockForConfiguration()
         }
@@ -356,13 +368,13 @@ class Peer : NSObject, WebRTCEventHandler {
     ///   Each codec must match a supported codec by mimeType, clockRate, and optionally channels.
     func applyAudioCodecPreferences(preferredCodecs: [TxCodecCapability]) {
         guard let connection = self.connection else {
-            Logger.log.w(message: "Peer:: applyAudioCodecPreferences() - No peer connection available")
+            Logger.log.scoped(self).w(message: "Peer:: applyAudioCodecPreferences() - No peer connection available")
             return
         }
 
         // Find the audio transceiver
         guard let audioTransceiver = connection.transceivers.first(where: { $0.mediaType == .audio }) else {
-            Logger.log.w(message: "Peer:: applyAudioCodecPreferences() - No audio transceiver found")
+            Logger.log.scoped(self).w(message: "Peer:: applyAudioCodecPreferences() - No audio transceiver found")
             return
         }
 
@@ -381,13 +393,13 @@ class Peer : NSObject, WebRTCEventHandler {
         }
 
         guard !orderedCodecs.isEmpty else {
-            Logger.log.w(message: "Peer:: applyAudioCodecPreferences() - No matching codecs found")
+            Logger.log.scoped(self).w(message: "Peer:: applyAudioCodecPreferences() - No matching codecs found")
             return
         }
 
         // Apply the ordered codec preferences
         audioTransceiver.setCodecPreferences(orderedCodecs)
-        Logger.log.i(message: "Peer:: Applied codec preferences to audio transceiver: \(preferredCodecs.map { $0.mimeType }.joined(separator: ", "))")
+        Logger.log.scoped(self).i(message: "Peer:: Applied codec preferences to audio transceiver: \(preferredCodecs.map { $0.mimeType }.joined(separator: ", "))")
     }
 
     // MARK: Signaling OFFER
@@ -423,13 +435,13 @@ class Peer : NSObject, WebRTCEventHandler {
         self.connection?.offer(for: constrains) { (sdp, error) in
 
             if let error = error {
-                Logger.log.e(message: "Peer:: error creating offer \(error)")
+                Logger.log.scoped(self).e(message: "Peer:: error creating offer \(error)")
                 completion(sdp, error)
                 return
             }
 
             guard let sdp = sdp else {
-                Logger.log.w(message: "Peer:: SDP is missing")
+                Logger.log.scoped(self).w(message: "Peer:: SDP is missing")
                 return
             }
             self.timingRecorder?.record(.localSdpCreated)
@@ -442,7 +454,7 @@ class Peer : NSObject, WebRTCEventHandler {
                 }
                 // For Trickle ICE, send the SDP immediately via delegate without waiting for candidates
                 if self.useTrickleIce {
-                    Logger.log.i(message: "[TRICKLE-ICE] Peer:: offer() completed - sending SDP immediately without candidates (Trickle ICE mode)")
+                    Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: offer() completed - sending SDP immediately without candidates (Trickle ICE mode)")
                     // DO NOT set negotiationEnded = true here for Trickle ICE
                     // We want candidates to continue being sent individually
 
@@ -456,7 +468,7 @@ class Peer : NSObject, WebRTCEventHandler {
                         self.delegate?.onNegotiationEnded(sdp: nil)
                     }
                 } else {
-                    Logger.log.i(message: "Peer:: offer() completed - will wait for ICE candidates (traditional mode)")
+                    Logger.log.scoped(self).i(message: "Peer:: offer() completed - will wait for ICE candidates (traditional mode)")
                 }
 
                 completion(sdp, nil)
@@ -489,20 +501,20 @@ class Peer : NSObject, WebRTCEventHandler {
                                              optionalConstraints: nil)
         // Store callLegID for backward compatibility, but it's no longer used for trickle ICE
         self.callLegID = callLegId
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: answer() - callLegID received: \(callLegId) (note: using callId for trickle ICE)")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: answer() - callLegID received: \(callLegId) (note: using callId for trickle ICE)")
 
         self.timingRecorder?.record(.sdpNegotiationStarted)
         self.connection?.answer(for: constrains) { (sdp, error) in
 
             if let error = error {
-                Logger.log.e(message: "Peer:: error creating answer \(error)")
+                Logger.log.scoped(self).e(message: "Peer:: error creating answer \(error)")
                 completion(sdp, error)
                 return
             }
 
             //TODO: we should return an error. We don't have a local SDP
             guard let sdp = sdp else {
-                Logger.log.w(message: "Peer:: SDP is missing")
+                Logger.log.scoped(self).w(message: "Peer:: SDP is missing")
                 return
             }
             self.timingRecorder?.record(.localSdpCreated)
@@ -515,7 +527,7 @@ class Peer : NSObject, WebRTCEventHandler {
                 }
                 // For Trickle ICE, send the SDP immediately via delegate without waiting for candidates
                 if self.useTrickleIce {
-                    Logger.log.i(message: "[TRICKLE-ICE] Peer:: answer() completed - sending SDP immediately without candidates (Trickle ICE mode)")
+                    Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: answer() completed - sending SDP immediately without candidates (Trickle ICE mode)")
                     // DO NOT set negotiationEnded = true here for Trickle ICE
                     // We want candidates to continue being sent individually
 
@@ -529,7 +541,7 @@ class Peer : NSObject, WebRTCEventHandler {
                         self.delegate?.onNegotiationEnded(sdp: nil)
                     }
                 } else {
-                    Logger.log.i(message: "Peer:: answer() completed - will wait for ICE candidates (traditional mode)")
+                    Logger.log.scoped(self).i(message: "Peer:: answer() completed - will wait for ICE candidates (traditional mode)")
                 }
 
                 completion(sdp, nil)
@@ -560,34 +572,34 @@ class Peer : NSObject, WebRTCEventHandler {
 
     fileprivate func startNegotiation(peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         guard !isDisposed else {
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Skipping negotiation timer - peer is disposed")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Skipping negotiation timer - peer is disposed")
             return
         }
 
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: startNegotiation called (useTrickleIce: \(useTrickleIce))")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: startNegotiation called (useTrickleIce: \(useTrickleIce))")
 
         // For Trickle ICE: restart timer to send endOfCandidates when no more candidates arrive
         // Using longer timeout (2s) to ensure all candidates including TURN relay are gathered
         if useTrickleIce {
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Restarting negotiation timer for endOfCandidates detection (timeout: \(self.TRICKLE_ICE_TIMEOUT)s)")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Restarting negotiation timer for endOfCandidates detection (timeout: \(self.TRICKLE_ICE_TIMEOUT)s)")
 
             // Restart the negotiation timer
             self.negotiationTimer?.invalidate()
             self.negotiationTimer = nil
             DispatchQueue.main.async {
                 guard !self.isDisposed else {
-                    Logger.log.i(message: "[TRICKLE-ICE] Peer:: Skipping negotiation timer scheduling - peer is disposed")
+                    Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Skipping negotiation timer scheduling - peer is disposed")
                     return
                 }
                 self.negotiationTimer = Timer.scheduledTimer(withTimeInterval: self.TRICKLE_ICE_TIMEOUT, repeats: false) { timer in
                     self.negotiationTimer?.invalidate()
 
                     guard !self.isDisposed else {
-                        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Skipping end of candidates - peer is disposed")
+                        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Skipping end of candidates - peer is disposed")
                         return
                     }
 
-                    Logger.log.i(message: "[TRICKLE-ICE] Peer:: No more candidates for \(self.TRICKLE_ICE_TIMEOUT)s - sending endOfCandidates")
+                    Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: No more candidates for \(self.TRICKLE_ICE_TIMEOUT)s - sending endOfCandidates")
                     self.sendEndOfCandidates()
                 }
             }
@@ -595,7 +607,7 @@ class Peer : NSObject, WebRTCEventHandler {
         }
 
         // Traditional non-trickle ICE: wait for candidates to accumulate
-        Logger.log.i(message: "Peer:: ICE negotiation updated (traditional mode)")
+        Logger.log.scoped(self).i(message: "Peer:: ICE negotiation updated (traditional mode)")
 
         //Restart the negotiation timer
         self.negotiationTimer?.invalidate()
@@ -604,7 +616,7 @@ class Peer : NSObject, WebRTCEventHandler {
             self.negotiationTimer = Timer.scheduledTimer(withTimeInterval: self.NEGOTIATION_TIMOUT, repeats: false) { timer in
                 // Check if the negotiation process has ended to avoid duplicated calls to the delegate method.
                 if self.negotiationEnded {
-                    Logger.log.w(message: "ICE negotiation has ended:: For Peer")
+                    Logger.log.scoped(self).w(message: "ICE negotiation has ended:: For Peer")
                     return
                 }
                 self.negotiationTimer?.invalidate()
@@ -619,14 +631,14 @@ class Peer : NSObject, WebRTCEventHandler {
                     // Lets stop the ICE negotiation process and call the apropiate delegate
                     self.delegate?.onNegotiationEnded(sdp: peerConnection.localDescription)
                 }
-                Logger.log.i(message: "Peer:: ICE negotiation ended.")
+                Logger.log.scoped(self).i(message: "Peer:: ICE negotiation ended.")
             }
         }
     }
 
     /// Close connection and release resources
     func dispose() {
-        Logger.log.i(message: "Peer:: dispose()")
+        Logger.log.scoped(self).i(message: "Peer:: dispose()")
 
         // Invalidate before closing the connection. A timer block that was already
         // queued on the main run loop also checks this flag before it can signal.
@@ -677,18 +689,18 @@ class Peer : NSObject, WebRTCEventHandler {
 extension Peer {
     //DO NOT USE THIS FOR planB
     private func setTrackEnabled<T: RTCMediaStreamTrack>(_ type: T.Type, isEnabled: Bool) {
-        Logger.log.i(message: "setTrackEnabled: \(isEnabled)")
+        Logger.log.scoped(self).i(message: "setTrackEnabled: \(isEnabled)")
 
         if let transceivers = self.connection?.transceivers {
-            Logger.log.i(message:"setTrackEnabled: transeivers \(transceivers)")
+            Logger.log.scoped(self).i(message:"setTrackEnabled: transeivers \(transceivers)")
 
             transceivers.compactMap { return $0.sender.track as? T }
             .forEach {
                 $0.isEnabled = isEnabled
-                Logger.log.i(message:"setTrackEnabled IsEnabled: \(isEnabled)")
+                Logger.log.scoped(self).i(message:"setTrackEnabled IsEnabled: \(isEnabled)")
             }
         } else {
-            Logger.log.i(message:"setTrackEnabled transeivers empty")
+            Logger.log.scoped(self).i(message:"setTrackEnabled transeivers empty")
         }
     }
 }
@@ -713,7 +725,7 @@ extension Peer {
     /// Note: This method is used internally by the Call class through its public `muteAudio()`
     /// and `unmuteAudio()` methods.
     func muteUnmuteAudio(mute: Bool) {
-        Logger.log.i(message: "Peer:: muteUnmuteAudio(mute: \(mute))")
+        Logger.log.scoped(self).i(message: "Peer:: muteUnmuteAudio(mute: \(mute))")
         
         // GetTransceivers is only supported with Unified Plan SdpSemantics.
         // PlanB doesn't have support to access transeivers, so we need to use the stored audio track
@@ -727,7 +739,7 @@ extension Peer {
             self.setTrackEnabled(RTCAudioTrack.self, isEnabled: !mute)
         }
         
-        Logger.log.i(message: "[ACM_RESET] Peer:: Audio track \(mute ? "muted" : "unmuted")")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: Audio track \(mute ? "muted" : "unmuted")")
     }
     
     /// Resets the AudioDeviceModule to clear accumulated audio buffers and resolve delay issues
@@ -742,11 +754,11 @@ extension Peer {
     /// - Parameter forceSpeakerState: Optional forced speaker state to use instead of detecting current state
     func resetAudioDeviceModule(preserveSpeakerState: Bool = true, forceSpeakerState: Bool? = nil) {
         guard let connection = self.connection else {
-            Logger.log.w(message: "[ACM_RESET] Peer:: resetAudioDeviceModule() - No active connection")
+            Logger.log.scoped(self).w(message: "[ACM_RESET] Peer:: resetAudioDeviceModule() - No active connection")
             return
         }
 
-        Logger.log.i(message: "[ACM_RESET] Peer:: Starting AudioDeviceModule reset via mute/unmute sequence (Unified Plan)")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: Starting AudioDeviceModule reset via mute/unmute sequence (Unified Plan)")
 
         // Notify TxClient that ACM reset is starting (to ignore audio route changes)
         NotificationCenter.default.post(
@@ -761,12 +773,12 @@ extension Peer {
             if let forcedState = forceSpeakerState {
                 // Use the forced speaker state (saved at network change time)
                 wasSpeakerActive = forcedState
-                Logger.log.i(message: "[ACM_RESET] Peer:: Using forced speaker state from network change: \(wasSpeakerActive)")
+                Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: Using forced speaker state from network change: \(wasSpeakerActive)")
             } else {
                 // Detect current speaker state
                 let currentRoute = AVAudioSession.sharedInstance().currentRoute
                 wasSpeakerActive = currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
-                Logger.log.i(message: "[ACM_RESET] Peer:: Detected current speaker state: \(wasSpeakerActive)")
+                Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: Detected current speaker state: \(wasSpeakerActive)")
             }
         }
         
@@ -793,7 +805,7 @@ extension Peer {
                     track.isEnabled = originalStates[index]
                 }
             }
-            Logger.log.i(message: "[ACM_RESET] Peer:: AudioDeviceModule reset sequence completed - original states restored")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: AudioDeviceModule reset sequence completed - original states restored")
 
             // After completing mute/unmute sequence, reset RTCAudioSession buffers
             resetAVAudioSessionBuffers(preserveSpeakerState: preserveSpeakerState, wasSpeakerActive: wasSpeakerActive)
@@ -803,7 +815,7 @@ extension Peer {
         let isMute = (step % 2 == 1) // Odd steps = mute, even steps = unmute
         let action = isMute ? "muting" : "unmuting"
 
-        Logger.log.i(message: "[ACM_RESET] Peer:: AudioDeviceModule reset step \(step)/\(totalSteps) - \(action) audio tracks (Unified Plan)")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: AudioDeviceModule reset step \(step)/\(totalSteps) - \(action) audio tracks (Unified Plan)")
         
         // Apply mute/unmute to all audio tracks
         audioTracks.forEach { $0.isEnabled = !isMute }
@@ -820,7 +832,7 @@ extension Peer {
     /// - Parameter preserveSpeakerState: Whether to preserve the current speakerphone state during reset
     /// - Parameter wasSpeakerActive: Whether the speaker was active before the reset
     private func resetAVAudioSessionBuffers(preserveSpeakerState: Bool = true, wasSpeakerActive: Bool = false) {
-        Logger.log.i(message: "[ACM_RESET] Peer:: Starting 3-phase RTCAudioSession reset to clear accumulated buffers (preserveSpeaker: \(preserveSpeakerState), wasSpeakerActive: \(wasSpeakerActive))")
+        Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: Starting 3-phase RTCAudioSession reset to clear accumulated buffers (preserveSpeaker: \(preserveSpeakerState), wasSpeakerActive: \(wasSpeakerActive))")
         
         // Execute reset 3 times with 300ms intervals
         for attempt in 1...3 {
@@ -844,7 +856,7 @@ extension Peer {
                 return
             }
 
-            Logger.log.i(message: "[ACM_RESET] Peer:: RTCAudioSession reset attempt \(attempt)/3")
+            Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: RTCAudioSession reset attempt \(attempt)/3")
             
             // Use RTCAudioSession for WebRTC-specific audio configuration
             let rtcAudioSession = RTCAudioSession.sharedInstance()
@@ -881,16 +893,16 @@ extension Peer {
 
                 if preserveSpeakerState && wasSpeakerActive {
                     categoryOptions.insert(.defaultToSpeaker)
-                    Logger.log.i(message: "[ACM_RESET] Peer:: Adding .defaultToSpeaker to audio session configuration (wasSpeakerActive: \(wasSpeakerActive))")
+                    Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: Adding .defaultToSpeaker to audio session configuration (wasSpeakerActive: \(wasSpeakerActive))")
                 }
 
                 configuration.categoryOptions = categoryOptions
 
                 do {
                     try rtcAudioSession.setConfiguration(configuration)
-                    Logger.log.i(message: "[ACM_RESET] Peer:: RTCAudioSession configured with options: \(categoryOptions)")
+                    Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: RTCAudioSession configured with options: \(categoryOptions)")
                 } catch {
-                    Logger.log.w(message: "[ACM_RESET] Peer:: Failed to set RTCAudioSession configuration on attempt \(attempt): \(error.localizedDescription)")
+                    Logger.log.scoped(self).w(message: "[ACM_RESET] Peer:: Failed to set RTCAudioSession configuration on attempt \(attempt): \(error.localizedDescription)")
                 }
 
                 usleep(50000) // 50ms pause
@@ -899,13 +911,13 @@ extension Peer {
                 try rtcAudioSession.setActive(true)
                 rtcAudioSession.isAudioEnabled = true
 
-                Logger.log.i(message: "[ACM_RESET] Peer:: RTCAudioSession reset attempt \(attempt)/3 completed - IOBufferDuration: 20ms, SampleRate: 16kHz, Channels: 1")
+                Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: RTCAudioSession reset attempt \(attempt)/3 completed - IOBufferDuration: 20ms, SampleRate: 16kHz, Channels: 1")
 
                 // Notify TxClient when the last reset completes
                 if isLastAttempt && preserveSpeakerState {
                     // Notify TxClient to restore speaker if needed (on main thread)
                     DispatchQueue.main.async {
-                        Logger.log.i(message: "[ACM_RESET] Peer:: ACM reset completed - notifying TxClient (wasSpeakerActive: \(wasSpeakerActive))")
+                        Logger.log.scoped(self).i(message: "[ACM_RESET] Peer:: ACM reset completed - notifying TxClient (wasSpeakerActive: \(wasSpeakerActive))")
                         NotificationCenter.default.post(
                             name: NSNotification.Name(InternalConfig.NotificationNames.acmResetCompleted),
                             object: nil,
@@ -915,7 +927,7 @@ extension Peer {
                 }
 
             } catch {
-                Logger.log.e(message: "[ACM_RESET] Peer:: Failed to reset RTCAudioSession buffers on attempt \(attempt): \(error.localizedDescription)")
+                Logger.log.scoped(self).e(message: "[ACM_RESET] Peer:: Failed to reset RTCAudioSession buffers on attempt \(attempt): \(error.localizedDescription)")
             }
         }
     }
@@ -930,12 +942,12 @@ extension Peer : RTCPeerConnectionDelegate {
         let state = stateChanged.telnyx_to_string()
         onSignalingStateChange?(stateChanged, peerConnection)
         onSignalingStateChangeForLog?(stateChanged)
-        Logger.log.i(message: "Peer:: connection didChange state: [\(state)]")
+        Logger.log.scoped(self).i(message: "Peer:: connection didChange state: [\(state)]")
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
         onAddStream?(stream)
-        Logger.log.i(message: "Peer:: connection didAdd: \(stream)")
+        Logger.log.scoped(self).i(message: "Peer:: connection didAdd: \(stream)")
         
         // Assign the remote stream for audio visualization
         self._remoteStream = stream
@@ -947,7 +959,7 @@ extension Peer : RTCPeerConnectionDelegate {
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
         onRemoveStream?(stream)
-        Logger.log.i(message: "Peer:: connection didRemove \(stream)")
+        Logger.log.scoped(self).i(message: "Peer:: connection didRemove \(stream)")
         
         // Clear the remote stream reference when removed
         if self._remoteStream == stream {
@@ -955,20 +967,29 @@ extension Peer : RTCPeerConnectionDelegate {
         }
     }
 
+    /// Unified-plan remote track arrival (the `ontrack` counterpart): the first remote
+    /// audio receiver anchors the call-timings `first_remote_track_ms` milestone. The
+    /// SDK's remote stream handling stays on the legacy stream callbacks.
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        if rtpReceiver.track?.kind == "audio" {
+            timingRecorder?.record(.firstRemoteTrack)
+        }
+    }
+
     func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
         onNegotiationNeeded?()
         onNegotiationNeededForLog?()
-        Logger.log.i(message: "Peer:: connection should negotiate")
+        Logger.log.scoped(self).i(message: "Peer:: connection should negotiate")
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         onIceConnectionChange?(newState)
         onIceConnectionStateChange?(newState)
-        onIceConnectionStateChangeForLog?(newState)
+        onIceConnectionStateChangeForLog?(newState, peerConnection.connectionState)
         if newState == .connected || newState == .completed {
             timingRecorder?.record(.iceConnected)
         }
-        Logger.log.i(message: "Peer:: connection didChange ICE connection state: [\(newState.telnyx_to_string().uppercased())]")
+        Logger.log.scoped(self).i(message: "Peer:: connection didChange ICE connection state: [\(newState.telnyx_to_string().uppercased())]")
         
         // Track ICE connection state changes for benchmarking
         if CallTimingBenchmark.isRunning() {
@@ -993,12 +1014,15 @@ extension Peer : RTCPeerConnectionDelegate {
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
         onPeerConnectionStateChange?(newState)
-        onPeerConnectionStateChangeForLog?(newState)
+        onPeerConnectionStateChangeForLog?(newState, peerConnection.iceConnectionState)
         // The peer connection only reports connected once ICE and DTLS are both connected.
+        // The ICE-state callback can trail the aggregated state on iOS, so record the ICE
+        // milestone here as well; the recorder keeps whichever was recorded first.
         if newState == .connected {
+            timingRecorder?.record(.iceConnected)
             timingRecorder?.record(.dtlsConnected)
         }
-        Logger.log.i(message: "Peer:: connection didChange peer connection state: [\(newState.telnyx_to_string().uppercased())]")
+        Logger.log.scoped(self).i(message: "Peer:: connection didChange peer connection state: [\(newState.telnyx_to_string().uppercased())]")
         
         // Track peer connection state changes for benchmarking
         if CallTimingBenchmark.isRunning() {
@@ -1024,6 +1048,7 @@ extension Peer : RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
         onIceGatheringChange?(newState)
         onIceGatheringStateChangeForLog?(newState)
+        callReportV2Call?.gathering(newState)
         switch newState {
         case .gathering:
             timingRecorder?.record(.iceGatheringStarted)
@@ -1032,7 +1057,7 @@ extension Peer : RTCPeerConnectionDelegate {
         default:
             break
         }
-        Logger.log.s(message: "[TRICKLE-ICE] Peer:: ICE gathering state changed to: [\(newState.telnyx_to_string().uppercased())] (useTrickleIce: \(useTrickleIce), callId: \(callId ?? "nil"))")
+        Logger.log.scoped(self).s(message: "[TRICKLE-ICE] Peer:: ICE gathering state changed to: [\(newState.telnyx_to_string().uppercased())] (useTrickleIce: \(useTrickleIce), callId: \(callId ?? "nil"))")
         
         // Track ICE gathering state changes for benchmarking
         if CallTimingBenchmark.isRunning() {
@@ -1050,13 +1075,13 @@ extension Peer : RTCPeerConnectionDelegate {
 
         // Send end of candidates signal when ICE gathering is complete for trickle ICE
         if newState == .complete && useTrickleIce {
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: ICE gathering COMPLETE - sending end of candidates signal")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: ICE gathering COMPLETE - sending end of candidates signal")
             sendEndOfCandidates()
         }
 
         // Log ICE gathering state changes during ICE restart
         if self.isIceRestarting {
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: ICE gathering state during restart: \(newState.telnyx_to_string())")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: ICE gathering state during restart: \(newState.telnyx_to_string())")
             // If ICE gathering is complete during ICE restart, trigger completion.
             // Claimed on the main queue, like the candidate-wait timer, so only
             // one of them produces the restart offer.
@@ -1071,7 +1096,7 @@ extension Peer : RTCPeerConnectionDelegate {
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: ICE candidate generated - sdpMid: \(candidate.sdpMid ?? "nil"), sdpMLineIndex: \(candidate.sdpMLineIndex)")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: ICE candidate generated - sdpMid: \(candidate.sdpMid ?? "nil"), sdpMLineIndex: \(candidate.sdpMLineIndex)")
         
         // Mark first ICE candidate for benchmarking
         CallTimingBenchmark.markFirstCandidate()
@@ -1091,14 +1116,14 @@ extension Peer : RTCPeerConnectionDelegate {
                 // Check if the negotiation has already ended.
                 // If true, we avoid adding new ICE candidates since it's no longer necessary.
                 if negotiationEnded {
-                    Logger.log.i(message: "[TRICKLE-ICE] Peer:: Skipping candidate - negotiation already ended (traditional mode)")
+                    Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Skipping candidate - negotiation already ended (traditional mode)")
                     return
                 }
 
                 // Check if the connection is already established (state is 'connected').
                 // If true, we skip adding new ICE candidates to prevent redundant additions.
                 if peerConnection.connectionState == .connected {
-                    Logger.log.i(message: "[TRICKLE-ICE] Peer:: Skipping candidate - connection already established")
+                    Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Skipping candidate - connection already established")
                     return
                 }
             } else {
@@ -1106,7 +1131,7 @@ extension Peer : RTCPeerConnectionDelegate {
                 if let localDescription = peerConnection.localDescription {
                     let currentCandidateCount = localDescription.sdp.components(separatedBy: "a=candidate:").count - 1
                     if currentCandidateCount >= 3 { // We have enough candidates
-                        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Skipping candidate - already have \(currentCandidateCount) candidates during ICE restart")
+                        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Skipping candidate - already have \(currentCandidateCount) candidates during ICE restart")
                         // Don't add more candidates to avoid overwhelming the server
                         return
                     }
@@ -1122,19 +1147,19 @@ extension Peer : RTCPeerConnectionDelegate {
             if isAnswering && !answerSent {
                 // Answering side: Queue candidate until ANSWER is sent
                 queuedCandidates.append(candidate)
-                Logger.log.i(message: "[TRICKLE-ICE] Peer:: ICE candidate queued for answering side (ANSWER not sent yet): \(candidate.sdpMid ?? "nil")")
+                Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: ICE candidate queued for answering side (ANSWER not sent yet): \(candidate.sdpMid ?? "nil")")
             } else {
                 // Calling side OR answering side after ANSWER sent: Send immediately
-                Logger.log.i(message: "[TRICKLE-ICE] Peer:: Trickle ICE enabled - sending candidate individually")
+                Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Trickle ICE enabled - sending candidate individually")
                 sendTrickleCandidate(candidate)
 
                 // Start/restart the end-of-candidates timer when sending candidates
                 // Only start timer when candidate is actually SENT, not when queued
-                Logger.log.i(message: "[TRICKLE-ICE] Peer:: Starting/restarting negotiation timer for endOfCandidates detection")
+                Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Starting/restarting negotiation timer for endOfCandidates detection")
                 self.startNegotiation(peerConnection: connection!, didGenerate: candidate)
             }
         } else {
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Trickle ICE disabled - candidate will be included in SDP")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Trickle ICE disabled - candidate will be included in SDP")
         }
 
         // Note: We don't manually add ICE candidates with connection.add() because:
@@ -1161,7 +1186,7 @@ extension Peer : RTCPeerConnectionDelegate {
                     return gatheredBase == configuredBase
                 }
             }) {
-                Logger.log.i(message: "Peer:: Valid ICE candidate found from configured server - starting negotiation (traditional mode)")
+                Logger.log.scoped(self).i(message: "Peer:: Valid ICE candidate found from configured server - starting negotiation (traditional mode)")
                 self.startNegotiation(peerConnection: connection!, didGenerate: candidate)
             }
         }
@@ -1169,35 +1194,36 @@ extension Peer : RTCPeerConnectionDelegate {
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didFailToGatherIceCandidate event: RTCIceCandidateErrorEvent) {
+        callReportV2Call?.warning(code: Double(event.errorCode), name: "ICE_CANDIDATE_ERROR")
         onIceCandidateErrorForLog?(event)
-        Logger.log.w(message: "Peer:: failed to gather ICE candidate (code: \(event.errorCode), url: \(event.url))")
+        Logger.log.scoped(self).w(message: "ICE candidate error: code \(event.errorCode), url \(event.url)")
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {
         onRemoveIceCandidates?(candidates)
-        Logger.log.i(message: "Peer:: connection didRemove [RTCIceCandidate]: \(candidates)")
+        Logger.log.scoped(self).i(message: "Peer:: connection didRemove [RTCIceCandidate]: \(candidates)")
     }
     
     /// Sends individual ICE candidate via trickle ICE signaling
     private func sendTrickleCandidate(_ candidate: RTCIceCandidate) {
         guard let socket = socket else {
-            Logger.log.w(message: "[TRICKLE-ICE] Peer:: Cannot send trickle candidate - socket is nil")
+            Logger.log.scoped(self).w(message: "[TRICKLE-ICE] Peer:: Cannot send trickle candidate - socket is nil")
             return
         }
 
         guard let sessionId = sessionId else {
-            Logger.log.w(message: "[TRICKLE-ICE] Peer:: Cannot send trickle candidate - sessionId is nil")
+            Logger.log.scoped(self).w(message: "[TRICKLE-ICE] Peer:: Cannot send trickle candidate - sessionId is nil")
             return
         }
 
         // Use callId (from INVITE) instead of callLegID (from backend response)
         // This ensures the candidate messages use the same callID as the INVITE message
         guard let candidateCallId = callId else {
-            Logger.log.w(message: "[TRICKLE-ICE] Peer:: Cannot send trickle candidate - callId is nil")
+            Logger.log.scoped(self).w(message: "[TRICKLE-ICE] Peer:: Cannot send trickle candidate - callId is nil")
             return
         }
 
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Preparing to send candidate - callId: \(candidateCallId), sessionId: \(sessionId), sdpMid: \(candidate.sdpMid ?? "nil"), sdpMLineIndex: \(candidate.sdpMLineIndex)")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Preparing to send candidate - callId: \(candidateCallId), sessionId: \(sessionId), sdpMid: \(candidate.sdpMid ?? "nil"), sdpMLineIndex: \(candidate.sdpMLineIndex)")
 
         // Clean the candidate string to remove WebRTC-specific extensions
         let cleanedCandidateString = SdpUtils.cleanCandidateString(candidate.sdp)
@@ -1212,10 +1238,10 @@ extension Peer : RTCPeerConnectionDelegate {
 
         if let message = candidateMessage.encode() {
             socket.sendMessage(message: message)
-            Logger.log.s(message: "[TRICKLE-ICE] Peer:: ✅ Sent trickle candidate via socket")
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Candidate details: \(cleanedCandidateString.prefix(100))...")
+            Logger.log.scoped(self).s(message: "[TRICKLE-ICE] Peer:: ✅ Sent trickle candidate via socket")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Candidate details: \(cleanedCandidateString.prefix(100))...")
         } else {
-            Logger.log.e(message: "[TRICKLE-ICE] Peer:: ❌ Failed to encode candidate message")
+            Logger.log.scoped(self).e(message: "[TRICKLE-ICE] Peer:: ❌ Failed to encode candidate message")
         }
     }
 
@@ -1223,7 +1249,7 @@ extension Peer : RTCPeerConnectionDelegate {
     /// using callId from INVITE instead of waiting for callLegID from backend
     @available(*, deprecated, message: "No longer needed - candidates are sent immediately")
     internal func flushPendingTrickleCandidates() {
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: flushPendingTrickleCandidates() - deprecated, no longer needed")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: flushPendingTrickleCandidates() - deprecated, no longer needed")
     }
 
     /// Flushes all queued ICE candidates after ANSWER is sent.
@@ -1231,18 +1257,18 @@ extension Peer : RTCPeerConnectionDelegate {
     /// Prevents race conditions where candidates arrive before the ANSWER.
     internal func flushQueuedCandidatesAfterAnswer() {
         guard useTrickleIce, isAnswering else {
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Not flushing - trickleIce: \(useTrickleIce), isAnswering: \(isAnswering)")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Not flushing - trickleIce: \(useTrickleIce), isAnswering: \(isAnswering)")
             return
         }
 
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Flushing \(queuedCandidates.count) queued candidates after ANSWER sent")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Flushing \(queuedCandidates.count) queued candidates after ANSWER sent")
 
         let hadCandidates = !queuedCandidates.isEmpty
 
         // Send all queued candidates
         for candidate in queuedCandidates {
             sendTrickleCandidate(candidate)
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Flushed queued candidate: \(candidate.sdpMid ?? "nil")")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Flushed queued candidate: \(candidate.sdpMid ?? "nil")")
         }
 
         // Clear queue and mark answer as sent
@@ -1257,50 +1283,50 @@ extension Peer : RTCPeerConnectionDelegate {
             self.startNegotiation(peerConnection: connection, didGenerate: dummyCandidate)
         }
 
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Candidate flush completed, answerSent = true")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Candidate flush completed, answerSent = true")
     }
     
     /// Sends end of candidates signal for trickle ICE
     private func sendEndOfCandidates() {
         guard !isDisposed else {
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Skipping end of candidates - peer is disposed")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Skipping end of candidates - peer is disposed")
             return
         }
 
         guard let socket = socket, useTrickleIce else {
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Skipping end of candidates - socket: \(socket != nil), useTrickleIce: \(useTrickleIce)")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Skipping end of candidates - socket: \(socket != nil), useTrickleIce: \(useTrickleIce)")
             return
         }
 
         // Check if already sent to prevent duplicates
         guard !endOfCandidatesSent else {
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Skipping end of candidates - already sent for this session")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Skipping end of candidates - already sent for this session")
             return
         }
 
         guard let sessionId = sessionId else {
-            Logger.log.w(message: "[TRICKLE-ICE] Peer:: Cannot send end of candidates - sessionId is nil")
+            Logger.log.scoped(self).w(message: "[TRICKLE-ICE] Peer:: Cannot send end of candidates - sessionId is nil")
             return
         }
 
         // Use callId (from INVITE) instead of callLegID (from backend response)
         // This ensures the endOfCandidates message uses the same callID as the INVITE and candidate messages
         guard let endCallId = callId else {
-            Logger.log.w(message: "[TRICKLE-ICE] Peer:: Cannot send end of candidates - callId is nil")
+            Logger.log.scoped(self).w(message: "[TRICKLE-ICE] Peer:: Cannot send end of candidates - callId is nil")
             return
         }
 
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Preparing to send END OF CANDIDATES signal for callId: \(endCallId), sessionId: \(sessionId)")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Preparing to send END OF CANDIDATES signal for callId: \(endCallId), sessionId: \(sessionId)")
 
         let endOfCandidatesMessage = EndOfCandidatesMessage(callId: endCallId, sessionId: sessionId)
 
         if let message = endOfCandidatesMessage.encode() {
             socket.sendMessage(message: message)
             endOfCandidatesSent = true
-            Logger.log.s(message: "[TRICKLE-ICE] Peer:: ✅ Sent END OF CANDIDATES signal via socket")
-            Logger.log.i(message: "[TRICKLE-ICE] Peer:: Message payload: \(message)")
+            Logger.log.scoped(self).s(message: "[TRICKLE-ICE] Peer:: ✅ Sent END OF CANDIDATES signal via socket")
+            Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Message payload: \(message)")
         } else {
-            Logger.log.e(message: "[TRICKLE-ICE] Peer:: ❌ Failed to encode end of candidates message")
+            Logger.log.scoped(self).e(message: "[TRICKLE-ICE] Peer:: ❌ Failed to encode end of candidates message")
         }
     }
 
@@ -1311,38 +1337,39 @@ extension Peer : RTCPeerConnectionDelegate {
     ///   - sdpMLineIndex: The media line index
     func handleRemoteCandidate(candidateString: String, sdpMid: String?, sdpMLineIndex: Int32) {
         guard let connection = connection else {
-            Logger.log.w(message: "[TRICKLE-ICE] Peer:: Cannot add remote candidate - connection is nil")
+            Logger.log.scoped(self).w(message: "[TRICKLE-ICE] Peer:: Cannot add remote candidate - connection is nil")
             return
         }
 
         guard useTrickleIce else {
-            Logger.log.w(message: "[TRICKLE-ICE] Peer:: Ignoring remote candidate - trickle ICE is disabled")
+            Logger.log.scoped(self).w(message: "[TRICKLE-ICE] Peer:: Ignoring remote candidate - trickle ICE is disabled")
             return
         }
 
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Received remote candidate - sdpMid: \(sdpMid ?? "nil"), sdpMLineIndex: \(sdpMLineIndex)")
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Candidate: \(candidateString.prefix(100))...")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Received remote candidate - sdpMid: \(sdpMid ?? "nil"), sdpMLineIndex: \(sdpMLineIndex)")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Candidate: \(candidateString.prefix(100))...")
 
         let candidate = RTCIceCandidate(sdp: candidateString, sdpMLineIndex: sdpMLineIndex, sdpMid: sdpMid)
 
         connection.add(candidate) { error in
             if let error = error {
-                Logger.log.e(message: "[TRICKLE-ICE] Peer:: ❌ Failed to add remote candidate: \(error.localizedDescription)")
+                Logger.log.scoped(self).e(message: "[TRICKLE-ICE] Peer:: ❌ Failed to add remote candidate: \(error.localizedDescription)")
             } else {
-                Logger.log.s(message: "[TRICKLE-ICE] Peer:: ✅ Successfully added remote candidate")
+                self.callReportV2Call?.candidate(candidate, remote: true)
+                Logger.log.scoped(self).s(message: "[TRICKLE-ICE] Peer:: ✅ Successfully added remote candidate")
             }
         }
     }
 
     /// Handles end of remote candidates signal from trickle ICE signaling
     func handleEndOfRemoteCandidates() {
-        Logger.log.i(message: "[TRICKLE-ICE] Peer:: Received END OF REMOTE CANDIDATES signal")
+        Logger.log.scoped(self).i(message: "[TRICKLE-ICE] Peer:: Received END OF REMOTE CANDIDATES signal")
         // In WebRTC, we don't need to do anything special when remote candidates end
         // The connection will complete once all candidates have been processed
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         onDataChannel?(dataChannel)
-        Logger.log.i(message: "Peer:: connection didOpen RTCDataChannel: \(dataChannel)")
+        Logger.log.scoped(self).i(message: "Peer:: connection didOpen RTCDataChannel: \(dataChannel)")
     }
 }

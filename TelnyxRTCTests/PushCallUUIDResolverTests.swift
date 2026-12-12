@@ -13,6 +13,13 @@ final class PushCallUUIDResolverTests: XCTestCase {
         XCTAssertNil(PushCallUUIDResolver.callEndedReason(forAlert: "Incoming call!"))
     }
 
+    func testDismissalAlertsMapToObservedPushMessageKinds() {
+        XCTAssertEqual(PushCallUUIDResolver.pushMessageKind(forPayload: ["aps": ["alert": "Missed call!"]]), "missed_call")
+        XCTAssertEqual(PushCallUUIDResolver.pushMessageKind(forPayload: ["aps": ["alert": "Answered Elsewhere"]]), "answered_elsewhere")
+        XCTAssertNil(PushCallUUIDResolver.pushMessageKind(forPayload: ["aps": ["alert": "Incoming call!"]]))
+        XCTAssertNil(PushCallUUIDResolver.pushMessageKind(forPayload: [:]))
+    }
+
     func testMalformedCallIDUsesFallbackUUID() {
         let fallbackUUID = makeUUID("11111111-1111-1111-1111-111111111111")
 
