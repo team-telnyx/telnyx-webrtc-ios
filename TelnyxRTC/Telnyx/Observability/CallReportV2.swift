@@ -2381,6 +2381,13 @@ private final class NativeV2Owner {
                 }
             })
         }
+        // Shared JS log mirrors (KMP 0.2.14, off by default): iOS logs neither the runtime's
+        // quality warnings nor the telemetry socket lifecycle itself, so it turns both on, as JS
+        // CallReportCollector._emitWarning and the webrtc-telemetry sender do. Queued ahead of
+        // every configure, so the first telemetry socket is covered.
+        enqueue { done in
+            self.runtime.logHooks(callWarningLogs: true, telemetrySocketLogs: true) { _ in done() }
+        }
     }
     var isCollecting: Bool { ingressLock.lock(); defer { ingressLock.unlock() }; return !stopped }
     func nativeFact(_ fact: String, fields: [String: Any], call: NativeV2Call? = nil, timestamp: String? = nil) {
