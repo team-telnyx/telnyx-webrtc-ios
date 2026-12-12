@@ -163,6 +163,47 @@ final class CallReportV2SessionFactsTests: XCTestCase {
         _ = call
     }
 
+    /// JS `_sendInitialDevices` (call.ts) / Android 68a62415: each call announces the microphone
+    /// and output it starts with, `initial = true`, stamped with that call. PROD 08474300 had
+    /// one owner-wide initial on the call-less configure-time route, so 2 of 3
+    /// output_device_changed were call-less (stamp PARTIAL). Route changes between calls stay
+    /// call-less without `initial`; in-call changes are stamped without `initial`.
+    @available(iOS 13.0, *)
+    func testEachCallAnnouncesItsInitialDevicesStampedWithItsId() {
+        CallReportV2.disablePathMonitorForTesting = true
+        defer { CallReportV2.disablePathMonitorForTesting = false }
+        let report = makeCaptureOnlyReport()
+        report.inputDevice(id: "mic-1", label: "iPhone Microphone")
+        report.outputDevice(id: "spk-1", label: "Speaker")
+        let call = report.begin(id: "live-call", outbound: true, reattach: false, trickleIce: true,
+                                forceRelay: false, iceServerCount: 1)
+        report.outputDevice(id: "rcv-1", label: "Receiver")
+        let events = waitForFrames(report)
+
+        func device(_ event: [String: Any]) -> String? {
+            ((event["payload"] as? [String: Any])?["device"] as? [String: Any])?["id"] as? String
+        }
+        func initial(_ event: [String: Any]) -> Bool? {
+            ((event["payload"] as? [String: Any])?["initial"] as? NSNumber)?.boolValue
+        }
+        for (name, preCallId) in [("input_device_changed", "mic-1"), ("output_device_changed", "spk-1")] {
+            let changes = events.filter { $0["name"] as? String == name }
+            let initials = changes.filter { initial($0) == true }
+            XCTAssertEqual(initials.map { callId(of: $0) }, ["live-call"],
+                           "\(name): exactly one initial, and it belongs to the call")
+            let preCall = changes.filter { device($0) == preCallId && callId(of: $0) == nil }
+            XCTAssertFalse(preCall.isEmpty, "\(name): the configure-time route is a call-less session fact")
+            XCTAssertTrue(preCall.allSatisfy { initial($0) == nil }, "\(name): a session-level change has no initial")
+        }
+        let inCall = events.filter { $0["name"] as? String == "output_device_changed" && device($0) == "rcv-1" }
+        XCTAssertEqual(inCall.map { callId(of: $0) }, ["live-call"])
+        XCTAssertNil(inCall.first.flatMap { initial($0) }, "a mid-call route change is not the call's initial")
+        let outputs = events.filter { $0["name"] as? String == "output_device_changed" }
+        XCTAssertGreaterThanOrEqual(Double(outputs.filter { callId(of: $0) == "live-call" }.count) / Double(max(outputs.count, 1)),
+                                    0.5, "most output changes of a call's report carry its id (scorer stamp)")
+        _ = call
+    }
+
     /// The coded socket-stage errors (JS 45002/45003 `telnyx.error`) ride the live call with
     /// stage socket; only the reconnection give-up is fatal.
     @available(iOS 13.0, *)

@@ -2263,11 +2263,9 @@ private final class NativeV2Owner {
     static let disconnectFlushGrace: TimeInterval = V2TerminalFlushBackgroundHold.transmitGrace
     private let pathMonitor = NWPathMonitor()
     private var lastOutputId: String?
+    private var lastOutputLabel: String?
     private var lastInputId: String?
-    /// JS/Android parity: the first device report per session carries `initial = true`;
-    /// later ones carry false.
-    private var inputDeviceAnnounced = false
-    private var outputDeviceAnnounced = false
+    private var lastInputLabel: String?
     private var lastInputInventory: [String: String]?
     // Latest measured route facts shared by every call of this owner. iOS has no
     // all-available-output inventory, so only the input count and the selected-port
@@ -2771,14 +2769,16 @@ private final class NativeV2Owner {
         enqueue { done in
             self.sampleDevices()
             self.cacheRoute(inputDeviceCount: nil, inputLabel: label, outputLabel: nil)
-            guard self.lastInputId != id else { done(); return }; self.lastInputId = id
-            // JS/Android parity: the device in use when the session (or call) starts is
-            // announced once with `initial = true`; later reports carry false.
-            let initial = (self.inputDeviceAnnounced == false)
-            self.inputDeviceAnnounced = true
+            // JS `_sendInitialDevices` (call.ts) / Android parity: each call announces the
+            // microphone it starts with once, `initial = true`, stamped with that call; a
+            // route report between calls is a plain session-level change (no `initial`).
+            let pending = self.liveCalls.values.filter { !$0.inputInitialSent }
+            guard self.lastInputId != id || !pending.isEmpty else { done(); return }
+            self.lastInputId = id; self.lastInputLabel = label
+            pending.forEach { $0.inputInitialSent = true }
             self.observeShared(EventPayload.InputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
                 device_count: self.cachedRouteFacts().inputDeviceCount.map { KotlinDouble(double: $0) },
-                extra: nil, initial: KotlinBoolean(bool: initial))), timestamp: timestamp, done: done)
+                extra: nil, initial: pending.isEmpty ? nil : KotlinBoolean(bool: true))), timestamp: timestamp, done: done)
         }
     }
     func network(_ state: NetworkMonitor.NetworkState) {
@@ -2820,14 +2820,16 @@ private final class NativeV2Owner {
         enqueue { done in
             self.sampleDevices()
             self.cacheRoute(inputDeviceCount: nil, inputLabel: nil, outputLabel: label)
-            guard self.lastOutputId != id else { done(); return }
-            self.lastOutputId = id
+            // A call without its initial output yet (begin() saw no route) takes this one.
+            let pending = self.liveCalls.values.filter { !$0.outputInitialSent }
+            guard self.lastOutputId != id || !pending.isEmpty else { done(); return }
+            self.lastOutputId = id; self.lastOutputLabel = label
+            pending.forEach { $0.outputInitialSent = true }
             // device_count stays nil: currentRoute.outputs is the selected output, not an
             // inventory, and iOS has no public all-available-output inventory to measure.
-            let initial = (self.outputDeviceAnnounced == false)
-            self.outputDeviceAnnounced = true
             self.observeShared(EventPayload.OutputDeviceChanged(value: DeviceChangedPayload(device: DeviceInfo(id: id, label: label),
-                device_count: nil, extra: nil, initial: KotlinBoolean(bool: initial))), timestamp: timestamp, done: done)
+                device_count: nil, extra: nil, initial: pending.isEmpty ? nil : KotlinBoolean(bool: true))),
+                timestamp: timestamp, done: done)
         }
     }
     func socketStarted(url: String) {
@@ -3038,6 +3040,25 @@ private final class NativeV2Owner {
     /// recorder fans it out to every active call (JS stamps the active call_id; Android uses the same
     /// default fan-out), and stays call-less when nothing is active. An explicit call target keeps
     /// its own lease. SDK creation, logs and signaling records keep their own scoping via `observe`.
+    /// JS `_sendInitialDevices` / Android (68a62415): the microphone and output in use when a
+    /// call starts are that call's own initial device events (owner queue).
+    private func announceInitialDevices(_ call: NativeV2Call, timestamp: String) {
+        if let inputId = lastInputId {
+            call.inputInitialSent = true
+            observe(EventPayload.InputDeviceChanged(value: DeviceChangedPayload(
+                device: DeviceInfo(id: inputId, label: lastInputLabel ?? ""),
+                device_count: cachedRouteFacts().inputDeviceCount.map { KotlinDouble(double: $0) },
+                extra: nil, initial: KotlinBoolean(bool: true))),
+                call: call, timestamp: timestamp, done: {})
+        }
+        if let outputId = lastOutputId {
+            call.outputInitialSent = true
+            observe(EventPayload.OutputDeviceChanged(value: DeviceChangedPayload(
+                device: DeviceInfo(id: outputId, label: lastOutputLabel ?? ""),
+                device_count: nil, extra: nil, initial: KotlinBoolean(bool: true))),
+                call: call, timestamp: timestamp, done: {})
+        }
+    }
     func observeShared(_ payload: EventPayload, call: NativeV2Call? = nil, timestamp: String? = nil, done: @escaping () -> Void) {
         runtime.observe(payload: payload, timestamp: timestamp, lease: call?.lease, noActiveCall: false,
             telnyxLegId: call?.legId, telnyxSessionId: call?.sessionId) { _ in done() }
@@ -3208,6 +3229,7 @@ private final class NativeV2Owner {
                         raw_call_options: raw, sdk_options: sdkOptions, active_calls: nil,
                         extra: extraFields.isEmpty ? nil : NativeV2RawCallOptions.kotlinOptions(extraFields))),
                         call: call, timestamp: timestamp, done: done)
+                    self.announceInitialDevices(call, timestamp: timestamp)
                     if !outbound, !reattach {
                         // JS parity: an inbound call's state path starts at new, then rings
                         // while the INVITE is presented; answer() moves it to answering.
@@ -3577,6 +3599,9 @@ private final class NativeV2Call {
     // JS parity: the call_state hangup and destroy are emitted once, before call_ended;
     // a later DONE state must not produce a second hangup.
     var terminalStatesEmitted = false
+    /// JS `_inputSent` / `_outputSent`: this call's initial devices were announced (owner queue).
+    var inputInitialSent = false
+    var outputInitialSent = false
     private weak var latestPeer: RTCPeerConnection?
     private let playoutTracker = NativeV2PlayoutTracker()
     // JS call_ended counters. Peer count and stats failures are owned by the sample
