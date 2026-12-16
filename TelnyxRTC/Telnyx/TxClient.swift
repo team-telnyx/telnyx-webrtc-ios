@@ -925,15 +925,16 @@ public class TxClient: ScopedSDKLogSource {
     /// }
     /// ```
     public func enableAudioSession(audioSession: AVAudioSession) {
-        callReportV2.nativeFact("callkit_audio_activation", fields: ["active": true, "boundary": "host_callback"] )
+        callReportV2.nativeFact("callkit_audio_activation", fields: ["active": true, "boundary": "host_callback"], shared: true)
         let rtcAudioSession = RTCAudioSession.sharedInstance()
         let wasAudioEnabled = rtcAudioSession.isAudioEnabled
         Logger.log.scoped(self).i(message: "TxClient:: enabling CallKit audio session; currentlyEnabled=\(rtcAudioSession.isAudioEnabled)")
         setupCorrectAudioConfiguration()
-        let activationSucceeded = setAudioSessionActive(true)
-        if activationSucceeded && !wasAudioEnabled {
+        let activationError = changeAudioSessionActive(true)
+        if activationError == nil && !wasAudioEnabled {
             rtcAudioSession.audioSessionDidActivate(audioSession)
         }
+        recordAudioActivationResult(active: true, error: activationError)
         Logger.log.scoped(self).i(message: "TxClient:: CallKit audio session enable completed; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
     }
     
@@ -952,7 +953,7 @@ public class TxClient: ScopedSDKLogSource {
     /// }
     /// ```
     public func disableAudioSession(audioSession: AVAudioSession) {
-        callReportV2.nativeFact("callkit_audio_activation", fields: ["active": false, "boundary": "host_callback"] )
+        callReportV2.nativeFact("callkit_audio_activation", fields: ["active": false, "boundary": "host_callback"], shared: true)
         let rtcAudioSession = RTCAudioSession.sharedInstance()
         let wasAudioEnabled = rtcAudioSession.isAudioEnabled
         Logger.log.scoped(self).i(message: "TxClient:: disabling CallKit audio session; currentlyEnabled=\(rtcAudioSession.isAudioEnabled)")
@@ -960,7 +961,8 @@ public class TxClient: ScopedSDKLogSource {
             rtcAudioSession.audioSessionDidDeactivate(audioSession)
         }
         resetAudioConfiguration()
-        _ = setAudioSessionActive(false)
+        let deactivationError = changeAudioSessionActive(false)
+        recordAudioActivationResult(active: false, error: deactivationError)
         Logger.log.scoped(self).i(message: "TxClient:: CallKit audio session disable completed; isAudioEnabled=\(rtcAudioSession.isAudioEnabled)")
     }
     
@@ -1072,6 +1074,7 @@ public class TxClient: ScopedSDKLogSource {
         
         // Remove audio route change observer
         NotificationCenter.default.removeObserver(self, name: AVAudioSession.routeChangeNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
         
         // Remove ACM reset observers
         NotificationCenter.default.removeObserver(self, name: NSNotification.Name(InternalConfig.NotificationNames.acmResetStarted), object: nil)
@@ -1092,6 +1095,12 @@ public class TxClient: ScopedSDKLogSource {
             self,
             selector: #selector(handleAudioRouteChange),
             name: AVAudioSession.routeChangeNotification,
+            object: nil)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption),
+            name: AVAudioSession.interruptionNotification,
             object: nil)
         
         // Add observer for ACM reset start to ignore audio route changes
@@ -1171,6 +1180,24 @@ public class TxClient: ScopedSDKLogSource {
         }
     }
     
+    /// Records audio session interruptions (a phone call, Siri, an alarm) on the call report.
+    /// WebRTC handles the interruption itself.
+    @objc private func handleAudioInterruption(notification: Notification) {
+        guard let fields = AudioInterruptionFact.fields(notification.userInfo) else { return }
+        callReportV2.nativeFact("audio_session_interruption", fields: fields, shared: true)
+    }
+
+    private func recordAudioActivationResult(active: Bool, error: Error?) {
+        var fields: [String: Any] = ["active": active,
+                                     "succeeded": error == nil,
+                                     "webrtc_audio_enabled": RTCAudioSession.sharedInstance().isAudioEnabled]
+        if let error = error as NSError? {
+            fields["error_domain"] = error.domain
+            fields["error_code"] = error.code
+        }
+        callReportV2.nativeFact("callkit_audio_activation_result", fields: fields, shared: true)
+    }
+
     /// Handles ACM reset started notification to prevent audio route change interference.
     ///
     /// This method sets a flag to ignore audio route changes during the ACM reset process
@@ -3710,19 +3737,43 @@ extension TxClient {
         rtcAudioSession.unlockForConfiguration()
     }
 
-    @discardableResult
-    internal func setAudioSessionActive(_ active: Bool) -> Bool {
+    /// Returns the activation error, or nil on success.
+    private func changeAudioSessionActive(_ active: Bool) -> Error? {
         let rtcAudioSession = RTCAudioSession.sharedInstance()
-        var succeeded = false
+        var activationError: Error?
         rtcAudioSession.lockForConfiguration()
         do {
             try rtcAudioSession.setActive(active)
             rtcAudioSession.isAudioEnabled = active
-            succeeded = true
         } catch {
+            activationError = error
             Logger.log.scoped(self).e(message: "Failed to set audio session active: \(error)")
         }
         rtcAudioSession.unlockForConfiguration()
-        return succeeded
+        return activationError
+    }
+}
+
+/// The `audio_session_interruption` fields read from an interruption notification.
+internal enum AudioInterruptionFact {
+    static func fields(_ userInfo: [AnyHashable: Any]?) -> [String: Any]? {
+        guard let rawType = userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return nil }
+        var fields: [String: Any] = ["webrtc_audio_enabled": RTCAudioSession.sharedInstance().isAudioEnabled]
+        switch type {
+        case .began:
+            fields["phase"] = "began"
+            if #available(iOS 14.5, *), let reason = userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt {
+                fields["reason_code"] = reason
+            }
+        case .ended:
+            fields["phase"] = "ended"
+            if let options = userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt {
+                fields["should_resume"] = AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
+            }
+        @unknown default:
+            return nil
+        }
+        return fields
     }
 }
