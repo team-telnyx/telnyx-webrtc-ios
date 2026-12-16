@@ -278,7 +278,7 @@ internal final class CallReportV2 {
     private let ownerLock = NSRecursiveLock()
     private var nativeOwner: AnyObject?
     private var pendingLogs: [NativeV2BufferedLog] = []
-    private var pendingFacts: [(String, [String: Any], String)] = []
+    private var pendingFacts: [(fact: String, fields: [String: Any], timestamp: String, shared: Bool)] = []
     private var pendingNativePush: [(String, String, String, CallReportV2Call?)] = []
     private var pendingPushReceipts: [(String, String)] = []
     /// The current connect cycle's `reattached_sessions` from the server's
@@ -295,7 +295,9 @@ internal final class CallReportV2 {
                 let facts = pendingLogs; pendingLogs.removeAll()
                 for fact in facts { owner.recordLog(fact) }
                 let nativeFacts = pendingFacts; pendingFacts.removeAll()
-                for (fact, fields, timestamp) in nativeFacts { owner.nativeFact(fact, fields: fields, timestamp: timestamp) }
+                for pending in nativeFacts {
+                    owner.nativeFact(pending.fact, fields: pending.fields, timestamp: pending.timestamp, shared: pending.shared)
+                }
                 let nativePushEvents = pendingNativePush; pendingNativePush.removeAll()
                 for (name, json, timestamp, target) in nativePushEvents {
                     if let target = target {
@@ -408,14 +410,15 @@ internal final class CallReportV2 {
         }
         #endif
     }
-    func nativeFact(_ fact: String, fields: [String: Any] = [:], timestamp: String? = nil) {
+    /// `shared` stamps the fact with every live call, like the other shared session facts.
+    func nativeFact(_ fact: String, fields: [String: Any] = [:], timestamp: String? = nil, shared: Bool = false) {
         #if TELNYX_CALL_REPORT_V2 && canImport(TelnyxSharedModule)
         if #available(iOS 13.0, *) {
             ownerLock.lock(); defer { ownerLock.unlock() }
             guard telemetryAllowed else { return }
             let observedAt = timestamp ?? NativeV2Owner.timestamp()
-            if let owner = nativeOwner as? NativeV2Owner { owner.nativeFact(fact, fields: fields, timestamp: observedAt) }
-            else if pendingFacts.count < 256 { pendingFacts.append((fact, fields, observedAt)) }
+            if let owner = nativeOwner as? NativeV2Owner { owner.nativeFact(fact, fields: fields, timestamp: observedAt, shared: shared) }
+            else if pendingFacts.count < 256 { pendingFacts.append((fact, fields, observedAt, shared)) }
         }
         #endif
     }
@@ -2390,7 +2393,7 @@ private final class NativeV2Owner {
         }
     }
     var isCollecting: Bool { ingressLock.lock(); defer { ingressLock.unlock() }; return !stopped }
-    func nativeFact(_ fact: String, fields: [String: Any], call: NativeV2Call? = nil, timestamp: String? = nil) {
+    func nativeFact(_ fact: String, fields: [String: Any], call: NativeV2Call? = nil, timestamp: String? = nil, shared: Bool = false) {
         var details = fields
         details["fact"] = fact; details["fact_version"] = 1; details["source"] = "ios_sdk"
         details["scope"] = call == nil ? "app" : "call"
@@ -2398,7 +2401,10 @@ private final class NativeV2Owner {
               let json = String(data: data, encoding: .utf8),
               let payload = try? AppleV2Values.shared.nativeFact(json: json) else { return }
         let timestamp = timestamp ?? Self.timestamp()
-        enqueue { done in self.observe(payload, call: call, timestamp: timestamp, done: done) }
+        enqueue { done in
+            if shared { self.observeShared(payload, call: call, timestamp: timestamp, done: done) }
+            else { self.observe(payload, call: call, timestamp: timestamp, done: done) }
+        }
     }
 
     /// Typed native-push ingress on the serialized owner queue. `json` is the immutable

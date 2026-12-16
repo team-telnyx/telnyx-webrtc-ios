@@ -128,6 +128,7 @@
 		AA0001002F3E0003000000C1 /* CallReportV2SessionTimingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0003000000C0 /* CallReportV2SessionTimingsTests.swift */; };
 		AA0001002F3E0004000000C1 /* CallReportV2TerminationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */; };
 		AA0033002F3E0004000000C1 /* CallReportV2SessionFactsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004000000C0 /* CallReportV2SessionFactsTests.swift */; };
+		AA0033002F3E0004445000C1 /* CallReportV2AudioEventsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004445000C0 /* CallReportV2AudioEventsTests.swift */; };
 		AA0033002F3E0004000100C1 /* CallReportV2MediaPermissionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004000100C0 /* CallReportV2MediaPermissionTests.swift */; };
 		AA0033002F3E0004000200C1 /* CallReportV2RecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004000200C0 /* CallReportV2RecoveryTests.swift */; };
 		AA0033002F3E0004000300C1 /* CallReportV2RemoteByeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0033002F3E0004000300C0 /* CallReportV2RemoteByeTests.swift */; };
@@ -367,6 +368,7 @@
 		AA0001002F3E0003000000C0 /* CallReportV2SessionTimingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2SessionTimingsTests.swift; sourceTree = "<group>"; };
 		AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2TerminationTests.swift; sourceTree = "<group>"; };
 		AA0033002F3E0004000000C0 /* CallReportV2SessionFactsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2SessionFactsTests.swift; sourceTree = "<group>"; };
+		AA0033002F3E0004445000C0 /* CallReportV2AudioEventsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2AudioEventsTests.swift; sourceTree = "<group>"; };
 		AA0033002F3E0004000100C0 /* CallReportV2MediaPermissionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2MediaPermissionTests.swift; sourceTree = "<group>"; };
 		AA0033002F3E0004000200C0 /* CallReportV2RecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2RecoveryTests.swift; sourceTree = "<group>"; };
 		AA0033002F3E0004000300C0 /* CallReportV2RemoteByeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallReportV2RemoteByeTests.swift; sourceTree = "<group>"; };
@@ -875,6 +877,7 @@
 				AA0001002F3E0003000000C0 /* CallReportV2SessionTimingsTests.swift */,
 				AA0001002F3E0004000000C0 /* CallReportV2TerminationTests.swift */,
 				AA0033002F3E0004000000C0 /* CallReportV2SessionFactsTests.swift */,
+				AA0033002F3E0004445000C0 /* CallReportV2AudioEventsTests.swift */,
 				AA0033002F3E0004000100C0 /* CallReportV2MediaPermissionTests.swift */,
 				AA0033002F3E0004000200C0 /* CallReportV2RecoveryTests.swift */,
 				AA0033002F3E0004000300C0 /* CallReportV2RemoteByeTests.swift */,
@@ -1282,6 +1285,7 @@
 				AA0001002F3E0003000000C1 /* CallReportV2SessionTimingsTests.swift in Sources */,
 				AA0001002F3E0004000000C1 /* CallReportV2TerminationTests.swift in Sources */,
 				AA0033002F3E0004000000C1 /* CallReportV2SessionFactsTests.swift in Sources */,
+				AA0033002F3E0004445000C1 /* CallReportV2AudioEventsTests.swift in Sources */,
 				AA0033002F3E0004000100C1 /* CallReportV2MediaPermissionTests.swift in Sources */,
 				AA0033002F3E0004000200C1 /* CallReportV2RecoveryTests.swift in Sources */,
 				AA0033002F3E0004000300C1 /* CallReportV2RemoteByeTests.swift in Sources */,
